@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Simple "R" letter for Rune -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,30 L38,78 L46,78 L46,58 L54,58 L66,78 L76,78 L62,56 C68,54 72,48 72,40 C72,32 66,30 58,30 L38,30 Z M46,38 L56,38 C60,38 64,40 64,44 C64,48 60,50 56,50 L46,50 L46,38 Z"/>
+</vector>

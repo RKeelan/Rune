@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Rune</string>
+    <string name="accessibility_service_description">Rune monitors text input to automatically expand abbreviations into their full text. Enable this service to use text expansion in any app.</string>
+</resources>
