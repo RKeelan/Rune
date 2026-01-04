@@ -25,6 +25,10 @@ Rune is an Android text expansion app. Users define abbreviations that expand in
 ./gradlew.bat lintDebug
 ```
 
+## Deployment
+
+For detailed deployment verification steps (building, installing, and verifying the app on an emulator or device), see [docs/deployment-verification.md](docs/deployment-verification.md).
+
 ## Architecture
 
 **Layer Structure:**
