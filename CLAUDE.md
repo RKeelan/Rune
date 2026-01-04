@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## About Rune
 
-Rune is an Android text expansion app. Users define abbreviations that expand into longer text when typed in any app. It uses Android's Accessibility Service to monitor text input and perform expansions.
+Rune is an Android text editor app focused on Markdown and MDX files. See [docs/Plan.md](docs/Plan.md) for the implementation roadmap.
 
 ## Build Commands
 
@@ -14,9 +14,6 @@ Rune is an Android text expansion app. Users define abbreviations that expand in
 
 # Run unit tests
 ./gradlew.bat testDebugUnitTest
-
-# Run a single unit test class
-./gradlew.bat testDebugUnitTest --tests "com.rkeelan.rune.data.SnippetRepositoryTest"
 
 # Run instrumented tests (requires emulator/device)
 ./gradlew.bat connectedDebugAndroidTest
@@ -31,23 +28,18 @@ For detailed deployment verification steps (building, installing, and verifying 
 
 ## Architecture
 
-**Layer Structure:**
-- `data/` - Snippet model and JSON-based file repository (stores to `snippets.json` in app files directory)
-- `service/` - AccessibilityService implementation for text monitoring and expansion
+**Current Structure (in development):**
 - `ui/` - Jetpack Compose screens and theme
-- `viewmodel/` - SnippetViewModel connecting UI to repository
-- `util/` - Escape sequence parsing utilities
+- `ui/theme/` - Material3 theming with dark mode support
 
-**Key Components:**
-- `RuneAccessibilityService`: Listens for TYPE_VIEW_TEXT_CHANGED events, checks for abbreviation matches at text end, replaces with expansion
-- `TextExpansionMatcher`: Pure functions extracted for testability; finds matching snippets and performs text replacement
-- `SnippetRepository`: Singleton managing snippets.json; exposes snippets via StateFlow
-- Navigation uses simple sealed class (`Screen`) with state hoisting rather than Navigation Compose
+**Planned Structure:**
+- `data/` - Editor state, preferences, recent files
+- `editor/` - Editor composables, line numbers, button bar, undo manager
+- `editor/syntax/` - Syntax highlighting for Markdown/MDX
+- `file/` - Storage Access Framework file operations
+- `search/` - Search and replace functionality
+- `viewmodel/` - EditorViewModel for state management
 
 **Testing:**
 - Unit tests use MockK, Robolectric, and Turbine (for Flow testing)
-- Instrumented tests in `androidTest/` cover repository persistence, UI interactions, and end-to-end flows
-
-## Snippet Format
-
-Snippets support escape sequences (`\t`, `\n`, `\r`) in expansions. The `EscapeSequenceUtils` object handles conversion between display notation and actual characters.
+- Instrumented tests in `androidTest/` cover UI interactions
