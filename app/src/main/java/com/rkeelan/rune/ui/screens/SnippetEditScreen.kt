@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.data.Snippet
+import com.rkeelan.rune.util.EscapeSequenceUtils
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,7 +40,7 @@ fun SnippetEditScreen(
 
     var abbreviation by remember { mutableStateOf(existingSnippet?.abbreviation ?: "") }
     var expansion by remember {
-        mutableStateOf(formatExpansionForEditing(existingSnippet?.expansion ?: ""))
+        mutableStateOf(EscapeSequenceUtils.formatExpansionForEditing(existingSnippet?.expansion ?: ""))
     }
     var description by remember { mutableStateOf(existingSnippet?.description ?: "") }
 
@@ -70,7 +71,7 @@ fun SnippetEditScreen(
         if (validate()) {
             val snippet = Snippet(
                 abbreviation = abbreviation,
-                expansion = parseEscapeSequences(expansion),
+                expansion = EscapeSequenceUtils.parseEscapeSequences(expansion),
                 description = description
             )
             onSave(snippet)
@@ -153,18 +154,4 @@ fun SnippetEditScreen(
             )
         }
     }
-}
-
-private fun formatExpansionForEditing(expansion: String): String {
-    return expansion
-        .replace("\t", "\\t")
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-}
-
-private fun parseEscapeSequences(text: String): String {
-    return text
-        .replace("\\t", "\t")
-        .replace("\\n", "\n")
-        .replace("\\r", "\r")
 }

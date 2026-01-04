@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.data.Snippet
+import com.rkeelan.rune.util.EscapeSequenceUtils
 import com.rkeelan.rune.viewmodel.SnippetViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -155,6 +156,7 @@ fun SnippetListScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SnippetCard(
     snippet: Snippet,
@@ -180,7 +182,7 @@ private fun SnippetCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = formatExpansionForDisplay(snippet.expansion),
+                    text = EscapeSequenceUtils.formatExpansionForDisplay(snippet.expansion),
                     style = MaterialTheme.typography.bodyMedium,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -203,13 +205,6 @@ private fun SnippetCard(
             }
         }
     }
-}
-
-private fun formatExpansionForDisplay(expansion: String): String {
-    return expansion
-        .replace("\t", "\\t")
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
 }
 
 private fun isAccessibilityServiceEnabled(context: Context): Boolean {

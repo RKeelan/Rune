@@ -52,11 +52,9 @@ class RuneAccessibilityService : AccessibilityService() {
 
     private fun processTextChange(source: AccessibilityNodeInfo, currentText: String) {
         // Find if any abbreviation matches at the end of the text
-        for (snippet in snippets) {
-            if (currentText.endsWith(snippet.abbreviation)) {
-                performExpansion(source, currentText, snippet)
-                return
-            }
+        val matchingSnippet = TextExpansionMatcher.findMatchingSnippet(currentText, snippets)
+        if (matchingSnippet != null) {
+            performExpansion(source, currentText, matchingSnippet)
         }
     }
 
@@ -68,9 +66,7 @@ class RuneAccessibilityService : AccessibilityService() {
         isProcessing = true
 
         // Calculate the new text
-        val abbreviationLength = snippet.abbreviation.length
-        val textBeforeAbbreviation = currentText.dropLast(abbreviationLength)
-        val newText = textBeforeAbbreviation + snippet.expansion
+        val newText = TextExpansionMatcher.performExpansion(currentText, snippet)
 
         // Perform the replacement
         val arguments = Bundle().apply {
