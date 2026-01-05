@@ -54,6 +54,7 @@ fun RuneApp(
     val canRedo by viewModel.canRedo.collectAsState()
     val recentFiles by viewModel.recentFiles.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
+    val searchState by viewModel.searchState.collectAsState()
 
     var currentScreen by remember { mutableStateOf<Screen>(Screen.FilePicker) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
@@ -172,7 +173,17 @@ fun RuneApp(
                 onTab = viewModel::insertTab,
                 onSave = ::handleSave,
                 onSaveAs = { saveFileLauncher.launch("${fileState.displayName}.md") },
-                onClose = ::handleClose
+                onClose = ::handleClose,
+                searchState = searchState,
+                onOpenSearch = viewModel::openSearch,
+                onCloseSearch = viewModel::closeSearch,
+                onSearchQueryChange = viewModel::onSearchQueryChange,
+                onReplaceTextChange = viewModel::onReplaceTextChange,
+                onSearchNext = viewModel::searchNext,
+                onSearchPrevious = viewModel::searchPrevious,
+                onReplace = viewModel::replace,
+                onReplaceAll = viewModel::replaceAll,
+                onToggleReplace = viewModel::toggleReplaceMode
             )
         }
     }

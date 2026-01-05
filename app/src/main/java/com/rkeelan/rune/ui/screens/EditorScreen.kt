@@ -1,5 +1,6 @@
 package com.rkeelan.rune.ui.screens
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -8,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +29,8 @@ import com.rkeelan.rune.data.EditorPreferences
 import com.rkeelan.rune.editor.ButtonBar
 import com.rkeelan.rune.editor.EditorTextField
 import com.rkeelan.rune.editor.LineNumbers
+import com.rkeelan.rune.search.SearchBar
+import com.rkeelan.rune.search.SearchState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,6 +49,16 @@ fun EditorScreen(
     onSave: () -> Unit,
     onSaveAs: () -> Unit,
     onClose: () -> Unit,
+    searchState: SearchState,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onReplaceTextChange: (String) -> Unit,
+    onSearchNext: () -> Unit,
+    onSearchPrevious: () -> Unit,
+    onReplace: () -> Unit,
+    onReplaceAll: () -> Unit,
+    onToggleReplace: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -66,6 +80,12 @@ fun EditorScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenSearch) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search"
+                        )
+                    }
                     IconButton(onClick = { showMenu = true }) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
@@ -105,27 +125,45 @@ fun EditorScreen(
             )
         }
     ) { innerPadding ->
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (preferences.showLineNumbers) {
-                LineNumbers(
-                    lineCount = lineCount,
+            SearchBar(
+                state = searchState,
+                onQueryChange = onSearchQueryChange,
+                onReplaceTextChange = onReplaceTextChange,
+                onNext = onSearchNext,
+                onPrevious = onSearchPrevious,
+                onReplace = onReplace,
+                onReplaceAll = onReplaceAll,
+                onToggleReplace = onToggleReplace,
+                onClose = onCloseSearch
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f)
+            ) {
+                if (preferences.showLineNumbers) {
+                    LineNumbers(
+                        lineCount = lineCount,
+                        fontSize = preferences.fontSize,
+                        scrollState = scrollState
+                    )
+                }
+
+                EditorTextField(
+                    value = textFieldValue,
+                    onValueChange = onTextChange,
                     fontSize = preferences.fontSize,
-                    scrollState = scrollState
+                    wordWrap = preferences.wordWrap,
+                    verticalScrollState = scrollState,
+                    modifier = Modifier.weight(1f)
                 )
             }
-
-            EditorTextField(
-                value = textFieldValue,
-                onValueChange = onTextChange,
-                fontSize = preferences.fontSize,
-                wordWrap = preferences.wordWrap,
-                verticalScrollState = scrollState,
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }

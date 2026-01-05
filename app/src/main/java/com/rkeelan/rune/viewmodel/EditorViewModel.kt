@@ -12,6 +12,8 @@ import com.rkeelan.rune.data.RecentFilesRepository
 import com.rkeelan.rune.editor.UndoManager
 import com.rkeelan.rune.file.FileManager
 import com.rkeelan.rune.file.FileState
+import com.rkeelan.rune.search.SearchEngine
+import com.rkeelan.rune.search.SearchState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +27,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val fileManager = FileManager(application)
     private val recentFilesRepository = RecentFilesRepository(application)
     private val undoManager = UndoManager()
+    private val searchEngine = SearchEngine()
 
     private val _editorState = MutableStateFlow(EditorState())
     val editorState: StateFlow<EditorState> = _editorState.asStateFlow()
@@ -43,6 +46,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchState())
+    val searchState: StateFlow<SearchState> = _searchState.asStateFlow()
 
     val recentFiles: StateFlow<List<RecentFile>> = recentFilesRepository.recentFiles
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
@@ -197,5 +203,123 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun updateUndoRedoState() {
         _canUndo.value = undoManager.canUndo
         _canRedo.value = undoManager.canRedo
+    }
+
+    // Search functions
+
+    fun openSearch() {
+        _searchState.update { it.copy(isActive = true) }
+    }
+
+    fun closeSearch() {
+        _searchState.update { SearchState() }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        val matches = searchEngine.findAll(
+            _editorState.value.text,
+            query,
+            _searchState.value.caseSensitive
+        )
+        val currentIndex = if (matches.isNotEmpty()) {
+            searchEngine.findNextMatchIndex(matches, _editorState.value.cursorPosition)
+        } else -1
+
+        _searchState.update {
+            it.copy(
+                query = query,
+                matches = matches,
+                currentMatchIndex = currentIndex
+            )
+        }
+
+        // Select current match if any
+        if (currentIndex >= 0 && matches.isNotEmpty()) {
+            selectMatch(matches[currentIndex])
+        }
+    }
+
+    fun onReplaceTextChange(text: String) {
+        _searchState.update { it.copy(replaceText = text) }
+    }
+
+    fun searchNext() {
+        val state = _searchState.value
+        if (state.matches.isEmpty()) return
+
+        val nextIndex = if (state.currentMatchIndex < state.matches.size - 1) {
+            state.currentMatchIndex + 1
+        } else {
+            0
+        }
+
+        _searchState.update { it.copy(currentMatchIndex = nextIndex) }
+        selectMatch(state.matches[nextIndex])
+    }
+
+    fun searchPrevious() {
+        val state = _searchState.value
+        if (state.matches.isEmpty()) return
+
+        val prevIndex = if (state.currentMatchIndex > 0) {
+            state.currentMatchIndex - 1
+        } else {
+            state.matches.size - 1
+        }
+
+        _searchState.update { it.copy(currentMatchIndex = prevIndex) }
+        selectMatch(state.matches[prevIndex])
+    }
+
+    fun replace() {
+        val state = _searchState.value
+        val match = state.currentMatch ?: return
+
+        val currentValue = _editorState.value.textFieldValue
+        val newText = searchEngine.replaceAt(currentValue.text, match, state.replaceText)
+        val newCursorPos = match.start + state.replaceText.length
+
+        val newValue = currentValue.copy(
+            text = newText,
+            selection = androidx.compose.ui.text.TextRange(newCursorPos)
+        )
+        onTextChange(newValue)
+
+        // Re-search to update matches
+        onSearchQueryChange(state.query)
+    }
+
+    fun replaceAll() {
+        val state = _searchState.value
+        if (state.query.isEmpty() || state.matches.isEmpty()) return
+
+        val currentValue = _editorState.value.textFieldValue
+        val newText = searchEngine.replaceAll(
+            currentValue.text,
+            state.query,
+            state.replaceText,
+            state.caseSensitive
+        )
+
+        val newValue = currentValue.copy(
+            text = newText,
+            selection = androidx.compose.ui.text.TextRange(0)
+        )
+        onTextChange(newValue)
+
+        // Re-search to update matches (should be empty now)
+        onSearchQueryChange(state.query)
+    }
+
+    fun toggleReplaceMode() {
+        _searchState.update { it.copy(showReplace = !it.showReplace) }
+    }
+
+    private fun selectMatch(match: com.rkeelan.rune.search.SearchMatch) {
+        val currentValue = _editorState.value.textFieldValue
+        val newValue = currentValue.copy(
+            selection = androidx.compose.ui.text.TextRange(match.start, match.end)
+        )
+        _editorState.update { it.withTextFieldValue(newValue) }
     }
 }
