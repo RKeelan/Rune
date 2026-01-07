@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rkeelan.rune.data.EditorPreferences
 import com.rkeelan.rune.data.EditorState
+import com.rkeelan.rune.data.PreferencesRepository
 import com.rkeelan.rune.data.RecentFile
 import com.rkeelan.rune.data.RecentFilesRepository
 import com.rkeelan.rune.editor.UndoManager
@@ -26,6 +27,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val fileManager = FileManager(application)
     private val recentFilesRepository = RecentFilesRepository(application)
+    private val preferencesRepository = PreferencesRepository(application)
     private val undoManager = UndoManager()
     private val searchEngine = SearchEngine()
 
@@ -35,8 +37,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _fileState = MutableStateFlow(FileState())
     val fileState: StateFlow<FileState> = _fileState.asStateFlow()
 
-    private val _preferences = MutableStateFlow(EditorPreferences())
-    val preferences: StateFlow<EditorPreferences> = _preferences.asStateFlow()
+    val preferences: StateFlow<EditorPreferences> = preferencesRepository.preferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, EditorPreferences())
 
     private val _canUndo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
@@ -77,21 +79,51 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setWordWrap(enabled: Boolean) {
-        _preferences.update { it.copy(wordWrap = enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setWordWrap(enabled)
+        }
     }
 
     fun setFontSize(size: Int) {
-        _preferences.update { it.copy(fontSize = size.coerceIn(8, 32)) }
+        viewModelScope.launch {
+            preferencesRepository.setFontSize(size)
+        }
     }
 
     fun setShowLineNumbers(show: Boolean) {
-        _preferences.update { it.copy(showLineNumbers = show) }
+        viewModelScope.launch {
+            preferencesRepository.setShowLineNumbers(show)
+        }
+    }
+
+    fun setTabSize(size: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setTabSize(size)
+        }
+    }
+
+    fun setDarkTheme(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setDarkTheme(enabled)
+        }
+    }
+
+    fun setUseSystemTheme(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setUseSystemTheme(enabled)
+        }
+    }
+
+    fun setSyntaxHighlighting(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSyntaxHighlighting(enabled)
+        }
     }
 
     fun insertTab() {
         val currentValue = _editorState.value.textFieldValue
         val cursorPos = currentValue.selection.start
-        val tabSpaces = " ".repeat(_preferences.value.tabSize)
+        val tabSpaces = " ".repeat(preferences.value.tabSize)
         val newText = currentValue.text.substring(0, cursorPos) +
             tabSpaces +
             currentValue.text.substring(cursorPos)

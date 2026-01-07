@@ -12,6 +12,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,6 +24,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rkeelan.rune.file.FileManager
 import com.rkeelan.rune.ui.screens.EditorScreen
 import com.rkeelan.rune.ui.screens.FilePickerScreen
+import com.rkeelan.rune.ui.screens.SettingsScreen
 import com.rkeelan.rune.ui.theme.RuneTheme
 import com.rkeelan.rune.viewmodel.EditorViewModel
 
@@ -31,16 +33,31 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            RuneTheme {
-                RuneApp()
-            }
+            RuneAppWithTheme()
         }
+    }
+}
+
+@Composable
+fun RuneAppWithTheme(viewModel: EditorViewModel = viewModel()) {
+    val preferences by viewModel.preferences.collectAsState()
+    val systemDarkTheme = isSystemInDarkTheme()
+
+    val darkTheme = if (preferences.useSystemTheme) {
+        systemDarkTheme
+    } else {
+        preferences.darkTheme
+    }
+
+    RuneTheme(darkTheme = darkTheme) {
+        RuneApp(viewModel = viewModel)
     }
 }
 
 sealed class Screen {
     data object FilePicker : Screen()
     data object Editor : Screen()
+    data object Settings : Screen()
 }
 
 @Composable
@@ -174,6 +191,7 @@ fun RuneApp(
                 onSave = ::handleSave,
                 onSaveAs = { saveFileLauncher.launch("${fileState.displayName}.md") },
                 onClose = ::handleClose,
+                onSettings = { currentScreen = Screen.Settings },
                 searchState = searchState,
                 onOpenSearch = viewModel::openSearch,
                 onCloseSearch = viewModel::closeSearch,
@@ -184,6 +202,20 @@ fun RuneApp(
                 onReplace = viewModel::replace,
                 onReplaceAll = viewModel::replaceAll,
                 onToggleReplace = viewModel::toggleReplaceMode
+            )
+        }
+
+        Screen.Settings -> {
+            SettingsScreen(
+                preferences = preferences,
+                onWordWrapChange = viewModel::setWordWrap,
+                onFontSizeChange = viewModel::setFontSize,
+                onShowLineNumbersChange = viewModel::setShowLineNumbers,
+                onTabSizeChange = viewModel::setTabSize,
+                onDarkThemeChange = viewModel::setDarkTheme,
+                onUseSystemThemeChange = viewModel::setUseSystemTheme,
+                onSyntaxHighlightingChange = viewModel::setSyntaxHighlighting,
+                onBack = { currentScreen = Screen.Editor }
             )
         }
     }

@@ -49,6 +49,7 @@ fun EditorScreen(
     onSave: () -> Unit,
     onSaveAs: () -> Unit,
     onClose: () -> Unit,
+    onSettings: () -> Unit,
     searchState: SearchState,
     onOpenSearch: () -> Unit,
     onCloseSearch: () -> Unit,
@@ -110,6 +111,13 @@ fun EditorScreen(
                                 onSaveAs()
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Settings") },
+                            onClick = {
+                                showMenu = false
+                                onSettings()
+                            }
+                        )
                     }
                 }
             )
@@ -160,6 +168,7 @@ fun EditorScreen(
                     onValueChange = onTextChange,
                     fontSize = preferences.fontSize,
                     wordWrap = preferences.wordWrap,
+                    syntaxHighlighting = preferences.syntaxHighlighting,
                     verticalScrollState = scrollState,
                     modifier = Modifier.weight(1f)
                 )
