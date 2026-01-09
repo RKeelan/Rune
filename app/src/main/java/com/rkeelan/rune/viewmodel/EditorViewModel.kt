@@ -2,6 +2,7 @@ package com.rkeelan.rune.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.util.Log
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -24,6 +25,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
+
+    companion object {
+        private const val TAG = "RuneEditor"
+    }
 
     private val fileManager = FileManager(application)
     private val recentFilesRepository = RecentFilesRepository(application)
@@ -142,16 +147,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openFile(uri: Uri) {
+        val openStartTime = System.currentTimeMillis()
+        Log.i(TAG, "openFile: START uri=$uri")
+
         viewModelScope.launch {
             fileManager.takePersistablePermission(uri)
             val fileName = fileManager.getFileName(uri)
+            Log.i(TAG, "openFile: fileName=$fileName, permission taken")
 
+            val readStartTime = System.currentTimeMillis()
             fileManager.readFile(uri).fold(
                 onSuccess = { content ->
+                    val readEndTime = System.currentTimeMillis()
+                    Log.i(TAG, "openFile: file read complete in ${readEndTime - readStartTime}ms, " +
+                            "contentLength=${content.length}")
+
+                    val stateStartTime = System.currentTimeMillis()
                     undoManager.clear()
                     _editorState.value = EditorState(
                         textFieldValue = TextFieldValue(content)
                     )
+                    val stateEndTime = System.currentTimeMillis()
+                    Log.i(TAG, "openFile: editor state set in ${stateEndTime - stateStartTime}ms")
+
                     _fileState.value = FileState(
                         uri = uri,
                         name = fileName,
@@ -159,8 +177,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     updateUndoRedoState()
                     recentFilesRepository.addRecentFile(uri.toString(), fileName)
+
+                    val totalTime = System.currentTimeMillis() - openStartTime
+                    Log.i(TAG, "openFile: COMPLETE total=${totalTime}ms")
                 },
                 onFailure = { error ->
+                    val elapsed = System.currentTimeMillis() - openStartTime
+                    Log.e(TAG, "openFile: FAILED after ${elapsed}ms - ${error.javaClass.simpleName}: ${error.message}")
                     _errorMessage.value = "Failed to open file: ${error.message}"
                 }
             )

@@ -1,7 +1,9 @@
 package com.rkeelan.rune.ui
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -29,17 +31,54 @@ import com.rkeelan.rune.ui.theme.RuneTheme
 import com.rkeelan.rune.viewmodel.EditorViewModel
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        private const val TAG = "RuneMain"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // Check for incoming file intent
+        val incomingUri = handleIncomingIntent(intent)
+
         setContent {
-            RuneAppWithTheme()
+            RuneAppWithTheme(initialUri = incomingUri)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Handle file opened while app is already running
+        val uri = handleIncomingIntent(intent)
+        if (uri != null) {
+            Log.i(TAG, "onNewIntent: received uri=$uri (app already running)")
+            // For now, log it - proper handling would require passing to ViewModel
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?): Uri? {
+        if (intent == null) return null
+
+        Log.i(TAG, "handleIncomingIntent: action=${intent.action}, data=${intent.data}, type=${intent.type}")
+
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.also { uri ->
+                    Log.i(TAG, "handleIncomingIntent: ACTION_VIEW uri=$uri")
+                }
+            }
+            else -> null
         }
     }
 }
 
 @Composable
-fun RuneAppWithTheme(viewModel: EditorViewModel = viewModel()) {
+fun RuneAppWithTheme(
+    viewModel: EditorViewModel = viewModel(),
+    initialUri: Uri? = null
+) {
     val preferences by viewModel.preferences.collectAsState()
     val systemDarkTheme = isSystemInDarkTheme()
 
@@ -50,7 +89,7 @@ fun RuneAppWithTheme(viewModel: EditorViewModel = viewModel()) {
     }
 
     RuneTheme(darkTheme = darkTheme) {
-        RuneApp(viewModel = viewModel)
+        RuneApp(viewModel = viewModel, initialUri = initialUri)
     }
 }
 
@@ -62,7 +101,8 @@ sealed class Screen {
 
 @Composable
 fun RuneApp(
-    viewModel: EditorViewModel = viewModel()
+    viewModel: EditorViewModel = viewModel(),
+    initialUri: Uri? = null
 ) {
     val editorState by viewModel.editorState.collectAsState()
     val fileState by viewModel.fileState.collectAsState()
@@ -73,7 +113,17 @@ fun RuneApp(
     val errorMessage by viewModel.errorMessage.collectAsState()
     val searchState by viewModel.searchState.collectAsState()
 
-    var currentScreen by remember { mutableStateOf<Screen>(Screen.FilePicker) }
+    // Start on editor screen if we have an initial URI to open
+    var currentScreen by remember { mutableStateOf<Screen>(
+        if (initialUri != null) Screen.Editor else Screen.FilePicker
+    ) }
+
+    // Handle initial URI from intent
+    LaunchedEffect(initialUri) {
+        initialUri?.let { uri ->
+            viewModel.openFile(uri)
+        }
+    }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 

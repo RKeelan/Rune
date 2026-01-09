@@ -6,6 +6,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Rune is an Android text editor app focused on Markdown and MDX files. See [docs/Plan.md](docs/Plan.md) for the implementation roadmap.
 
+## Current Working State
+
+The `state/` directory contains current working documents:
+
+- [state/todo.md](state/todo.md) - Current todo list and known issues
+- [state/work.md](state/work.md) - Current work plan and implementation strategy
+- [state/investigation.md](state/investigation.md) - Completed investigations and findings
+
 ## Build Commands
 
 ```bash
