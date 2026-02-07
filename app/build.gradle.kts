@@ -91,7 +91,7 @@ dependencies {
     implementation("org.jetbrains:markdown:0.7.3")
 
     // Core
-    implementation("androidx.core:core-ktx:1.12.0")
+    implementation("androidx.core:core-ktx:1.17.0")
 
     // Testing - Unit Tests
     testImplementation("junit:junit:4.13.2")
