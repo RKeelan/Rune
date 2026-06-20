@@ -67,7 +67,7 @@ kotlin {
 
 dependencies {
     // Compose BOM
-    val composeBom = platform("androidx.compose:compose-bom:2026.05.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.06.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)
 
@@ -82,8 +82,8 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.9.8")
 
     // Lifecycle
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
 
     // Kotlinx Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
@@ -92,10 +92,10 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.1")
 
     // Markdown parsing for syntax highlighting
-    implementation("org.jetbrains:markdown:0.7.3")
+    implementation("org.jetbrains:markdown:0.7.5")
 
     // Core
-    implementation("androidx.core:core-ktx:1.18.0")
+    implementation("androidx.core:core-ktx:1.19.0")
 
     // Testing - Unit Tests
     testImplementation("junit:junit:4.13.2")
