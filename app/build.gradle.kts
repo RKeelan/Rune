@@ -67,7 +67,7 @@ kotlin {
 
 dependencies {
     // Compose BOM
-    val composeBom = platform("androidx.compose:compose-bom:2026.06.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.06.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)
 
@@ -92,7 +92,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.1")
 
     // Markdown parsing for syntax highlighting
-    implementation("org.jetbrains:markdown:0.7.5")
+    implementation("org.jetbrains:markdown:0.7.7")
 
     // Core
     implementation("androidx.core:core-ktx:1.19.0")
