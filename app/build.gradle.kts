@@ -92,7 +92,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.1")
 
     // Markdown parsing for syntax highlighting
-    implementation("org.jetbrains:markdown:0.7.7")
+    implementation("org.jetbrains:markdown:0.7.8")
 
     // Core
     implementation("androidx.core:core-ktx:1.19.0")
