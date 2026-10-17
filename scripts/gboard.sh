@@ -15,7 +15,7 @@
 # GBOARD_DY shifts every key down by that many pixels: Gboard's keyboard sits 32 px lower after a fresh boot than it does
 # after some sessions, for reasons not established.
 #
-# Usage: ANDROID_SERIAL=emulator-5554 prototype/scripts/gboard.sh type:hello space:-300 enter
+# Usage: ANDROID_SERIAL=emulator-5554 scripts/gboard.sh type:hello space:-300 enter
 set -euo pipefail
 
 adb="${ADB:-adb}"

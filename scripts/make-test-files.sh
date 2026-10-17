@@ -3,7 +3,7 @@
 # seed crosses adb, and the device concatenates copies of it. The files mix short and long lines and non-ASCII text, and each
 # holds a 1 MB line; the 500 MB and larger files also hold a 20 MB line.
 #
-# Usage: ANDROID_SERIAL=emulator-5554 prototype/scripts/make-test-files.sh [--with-4gb]
+# Usage: ANDROID_SERIAL=emulator-5554 scripts/make-test-files.sh [--with-4gb]
 set -euo pipefail
 
 adb="${ADB:-adb}"

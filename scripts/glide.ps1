@@ -6,7 +6,7 @@
 # shows its handwriting toolbar instead of the keyboard in every field, surviving a restart of Gboard; rebooting the emulator
 # clears it.
 #
-# Usage: prototype/scripts/glide.ps1 -Words hello,world [-Port 5554] [-StepMs 12]
+# Usage: scripts/glide.ps1 -Words hello,world [-Port 5554] [-StepMs 12]
 param(
     [Parameter(Mandatory)] [string[]] $Words,
     [int] $Port = 5554,

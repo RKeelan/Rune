@@ -10,7 +10,6 @@ on:
       - docs/**
       - state/**
       - scripts/**
-      - prototype/scripts/**
       - .claude/**
       - .github/dependabot.yml
   # Pull requests restore Gradle's cache from entries that runs on main save, so a change on main to what keys the cache, or to

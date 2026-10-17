@@ -195,14 +195,14 @@ On the emulator, a cold start that opens a file shows its text after about 0.5 s
 ### Measuring
 
 * The app logs how long each interaction took, from the input event's time to the commit of the frame showing its result, with tag `Rune` and the prefix `RUNE interaction`, through an `InteractionTimer` like Meals'. Android logs when Home reports itself fully drawn, and when the editor does.
-* Scripts drive the device over adb, as Meals' `measure.ts` does: cold starts, opening files of each size, typing, and flinging, many runs of each, reporting the median and the 90th percentile. `prototype/scripts/measure-open.sh` and `measure-scroll.sh` do this for opening and scrolling.
-* `prototype/scripts/make-test-files.sh` builds Markdown test files of up to several gigabytes on the device, from a seed of about 250 KB that it pushes and the device copies, so multi-gigabyte files never cross adb. The files mix short and long lines and non-ASCII text, and include lines of 1 MB and 20 MB.
+* Scripts drive the device over adb, as Meals' `measure.ts` does: cold starts, opening files of each size, typing, and flinging, many runs of each, reporting the median and the 90th percentile. `scripts/measure-open.sh` and `measure-scroll.sh` do this for opening and scrolling.
+* `scripts/make-test-files.sh` builds Markdown test files of up to several gigabytes on the device, from a seed of about 250 KB that it pushes and the device copies, so multi-gigabyte files never cross adb. The files mix short and long lines and non-ASCII text, and include lines of 1 MB and 20 MB.
 
 The emulator's data partition holds 10 GB, so a 2 GB test file fits, but several multi-gigabyte files at once may not.
 
 ## Modules and toolchain
 
-The Gradle project has two modules, as Meals does, and a third, `:prototype`, which exercises `:core`'s storage and keyboard window on the emulator until `:app` is built.
+The Gradle project has two modules, as Meals does.
 
 * `:core` is pure Kotlin on the JVM, and never depends on Android: the `ByteSource` interface and page cache, the piece tree, the line index, line endings and decoding, the journal's format, the highlighter, search, and the keyboard window's model, which maps window offsets to document bytes and decides when to rebase. Its tests run on the JVM, against generated files of any size, without an emulator. The SSH protocol code goes here too, behind interfaces, when it comes.
 * `:app` is thin: the editor view and its `InputConnection`, the Compose screens, `ByteSource` for local and SAF files, and the wiring between them.
