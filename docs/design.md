@@ -42,7 +42,7 @@ The app is a stack of screens, each replacing the one before in a single frame. 
 * Copy and Paste are on the bar as well as the floating toolbar, because the floating toolbar needs a long press to appear and sits wherever the selection is, often under the thumb. The bar's seven 48 dp buttons take 336 dp of the phone's width, about 443 dp at its default display size (1,080 px at 390 dpi).
 * Save is enabled while the document has unsaved edits. Saving a file that has changed on disk since it was opened says so in place of the bar, with Overwrite and Cancel, rather than in a dialog.
 * Edits are acted on at once and undone afterwards. Nothing asks for confirmation that Undo could take back.
-* Undo and Redo step through the document's versions. Typing is grouped into one undo step per word, or per pause of about a second, so that Undo takes back what a person thinks of as one change. Undo history lasts until the document is closed, across any number of saves (see Saving).
+* Undo and Redo step through the document's versions. Typing is grouped into one undo step per word, so that Undo takes back what a person thinks of as one change. Grouping by time alone does not work: merging edits less than 2 seconds apart made a sentence typed without stopping into one step. Undo history lasts until the document is closed, across any number of saves (see Saving).
 * The keyboard opening shortens the view of the text but does not move it: the top line stays where it was, unless the cursor would then be hidden behind the keyboard, in which case the text scrolls just far enough to show it.
 
 ## Storage
@@ -53,9 +53,12 @@ Opening a file must not read it, since reading 4 GB takes seconds and 4 GB does 
 
 * A file is read through a `ByteSource`: an interface that reports a length and reads a range of bytes at a given offset. Local files, files from other apps through the Storage Access Framework, and later files over SFTP each implement it. Nothing above it knows where the bytes come from.
 * A local or SAF file is opened as a file descriptor, and read with positional reads (`FileChannel.read(buffer, position)`), which neither move a shared file pointer nor need the reads in order.
-* Reads go through a cache of fixed pages, 64 KB each and about 64 of them, so about 4 MB, evicted least recently used. The editor reads a page only through the cache.
-* Pages are read on a background thread, never the main thread. The view asks for the pages around what it shows, a screen above and below as well, and draws with what the cache holds. A page that arrives late is drawn in the next frame.
-* The file is not memory-mapped. A mapped file that another process truncates raises SIGBUS when a page beyond the new end is touched, which kills the app, and OneDrive's sync rewrites files whenever a newer version arrives. A positional read past the end returns short, which the app can handle. Positional reads also work alike on a local file, a SAF file descriptor, and an SFTP handle, where mapping works only on the first.
+* Reads go through a cache of fixed pages, 64 KB each and 64 of them, so 4 MB, evicted least recently used. The editor reads a page only through the cache. That is enough to fling through a 2.2 GB file, and to scroll to its end, at about 40 MB of memory in all (PSS, on the emulator); its first frame takes about 22 MB.
+* Pages are read on a background thread, never the main thread. The view asks for the pages around what it shows, a screen above and below as well, and draws with what the cache holds. A page that arrives late is drawn in the next frame. Reading pages on the main thread caused no dropped frames on the emulator, but the phone's storage and OneDrive's provider have not been measured, and a read that stalls on the main thread drops frames.
+* The file is not memory-mapped. A mapped file that another process truncates raises SIGBUS when a page beyond the new end is touched, which kills the app, and OneDrive's sync rewrites files whenever a newer version arrives. A positional read of a truncated file raises an exception instead, which can be caught. Positional reads also work alike on a local file, a SAF file descriptor, and an SFTP handle, where mapping works only on the first.
+* A failed read is caught where the `ByteSource` is read, and treated as the file having changed on disk, by the same path as a changed size or last-modified time: the view stops reading the file, keeps drawing what the cache holds, and says the file has changed (see Undo, recovery, and the journal).
+
+The system file picker's descriptor for a local file supports positional reads; a 500 MB file opened through it reads like any local one. Some document providers answer `openFileDescriptor` with a pipe rather than a seekable file, especially for files that live in the cloud.
 
 ### The piece tree
 
@@ -66,24 +69,26 @@ The document is a piece tree, the structure VS Code uses for its text buffer: a 
 * The pieces are the leaves of a balanced tree, and each node records the total bytes and the total line breaks beneath it. Finding the piece that holds a byte offset, or the start of a line, walks down the tree in O(log n) steps for n pieces.
 * The tree is persistent: an edit copies the nodes on the path from the root to the leaf it changes and shares everything else with the version before. Each version is immutable, which gives three things. Undo and redo are a step from one version to another. Background work—indexing lines, highlighting, searching, saving—reads a version of its own while editing carries on, without locks. And a version holds a consistent document for as long as it is held, whatever the editor does meanwhile.
 * All offsets are bytes, held in a `Long`. A file of more than 2 GB has offsets beyond an `Int`, so nothing in the buffer uses one.
-* When a file is opened, the original is cut into pieces of 1 MB each, so that the line index can record the line breaks of each as it counts them. A 4 GB file starts as a tree of about 4,000 pieces.
 
 ### The line index
 
 Line numbers come from counting line breaks, and counting them in a 4 GB file reads all 4 GB.
 
-* A background thread reads the file from the start and counts line breaks in each original piece. As it finishes a piece, the tree's counts for that piece become known. Within each piece it records a checkpoint, the byte offset of a line's start, every 4,096 lines. Finding the start of a line descends the tree to the right piece, goes to the nearest checkpoint before the line, and reads forward from there over at most 4,096 lines.
+* A background thread reads the original from the start and counts the line breaks in each 64 KB page, publishing the counts as it goes. Finding the start of a line finds the page its line break falls in from the counts, and scans at most two pages, however long the lines. The counts take 8 bytes a page, 256 KB for a 2 GB file.
+* A piece of the original takes its count of line breaks from the page counts, scanning only the partial pages at its ends.
 * The first screen does not wait for the index. It shows the start of the file, which needs only the first page.
 * Until the index is complete, the number of lines is unknown. The gutter shows line numbers for the part of the file indexed so far, and nothing below it.
 * Edits keep the index current at no extra cost: an inserted piece counts its own line breaks as it is made.
-* The scrollbar measures the position by bytes, the byte offset of the top line over the document's length, both before the index is complete and after it. A position by lines would need the index, and neither measure gives the true height, which with soft wrap depends on laying out every line. Dragging the scrollbar's thumb jumps to a byte offset and starts drawing at the line that holds it.
+* The scrollbar measures the position by bytes, the byte offset of the top line over the document's length, both before the index is complete and after it. A position by lines would need the index, and neither measure gives the true height, which with soft wrap depends on laying out every line. Dragging the scrollbar's thumb jumps to a byte offset and starts drawing at the line that holds it. Positions from the scrollbar are worked out in `Double` or `Long` arithmetic, because a fraction in single-precision `Float` cannot name every line of a 36-million-line file.
+
+The scan reads 200 to 370 MB a second in a release build on the emulator, so a 2.2 GB file takes 6 to 8 seconds. That matters only for going to a line number far into the file before the scan reaches it.
 
 ### Text and line endings
 
 * Text is UTF-8. Only what is drawn, what the keyboard is shown (see The keyboard window), and what search matches is decoded, a line at a time.
 * A line break is LF, and CR LF counts as one break. Both are kept as they are: the bytes of the original are never rewritten, so a file with CR LF endings is saved with them. A new line typed in a document takes the ending of the document's first line break.
 * A file starting with a UTF-8 byte order mark keeps it, and the mark is not shown.
-* A line more than about 10,000 characters long is drawn in segments, each laid out and wrapped as if it were a line of its own, and broken at a character boundary. A minified JSON file or a log of base64 can hold a line of hundreds of megabytes, which no text layout handles.
+* A line longer than 8 KB is drawn in segments of 8 KB, each laid out and wrapped as if it were a line of its own, and broken at a character boundary. A minified JSON file or a log of base64 can hold a line of hundreds of megabytes, which no text layout handles; a 20 MB line drawn in segments flings smoothly.
 
 ### Undo, recovery, and the journal
 
@@ -102,7 +107,7 @@ Replaying a journal needs the original's bytes to be the ones the journal was ma
 * Before saving, Rune compares the file's size and last-modified time with those recorded when it was opened, and if either differs, says the file has changed and asks whether to overwrite it (see Editing).
 * Saving writes the document's pieces in order to a new file in the app's private files directory, reading the original through the page cache. It cannot write them straight to the file, because the pieces still read from it, and overwriting the start of the file would change bytes that later pieces have yet to copy. The new file lives beside the journal rather than in the cache directory, which Android may clear while the app is in the background.
 * The new file becomes the document's original, as a single piece, so the editor no longer reads the destination. Rune then copies the new file to the destination, opened for writing with truncation (mode `"wt"`; on some providers plain `"w"` does not truncate, leaving the end of a longer old file in place).
-* The save of a large file runs in the background with its progress shown in place of the bar, and editing carries on during it, against the new original.
+* The save of a large file runs in the background with its progress shown in place of the bar, and editing carries on during it, against the new original. Writing the new file runs at about 180 MB a second on the emulator, so a 2.2 GB file takes 12 seconds.
 
 Saving keeps undo working. Call the original before the save O and the new file T. Older versions of the document still read their pieces of O, which saving is about to overwrite, or after the first save to delete. But every byte of O that the current version still holds is now in T, at an offset the current version's pieces give, and each byte of O appears in the current version at most once, since pasted text goes through the add buffer. The only bytes of O that older versions need and that exist nowhere else are the ranges deleted since O became the original.
 
@@ -128,10 +133,16 @@ A View suits this better than a Compose layout for three reasons. The pieces a t
 
 An Android keyboard reads and edits the text through the `InputConnection`, and it addresses that text with `Int` offsets counted in UTF-16 characters from the start of the document. It also expects the document to be one contiguous string it can ask about: the text before the cursor, the text after it, the current selection, and the word being composed. A multi-gigabyte document fits neither expectation, so the keyboard is shown a window of the document instead.
 
-* The window is about 2,000 characters either side of the cursor, decoded into a string the `InputConnection` holds. The keyboard sees it as the whole document, with the cursor at its position in the window.
-* Each edit the keyboard makes—composing text, committing it, deleting around the cursor, moving the selection—is applied to the window's string and to the piece tree at once, mapping offsets in the window to bytes in the document.
-* When the cursor leaves the middle of the window, by more than half its reach, or by a tap far from it, Rune finishes any composition, builds a new window around the cursor, and calls `restartInput`, which makes the keyboard read the text afresh. While the keyboard is composing, the window is not moved.
-* The view reports each change of selection with `updateSelection`, in window offsets, and reports the cursor's position on screen through `CursorAnchorInfo` when the keyboard asks for it, as handwriting and floating keyboards do.
+* The window is about 2,000 characters either side of the cursor, decoded into a string the `InputConnection` holds. The keyboard sees it as the whole document, with the cursor at its position in the window. Gboard reads 600 characters either side of the cursor, through `getSurroundingText`, so the window holds more than it asks for.
+* Each edit the keyboard makes is applied to the window's string and to the piece tree at once, mapping offsets in the window to bytes in the document.
+* The view reports each change of selection with `updateSelection`, in window offsets. Gboard calls `requestCursorUpdates`, so the view supports `CursorAnchorInfo`, reporting the cursor's and the composing text's positions on screen.
+* `EditorInfo.initialToolType` is set to the tool that tapped the text, finger or stylus, so that Gboard opens its handwriting mode only for a stylus.
+
+Gboard 17.2.2 never composes in this field. Each key arrives as `commitText`, a suggestion as `replaceText` (new in API 34), an autocorrection as `deleteSurroundingText`, `commitCorrection`, and `commitText` in separate calls, Enter as `commitText("\n")`, a glided word as a single `commitText`, and backspace as `KEYCODE_DEL` key events.
+
+* The window moves only once the keyboard has made no call for about 400 ms, or at once when the cursor leaves the window. To move it, Rune builds a new window around the cursor and calls `restartInput`, which makes the keyboard read the text afresh. Waiting for a composition to finish would protect nothing, since Gboard does not compose; a pause is what shows that the keyboard has finished a sequence of calls, such as an autocorrection.
+* Typing never needs the window to move. It inserts at the cursor, which moves the cursor away from the window's start and leaves the text after it as it was. Only moving the cursor and deleting bring it toward an edge.
+* Gboard's spacebar swipe moves the cursor about 40 characters a swipe, a character at a time through `setSelection`, across line breaks. A single swipe stops at the window's edge, and if the window moves during the swipe, Gboard abandons it without harm, and the next swipe carries on. With about 2,000 characters either side, the edge is about 50 swipes away, so in practice a swipe does not reach it.
 
 The window is what makes typing behave normally. Gboard's spacebar swipe moves the cursor through the text it has been shown, glide typing and autocorrect replace the word before the cursor, and voice input inserts text and then revises it as recognition improves. Giving each line its own text field breaks all of these, because each field shows the keyboard a single line: the swipe stops at the end of the line, autocorrect cannot see the previous line, and deleting at the start of a line cannot join it to the one above.
 
@@ -146,7 +157,7 @@ The window is what makes typing behave normally. Gboard's spacebar swipe moves t
 
 Highlighting is a lexer that reads one line at a time, and carries a small state from the end of one line to the start of the next: whether the line is inside a fenced code block (and its fence's character and length), in front matter, in a JSX or HTML block, or in none. Within a line it marks headings, emphasis, code spans, links, list markers, block quotes, and MDX's `import` and `export` lines, JSX tags, and `{expressions}`. It also records where each block starts and ends—paragraph, list, table, fence, front matter—with the state at its start, not only colour spans, because rendering Markdown works block by block (see Rendered Markdown).
 
-* The state at the start of a line is checkpointed with the line index's checkpoints, so highlighting a line needs the lexer to read from the checkpoint before it, at most 4,096 lines.
+* The state at the start of each 64 KB page is checkpointed, aligned with the line index's page counts, so highlighting a line needs the lexer to read from the start of the line's page: at most 64 KB before the line.
 * The visible lines and a margin around them are highlighted on a background thread, against the version on screen. The view draws a line plain until its highlighting arrives, which on an ordinary scroll is before the line is drawn at all.
 * An edit invalidates the states after it. The lexer reads on from the edit until a line's state matches the state it had before the edit, and stops there, so typing a character re-lexes one line, while opening a code fence re-lexes until the fence is closed or the margin ends.
 * Jumping far into a file that has not been lexed that far assumes the state is none until the background pass catches up. A code fence open across the jump is highlighted wrongly until then.
@@ -165,24 +176,26 @@ The JetBrains Markdown parser and tree-sitter are not used, because each builds 
 Rune is held to Meals' speed requirements, timed the same way: on the Pixel 10 Pro XL, with a release build compiled from its profiles, which is how the phone runs an app once background dexopt has compiled it. Figures from the emulator do not show whether a requirement is met.
 
 * A cold start shows Home, with its recent files, within a median of 130 ms.
-* Opening a file shows its text in the editor's first frame. The editor screen is not shown until the page it starts on has been read, so no frame shows an empty editor or a spinner. From the tap on a recent local file to that frame takes at most 100 ms at the 90th percentile, whatever the file's size. Opening a file through OneDrive took 12 ms on the phone to open its stream, so the budget is mostly the app's.
-* Every keystroke and every scroll frame commits the frame that shows its result within 17 ms of the input at the 90th percentile: two frames at the phone's 120 Hz. The figure runs from input to commit, not to display, because the display presents a committed frame a further 17 to 20 ms later. Keystrokes are timed in a 4 GB file as well as a small one, and must not differ.
+* Opening a file shows its text in the editor's first frame. The editor screen is not shown until the page it starts on has been read, so no frame shows an empty editor or a spinner. From the tap on a recent local file to that frame takes at most 100 ms at the 90th percentile, whatever the file's size. Opening a file through OneDrive took 12 ms on the phone to open its stream, so the budget is mostly the app's. On the emulator, reopening a file in a running app shows its text in 24 ms, whatever its size.
+* Every keystroke and every scroll frame commits the frame that shows its result within 17 ms of the input at the 90th percentile: two frames at the phone's 120 Hz. The figure runs from input to commit, not to display, because the display presents a committed frame a further 17 to 20 ms later. Keystrokes are timed in a 4 GB file as well as a small one, and must not differ. On a 60 Hz emulator, a keystroke's frame commits in a median of 21 ms and 29 ms at the 90th percentile, within two of its 17 ms frames.
 
 A 1.2 MB file was enough to stop a design that held the whole document in a text field: opened from OneDrive on the phone, it loaded in 118 ms, then highlighting the whole document on the main thread and laying out every line kept the CPU busy and the garbage collector reclaiming tens of megabytes at a time, until Android declared the app not responding 42 seconds later.
 
 The 100 ms budget is Nielsen's limit for a response that feels instantaneous.
 
+On the emulator, a cold start that opens a file shows its text after about 0.5 seconds, whatever its size, and the time is all the app starting. Meeting the 130 ms cold start needs baseline profiles and measurement on the phone.
+
 ### Measuring
 
 * The app logs how long each interaction took, from the input event's time to the commit of the frame showing its result, with tag `Rune` and the prefix `RUNE interaction`, through an `InteractionTimer` like Meals'. Android logs when Home reports itself fully drawn, and when the editor does.
-* `scripts/measure` drives the phone over adb, as Meals' `measure.ts` does: cold starts, opening files of each size, typing, and flinging, many runs of each, reporting the median and the 90th percentile.
-* `scripts/generate-test-files.py` writes Markdown and log files of any size, up to several gigabytes, and pushes them to the device's Download folder.
+* Scripts drive the device over adb, as Meals' `measure.ts` does: cold starts, opening files of each size, typing, and flinging, many runs of each, reporting the median and the 90th percentile. `prototype/scripts/measure-open.sh` and `measure-scroll.sh` do this for opening and scrolling.
+* `prototype/scripts/make-test-files.sh` builds Markdown test files of up to several gigabytes on the device, from a seed of about 250 KB that it pushes and the device copies, so multi-gigabyte files never cross adb. The files mix short and long lines and non-ASCII text, and include lines of 1 MB and 20 MB.
 
-The emulator's data partition holds 10 GB, so a 2 GB test file fits, but several multi-gigabyte files at once may not; a test pushes the files it needs and removes them afterwards.
+The emulator's data partition holds 10 GB, so a 2 GB test file fits, but several multi-gigabyte files at once may not.
 
 ## Modules and toolchain
 
-The Gradle project has two modules, as Meals does.
+The Gradle project has two modules, as Meals does, and a third, `:prototype`, which exercises `:core`'s storage and keyboard window on the emulator until `:app` is built.
 
 * `:core` is pure Kotlin on the JVM, and never depends on Android: the `ByteSource` interface and page cache, the piece tree, the line index, line endings and decoding, the journal's format, the highlighter, search, and the keyboard window's model, which maps window offsets to document bytes and decides when to rebase. Its tests run on the JVM, against generated files of any size, without an emulator. The SSH protocol code goes here too, behind interfaces, when it comes.
 * `:app` is thin: the editor view and its `InputConnection`, the Compose screens, `ByteSource` for local and SAF files, and the wiring between them.
@@ -197,7 +210,7 @@ The Gradle project has two modules, as Meals does.
 * Its launch intent takes extras naming a file to open and a line or byte offset to open at, so a script can start the app where it needs it.
 * Compose controls carry test tags, which `testTagsAsResourceId` exposes to uiautomator, and the editor view has a resource id of its own.
 * The app logs structured lines to logcat with tag `Rune`, each prefixed `RUNE`, for timings and for events worth checking, such as a window rebase or a journal replay.
-* Typing is tested on the emulator with Gboard, through the keyboard rather than through `adb shell input text`, which bypasses it.
+* Typing is tested on the emulator with Gboard, through the keyboard rather than through `adb shell input text`, which bypasses it. `adb shell input` cannot produce a glide. Driving glide typing through the emulator console registers as a stylus, and can leave Gboard in handwriting mode until the emulator restarts.
 
 ## Appearance
 
