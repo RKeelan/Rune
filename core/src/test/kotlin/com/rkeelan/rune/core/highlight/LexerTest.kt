@@ -1,0 +1,279 @@
+package com.rkeelan.rune.core.highlight
+
+import com.rkeelan.rune.core.Utf8
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LexerTest {
+    private val markdown = fixture("constructs.md")
+    private val mdx = fixture("constructs.mdx")
+
+    @Test
+    fun headings() {
+        val lines = highlightAll(markdown, Dialect.MARKDOWN)
+        val t = tokens(markdown, Dialect.MARKDOWN)
+        assertEquals(listOf("HEADING_MARKER #", "HEADING Heading one"), t[0])
+        assertEquals(BlockKind.HEADING, lines[0].block)
+        // Setext headings are known from the underline, and marked on the line above.
+        assertEquals(listOf("HEADING Setext heading"), t[1])
+        assertEquals(BlockKind.HEADING, lines[1].block)
+        assertEquals(listOf("HEADING_MARKER =============="), t[2])
+        assertEquals(listOf("HEADING Second setext"), t[3])
+        assertEquals(listOf("HEADING_MARKER ---"), t[4])
+        assertEquals(listOf("HEADING_MARKER ##", "HEADING Closed", "HEADING_MARKER ##"), tokens("## Closed ##", Dialect.MARKDOWN)[0])
+        assertEquals(listOf<String>(), tokens("#hashtag", Dialect.MARKDOWN)[0])
+    }
+
+    @Test
+    fun emphasisAndCode() {
+        val t = tokens(markdown, Dialect.MARKDOWN)
+        assertEquals(
+            listOf("EMPHASIS *emphasis*", "STRONG **strong**", "EMPHASIS ***both***", "STRONG **both**", "CODE_SPAN `code`"),
+            t[5],
+        )
+        // Escapes, intraword underscores, and a code span with a backtick inside.
+        assertEquals(listOf("CODE_SPAN `` a ` b ``"), t[32])
+        assertEquals(listOf("CODE_SPAN `*not*`"), tokens("`*not*` *x", Dialect.MARKDOWN)[0])
+        assertEquals(listOf("EMPHASIS _a_"), tokens("_a_ and b_c_d", Dialect.MARKDOWN)[0])
+        assertEquals(listOf<String>(), tokens("``unclosed` code", Dialect.MARKDOWN)[0])
+    }
+
+    @Test
+    fun linksAndImages() {
+        val t = tokens(markdown, Dialect.MARKDOWN)
+        assertEquals(
+            listOf(
+                "LINK_TEXT [link]",
+                "LINK_URL (https://example.com \"Title\")",
+                "IMAGE_TEXT ![alt text]",
+                "LINK_URL (img.png)",
+                "LINK_TEXT [ref]",
+                "LINK_URL [id]",
+            ),
+            t[6],
+        )
+        assertEquals(listOf("AUTOLINK <https://example.com>", "AUTOLINK <someone@example.com>"), t[7])
+        assertEquals(listOf("LINK_TEXT [id]", "LINK_URL https://example.com/ref"), t[24])
+        assertEquals(listOf("LINK_TEXT [a *b*]", "EMPHASIS *b*", "LINK_URL (u_*v*)"), tokens("[a *b*](u_*v*)", Dialect.MARKDOWN)[0])
+        assertEquals(listOf<String>(), tokens("[not a link] (x)", Dialect.MARKDOWN)[0])
+    }
+
+    @Test
+    fun html() {
+        val lines = highlightAll(markdown, Dialect.MARKDOWN)
+        val t = tokens(markdown, Dialect.MARKDOWN)
+        assertEquals(listOf("HTML_TAG <span class=\"x\">", "HTML_TAG </span>", "HTML_COMMENT <!-- comment -->"), t[8])
+        assertEquals(BlockKind.HTML, lines[26].block)
+        // Markdown inside an HTML block is not Markdown.
+        assertEquals(listOf<String>(), t[27])
+        assertEquals(Block.HTML, lines[27].state.block)
+        assertEquals(listOf("HTML_TAG </div>"), t[28])
+        assertEquals(Block.NONE, lines[30].state.block)
+        val comment = tokens("<!-- one\n*two*\nthree -->\n*four*", Dialect.MARKDOWN)
+        assertEquals(listOf("HTML_COMMENT *two*"), comment[1])
+        assertEquals(listOf("HTML_COMMENT three -->"), comment[2])
+        assertEquals(listOf("EMPHASIS *four*"), comment[3])
+    }
+
+    @Test
+    fun listsQuotesBreaksAndTables() {
+        val lines = highlightAll(markdown, Dialect.MARKDOWN)
+        val t = tokens(markdown, Dialect.MARKDOWN)
+        assertEquals(listOf("LIST_MARKER -"), t[10])
+        assertEquals(BlockKind.LIST, lines[10].block)
+        assertNull(lines[11].block)
+        assertEquals(listOf("LIST_MARKER *", "LIST_MARKER [ ]"), t[12])
+        assertEquals(listOf("LIST_MARKER 1."), t[13])
+        assertNull(lines[13].block)
+        assertEquals(listOf("QUOTE_MARKER >", "EMPHASIS *text*"), t[15])
+        assertEquals(BlockKind.QUOTE, lines[15].block)
+        assertEquals(listOf("QUOTE_MARKER >", "QUOTE_MARKER >"), t[16])
+        assertEquals(listOf("THEMATIC_BREAK ***"), t[18])
+        assertEquals(BlockKind.THEMATIC_BREAK, lines[18].block)
+        // The header row learns it is a table from the delimiter row below it.
+        assertEquals(BlockKind.TABLE, lines[20].block)
+        assertEquals(listOf("TABLE_PIPE |", "TABLE_PIPE |", "TABLE_PIPE |"), t[20])
+        assertEquals(listOf("TABLE_DELIMITER |---|:-:|", "TABLE_PIPE |", "TABLE_PIPE |", "TABLE_PIPE |"), t[21])
+        assertEquals(listOf("TABLE_PIPE |", "TABLE_PIPE |", "TABLE_PIPE |"), t[22])
+        assertEquals(listOf("CODE_BLOCK indented code"), t[30])
+        assertEquals(BlockKind.INDENTED_CODE, lines[30].block)
+        // A paragraph's pipes are not a table's without a delimiter row.
+        assertEquals(listOf<String>(), tokens("a | b\nc | d", Dialect.MARKDOWN)[0])
+    }
+
+    @Test
+    fun blockStartsCarryTheirState() {
+        val lines = highlightAll(markdown, Dialect.MARKDOWN)
+        val starts = lines.filter { it.block != null }.map { it.block }
+        assertEquals(
+            listOf(
+                BlockKind.HEADING, BlockKind.HEADING, BlockKind.HEADING, BlockKind.PARAGRAPH, BlockKind.LIST, BlockKind.QUOTE,
+                BlockKind.THEMATIC_BREAK, BlockKind.TABLE, BlockKind.PARAGRAPH, BlockKind.HTML, BlockKind.INDENTED_CODE, BlockKind.PARAGRAPH,
+            ),
+            starts,
+        )
+        val fenced = highlightAll("Text\n\n```kotlin\nval x = 1\n```\n", Dialect.MARKDOWN)
+        assertEquals(BlockKind.FENCE, fenced[2].block)
+        assertEquals(Block.NONE, fenced[2].state.block)
+        assertEquals("kotlin", fenced[3].state.language)
+    }
+
+    @Test
+    fun mdx() {
+        val lines = highlightAll(mdx, Dialect.MDX)
+        val t = tokens(mdx, Dialect.MDX)
+        assertEquals(listOf("FRONT_MATTER_DELIMITER ---"), t[0])
+        assertEquals(listOf("FRONT_MATTER title: Example"), t[1])
+        assertEquals(listOf("ESM import { Chart } from './chart'"), t[3])
+        assertEquals(listOf("ESM export const meta = { draft: true }"), t[4])
+        assertEquals(BlockKind.ESM, lines[3].block)
+        assertEquals(listOf("HEADING_MARKER #", "HEADING Hello {props.name}", "EXPRESSION {props.name}"), t[6])
+        assertEquals(listOf("JSX_TAG <Note type=\"info\">"), t[8])
+        assertEquals(BlockKind.JSX, lines[8].block)
+        // Markdown inside JSX is Markdown.
+        assertEquals(listOf("STRONG **bold**", "EXPRESSION {1 + 1}"), t[9])
+        // A tag whose attributes span lines.
+        assertEquals(listOf("JSX_TAG <Chart"), t[12])
+        assertEquals(listOf("JSX_TAG   data={[1, 2, 3]}", "EXPRESSION {[1, 2, 3]}"), t[13])
+        assertEquals(Block.JSX_TAG, lines[14].state.block)
+        assertEquals(listOf("JSX_TAG />"), t[15])
+        assertEquals(Block.NONE, lines[16].state.block)
+        // An expression that spans lines.
+        assertEquals(BlockKind.EXPRESSION, lines[17].block)
+        assertEquals(listOf("EXPRESSION   items.map((i) => i * 2)"), t[18])
+        assertEquals(listOf("EXPRESSION }"), t[19])
+        assertEquals(Block.NONE, lines[20].state.block)
+        // A comment's apostrophe does not open a string.
+        assertEquals(listOf("EXPRESSION {/* a comment that doesn't close a brace */}"), t[21])
+        assertEquals(Block.NONE, lines[22].state.block)
+        assertEquals(listOf("JSX_TAG <Inline prop={x} />", "EXPRESSION {x}", "CODE_SPAN `<Code />`"), t[23])
+    }
+
+    @Test
+    fun mdxConstructsOnlyInMdx() {
+        val t = tokens(mdx, Dialect.MARKDOWN)
+        assertEquals(listOf<String>(), t[3])
+        assertEquals(listOf("HEADING_MARKER #", "HEADING Hello {props.name}"), t[6])
+        assertEquals(listOf("HTML_TAG <Note type=\"info\">"), t[8])
+        // In Markdown the tag starts an HTML block, which runs to the blank line.
+        assertEquals(listOf<String>(), t[9])
+        // MDX has no autolinks: '<' always starts JSX.
+        assertEquals(listOf("JSX_TAG <https://example.com>"), tokens("<https://example.com>", Dialect.MDX)[0])
+        assertEquals(Dialect.MARKDOWN, Dialect.forFileName("README.md"))
+        assertEquals(Dialect.MARKDOWN, Dialect.forFileName("notes.MARKDOWN"))
+        assertEquals(Dialect.MDX, Dialect.forFileName("page.mdx"))
+        assertNull(Dialect.forFileName("server.log"))
+        assertNull(Dialect.forFileName("notes.txt"))
+        assertNull(Dialect.forFileName("Makefile"))
+    }
+
+    @Test
+    fun nestedAndUnclosedFences() {
+        val lines = highlightAll(fixture("fences.md"), Dialect.MARKDOWN)
+        val t = tokens(fixture("fences.md"), Dialect.MARKDOWN)
+        assertEquals(listOf("FENCE ~~~~markdown", "FENCE_INFO markdown"), t[0])
+        // A backtick fence inside a tilde fence is code, and so is a shorter tilde fence.
+        assertEquals(listOf("CODE_BLOCK ```js"), t[1])
+        assertEquals(listOf("CODE_BLOCK ```"), t[3])
+        assertEquals(listOf("CODE_BLOCK ~~~"), t[4])
+        assertEquals(listOf("FENCE ~~~~"), t[5])
+        assertEquals(Block.NONE, lines[6].state.block)
+        assertEquals(listOf("FENCE ```python title=\"x\"", "FENCE_INFO python"), t[7])
+        // An unclosed fence runs to the end of the file.
+        assertEquals(listOf("CODE_BLOCK # not a heading"), t[9])
+        assertEquals(Block.FENCE, lines.last().state.block)
+        // Fences in quotes and list items.
+        val quoted = tokens("> ```\n> *code*\n> ```\n*text*", Dialect.MARKDOWN)
+        assertEquals(listOf("QUOTE_MARKER >", "CODE_BLOCK *code*"), quoted[1])
+        assertEquals(listOf("EMPHASIS *text*"), quoted[3])
+        val listed = tokens("- item\n\n  ```\n  *code*\n  ```\n  *text*", Dialect.MARKDOWN)
+        assertEquals(listOf("CODE_BLOCK *code*"), listed[3])
+        assertEquals(listOf("EMPHASIS *text*"), listed[5])
+    }
+
+    @Test
+    fun frontMatterOnlyAtFileStart() {
+        val t = tokens(fixture("not-front-matter.md"), Dialect.MARKDOWN)
+        assertEquals(listOf("THEMATIC_BREAK ---"), t[2])
+        assertEquals(listOf("HEADING title: not front matter"), t[3])
+        val toml = tokens("+++\ntitle = \"x\"\n+++\n# Body", Dialect.MARKDOWN)
+        assertEquals(listOf("FRONT_MATTER title = \"x\""), toml[1])
+        assertEquals(listOf("HEADING_MARKER #", "HEADING Body"), toml[3])
+        // A byte order mark before the front matter.
+        val bom = tokens("﻿---\na: 1\n---\n", Dialect.MARKDOWN)
+        assertEquals(listOf("FRONT_MATTER_DELIMITER ---"), bom[0])
+        assertEquals(listOf("FRONT_MATTER a: 1"), bom[1])
+    }
+
+    @Test
+    fun crLfEndingsGiveTheSameSpans() {
+        for ((text, dialect) in listOf(markdown to Dialect.MARKDOWN, mdx to Dialect.MDX, fixture("fences.md") to Dialect.MARKDOWN)) {
+            val lf = highlightAll(text, dialect)
+            val crlf = highlightAll(text.replace("\n", "\r\n"), dialect)
+            assertEquals(lf.size, crlf.size)
+            for (i in lf.indices) {
+                assertEquals("line $i", lf[i].toString().substringAfter(':'), crlf[i].toString().substringAfter(':'))
+                assertEquals(lf[i].state, crlf[i].state)
+            }
+        }
+    }
+
+    @Test
+    fun nonAsciiAndEmoji() {
+        val text = fixture("unicode.md")
+        val tree = treeOf(text)
+        val lines = HighlightEngine(Dialect.MARKDOWN, tree).highlight(0, 10)!!.lines
+        assertEquals(listOf("HEADING_MARKER #", "HEADING Café ☕ heading"), tokens(tree, lines[0]))
+        assertEquals(listOf("EMPHASIS *emphasised 🎉 text*", "CODE_SPAN `código`"), tokens(tree, lines[1]))
+        assertEquals(listOf("LINK_TEXT [lien]", "LINK_URL (https://exemple.fr/é)"), tokens(tree, lines[2]))
+        // Spans convert to char indices in the decoded line the editor draws.
+        val line = lines[1]
+        val bytes = tree.bytes(line.start, (line.length - 1).toInt())
+        val decoded = Utf8.decode(bytes)
+        val chars = line.charSpans(decoded)
+        assertEquals("*emphasised 🎉 text*", decoded.text.substring(chars[0], chars[1]))
+        assertEquals("`código`", decoded.text.substring(chars[3], chars[4]))
+        // And to a segment of the line, clipped at its edges.
+        val segmentStart = 12
+        val segment = Utf8.decode(bytes, segmentStart, bytes.size)
+        val clipped = line.charSpans(segment, segmentStart)
+        assertEquals("emphasised 🎉 text*", segment.text.substring(clipped[0], clipped[1]))
+    }
+
+    @Test
+    fun veryLongLines() {
+        val long = "*a* " + "x".repeat(3_000_000) + " *b*"
+        val text = "$long\n# After\n"
+        val tree = treeOf(text)
+        val lines = HighlightEngine(Dialect.MARKDOWN, tree).highlight(0, 10)!!.lines
+        assertEquals(long.length + 1L, lines[0].length)
+        // Only the start of a long line is lexed.
+        assertEquals(listOf("EMPHASIS *a*"), tokens(tree, lines[0]))
+        assertEquals(listOf("HEADING_MARKER #", "HEADING After"), tokens(tree, lines[1]))
+        assertEquals(3, lines.size)
+    }
+
+    @Test
+    fun pathologicalLinesStayLinear() {
+        // Each of these defeats a naive search for a closing delimiter from every opener.
+        val n = 200_000
+        for (line in listOf("[a](".repeat(n / 4), "`".repeat(30) + "x`".repeat(n / 2), "<a ".repeat(n / 3), "**a".repeat(n / 3), "_(".repeat(n / 2))) {
+            val start = System.nanoTime()
+            highlightAll(line, Dialect.MARKDOWN)
+            highlightAll(line, Dialect.MDX)
+            val ms = (System.nanoTime() - start) / 1_000_000
+            assertTrue("${line.take(10)} took $ms ms", ms < 2000)
+        }
+    }
+
+    @Test
+    fun emptyDocument() {
+        val lines = highlightAll("", Dialect.MARKDOWN)
+        assertEquals(1, lines.size)
+        assertEquals(0, lines[0].spanCount)
+        assertFalse(lines[0].state.block != Block.NONE)
+    }
+}

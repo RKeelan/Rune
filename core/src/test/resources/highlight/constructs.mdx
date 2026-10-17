@@ -1,0 +1,24 @@
+---
+title: Example
+---
+import { Chart } from './chart'
+export const meta = { draft: true }
+
+# Hello {props.name}
+
+<Note type="info">
+Some **bold** text with {1 + 1} inside.
+</Note>
+
+<Chart
+  data={[1, 2, 3]}
+  title="Sales"
+/>
+
+{
+  items.map((i) => i * 2)
+}
+
+{/* a comment that doesn't close a brace */}
+
+Text with <Inline prop={x} /> and `<Code />` here.

@@ -9,6 +9,9 @@ const val UNKNOWN = -1L
 internal interface TextBuffer {
     fun read(position: Long, dst: ByteArray, offset: Int, length: Int)
 
+    /** Reads like [read], but around any page cache, for scans that would otherwise evict the pages on screen. */
+    fun readThrough(position: Long, dst: ByteArray, offset: Int, length: Int) = read(position, dst, offset, length)
+
     /** The number of newlines in start until end, or [UNKNOWN]. */
     fun countNewlines(start: Long, end: Long): Long
 
@@ -31,6 +34,8 @@ class OriginalBuffer(val cache: PageCache) : TextBuffer {
     val size: Long get() = cache.size
 
     override fun read(position: Long, dst: ByteArray, offset: Int, length: Int) = cache.read(position, dst, offset, length)
+
+    override fun readThrough(position: Long, dst: ByteArray, offset: Int, length: Int) = cache.readThrough(position, dst, offset, length)
 
     override fun countNewlines(start: Long, end: Long): Long {
         val index = index ?: return UNKNOWN

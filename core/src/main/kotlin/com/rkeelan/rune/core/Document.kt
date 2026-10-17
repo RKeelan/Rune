@@ -14,7 +14,45 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     class State(val tree: PieceTree, val cursor: Long) {
         // Identifies the version's content, for telling whether the document differs from the version last saved.
         internal var version = 0L
+
+        // The change from this version to the one beside it: on the undo stack, the version after it; on the redo stack, the
+        // version before it. Null if not known, for a state made by a caller.
+        internal var change: Change? = null
     }
+
+    /**
+     * A change to the document's bytes: [removed] bytes at [offset] of the version before replaced by [inserted] bytes. An undo
+     * step that grouped several edits reports one change covering them all. [SAME] is a new version with the same bytes, such as
+     * a save makes, and null in [lastChange] means the change is not known.
+     */
+    class Change(val offset: Long, val removed: Long, val inserted: Long) {
+        val inverse: Change get() = Change(offset, inserted, removed)
+
+        /** This change followed by [next], as one change covering both. */
+        fun then(next: Change): Change {
+            // Both ranges, in the coordinates of the version between them.
+            val start = minOf(offset, next.offset)
+            val end = maxOf(offset + inserted, next.offset + next.removed)
+            return Change(start, end - inserted + removed - start, end - next.removed + next.inserted - start)
+        }
+
+        override fun equals(other: Any?) = other is Change && offset == other.offset && removed == other.removed && inserted == other.inserted
+
+        override fun hashCode() = (offset * 31 + removed).hashCode() * 31 + inserted.hashCode()
+
+        override fun toString() = "Change(at $offset, -$removed, +$inserted)"
+
+        companion object {
+            val SAME = Change(0, 0, 0)
+        }
+    }
+
+    /**
+     * The change the last [replace], [undo], [redo], save, or [onLineIndexReady] made to [tree], for views and the highlighter to
+     * invalidate exactly what changed. Null before any change.
+     */
+    var lastChange: Change? = null
+        private set
 
     var journal: Journal? = journal
         private set
@@ -73,14 +111,16 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
      * undo or redo. An insertion after a deletion at the same place extends it, so that an autocorrection, which deletes a word
      * and inserts its correction, is one step. Moving the cursor ends the step too; see [endUndoGroup].
      */
-    fun replace(offset: Long, length: Long, bytes: ByteArray, cursorBefore: Long, now: Long = clock()) {
+    fun replace(offset: Long, length: Long, bytes: ByteArray, cursorBefore: Long, now: Long = clock()): Change {
         require(offset >= 0 && length >= 0 && offset + length <= tree.length) { "Replace of $length at $offset in ${tree.length}" }
         val newStep = startsStep(offset, length, bytes, now)
         lastEditTime = now
         val addStart = buffers.add.size
-        push(newStep, cursorBefore)
+        val change = Change(offset, length, bytes.size.toLong())
+        push(newStep, cursorBefore, change)
         tree = tree.replace(offset, length, bytes)
         if (!replaying) journal?.recordEdit(offset, length, addStart, bytes.size.toLong(), cursorBefore, newStep)
+        return change
     }
 
     /** Ends the current undo step, so that the next edit starts another. Call it when the cursor moves other than by editing. */
@@ -132,8 +172,19 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         }
     }
 
-    private fun push(newStep: Boolean, cursorBefore: Long) {
-        if (newStep) undoStack.add(State(tree, cursorBefore).also { it.version = version })
+    private fun push(newStep: Boolean, cursorBefore: Long, change: Change) {
+        if (newStep) {
+            undoStack.add(
+                State(tree, cursorBefore).also {
+                    it.version = version
+                    it.change = change
+                },
+            )
+        } else {
+            // The edit extends the step, so the step's change grows to cover it.
+            undoStack.lastOrNull()?.let { it.change = it.change?.then(change) }
+        }
+        lastChange = change
         redoStack.clear()
         version = nextVersion++
         revision++
@@ -146,7 +197,16 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
 
     private fun step(from: ArrayList<State>, to: ArrayList<State>, cursorNow: Long): Long? {
         val state = from.removeLastOrNull() ?: return null
-        to.add(State(tree, cursorNow).also { it.version = version })
+        // The state's change leads from its version to this one, so stepping back to it is the inverse, and the state pushed in
+        // this one's place leads back by that.
+        val change = state.change?.inverse
+        to.add(
+            State(tree, cursorNow).also {
+                it.version = version
+                it.change = change
+            },
+        )
+        lastChange = change
         // Versions made before the line index was built lack line counts; filling them in is cheap once it exists.
         tree = state.tree.withLineCounts()
         version = state.version
@@ -160,6 +220,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         val filled = tree.withLineCounts()
         if (filled !== tree) {
             tree = filled
+            lastChange = Change.SAME
             revision++
         }
     }
@@ -225,6 +286,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         }
         buffers.addOriginal(saved)
         tree = tree.rebasedOnto(base, saved)
+        lastChange = Change.SAME
         revision++
         group = NONE
     }
@@ -247,7 +309,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     }
 
     internal fun replay(offset: Long, length: Long, addStart: Long, addLength: Long, cursorBefore: Long, newStep: Boolean) {
-        push(newStep, cursorBefore)
+        push(newStep, cursorBefore, Change(offset, length, addLength))
         tree = tree.replaceAdded(offset, length, addStart, addLength)
     }
 

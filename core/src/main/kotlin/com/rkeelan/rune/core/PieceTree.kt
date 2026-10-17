@@ -100,6 +100,20 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
         }
     }
 
+    /**
+     * Copies like [read], but reads originals around their page caches, through whatever source holds their bytes now, so that a
+     * scan far through the document neither evicts the pages on screen nor misses bytes that saving has moved.
+     */
+    fun readThrough(offset: Long, dst: ByteArray, dstOffset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset + length <= this.length) { "Read of $length at $offset in ${this.length}" }
+        var written = dstOffset
+        forEachPiece(root, 0, offset, offset + length) { piece, from, to ->
+            val n = (to - from).toInt()
+            piece.buffer.readThrough(piece.start + from, dst, written, n)
+            written += n
+        }
+    }
+
     fun bytes(offset: Long, length: Int): ByteArray = ByteArray(length).also { read(offset, it, 0, length) }
 
     fun byteAt(offset: Long): Byte = bytes(offset, 1)[0]

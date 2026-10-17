@@ -1,0 +1,70 @@
+package com.rkeelan.rune.core.highlight
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+class HighlighterTest {
+    private fun LinkedBlockingQueue<HighlightResult>.next(): HighlightResult {
+        val result = poll(10, TimeUnit.SECONDS)
+        assertNotNull("No result within 10 seconds", result)
+        return result!!
+    }
+
+    @Test
+    fun answersRequestsAndEditsInOrder() {
+        val text = "# Title\n\nSome *text*.\n"
+        val tree = treeOf(text)
+        Highlighter(Dialect.MARKDOWN, tree).use { highlighter ->
+            val results = LinkedBlockingQueue<HighlightResult>()
+            highlighter.request(tree, 0, 10) { results.add(it) }
+            val first = results.next()
+            assertSame(tree, first.version)
+            assertTrue(first.exact)
+            assertEquals(listOf("HEADING_MARKER #", "HEADING Title"), tokens(tree, first.lines[0]))
+
+            val edited = tree.insert(9, "```\n".toByteArray())
+            highlighter.edit(edited, 9, 0, 4)
+            highlighter.request(edited, 0, 10) { results.add(it) }
+            val second = results.next()
+            assertSame(edited, second.version)
+            assertEquals(Block.FENCE, second.lines[3].state.block)
+        }
+    }
+
+    @Test
+    fun anInexactResultIsAnsweredAgainOnceExact() {
+        // Far enough into the file that the first answer comes before the background pass reaches it.
+        val text = "```\n" + "plain line of text that is code\n".repeat(200_000)
+        val tree = treeOf(text)
+        val start = text.length - 32L * 10
+        Highlighter(Dialect.MARKDOWN, tree).use { highlighter ->
+            val results = LinkedBlockingQueue<HighlightResult>()
+            highlighter.request(tree, start, 5) { results.add(it) }
+            var result = results.next()
+            if (!result.exact) result = results.next()
+            assertTrue(result.exact)
+            assertEquals(Block.FENCE, result.lines[0].state.block)
+        }
+    }
+
+    @Test
+    fun aNewRequestCancelsTheOneBefore() {
+        val tree = treeOf("text\n".repeat(1000))
+        Highlighter(Dialect.MARKDOWN, tree).use { highlighter ->
+            val results = LinkedBlockingQueue<HighlightResult>()
+            val first = highlighter.request(tree, 0, 10) { results.add(it) }
+            val second = highlighter.request(tree, 50, 10) { results.add(it) }
+            assertTrue(first.cancelled)
+            assertFalse(second.cancelled)
+            var result = results.next()
+            if (result.start == 0L) result = results.next()
+            assertEquals(50L, result.start)
+        }
+    }
+}
