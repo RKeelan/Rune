@@ -1,9 +1,10 @@
 package com.rkeelan.rune.core
 
 import java.io.OutputStream
+import java.util.IdentityHashMap
 
-/** A run of [length] bytes at [start] in the original file or the add buffer, holding [newlines] newlines, or [UNKNOWN]. */
-internal class Piece(val inAdd: Boolean, val start: Long, val length: Long, val newlines: Long) {
+/** A run of [length] bytes at [start] in [buffer], holding [newlines] newlines, or [UNKNOWN]. */
+internal class Piece(val buffer: TextBuffer, val start: Long, val length: Long, val newlines: Long) {
     val end: Long get() = start + length
 }
 
@@ -24,11 +25,25 @@ private val Node?.height get() = this?.height ?: 0
 private val Node?.length get() = this?.length ?: 0L
 private val Node?.newlines get() = this?.newlines ?: 0L
 
-/** The storage for a document's original file and inserted text, shared by every version of the document. */
-class Buffers(val original: OriginalBuffer?) {
+/**
+ * The storage for a document's originals and inserted text, shared by every version of the document. [original] is the newest
+ * original, which the current version reads: the file as opened, until a save makes the file it wrote the original.
+ */
+class Buffers(original: OriginalBuffer?) {
+    var original: OriginalBuffer? = original
+        internal set
+
     val add = AddBuffer()
 
-    internal fun of(piece: Piece): TextBuffer = if (piece.inAdd) add else original!!
+    private val all = ArrayList<OriginalBuffer>().apply { original?.let(::add) }
+
+    /** Every original the document has had, oldest first. Older versions still read the earlier ones. */
+    val originals: List<OriginalBuffer> get() = synchronized(all) { all.toList() }
+
+    internal fun addOriginal(buffer: OriginalBuffer) {
+        synchronized(all) { all.add(buffer) }
+        original = buffer
+    }
 }
 
 /**
@@ -49,23 +64,29 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
     /** Replaces [length] bytes at [offset] with [bytes]. */
     fun replace(offset: Long, length: Long, bytes: ByteArray): PieceTree {
         require(offset >= 0 && length >= 0 && offset + length <= this.length) { "Replace of $length at $offset in ${this.length}" }
+        if (bytes.isEmpty()) return replaceAdded(offset, length, 0, 0)
+        val start = buffers.add.append(bytes)
+        return replaceAdded(offset, length, start, bytes.size.toLong())
+    }
+
+    /** Replaces [length] bytes at [offset] with the [addLength] bytes at [addStart] in the add buffer, which already holds them. */
+    internal fun replaceAdded(offset: Long, length: Long, addStart: Long, addLength: Long): PieceTree {
+        require(offset >= 0 && length >= 0 && offset + length <= this.length) { "Replace of $length at $offset in ${this.length}" }
         val (before, rest) = split(root, offset)
         val after = split(rest, length).second
-        if (bytes.isEmpty()) return PieceTree(concat(before, after), buffers)
+        if (addLength == 0L) return PieceTree(concat(before, after), buffers)
         val add = buffers.add
-        val addEnd = add.size
-        val start = add.append(bytes)
-        val newlines = countNewlines(bytes, 0, bytes.size)
+        val newlines = add.countNewlines(addStart, addStart + addLength)
         // Typing appends to the add buffer right after the previous keystroke's bytes, so that piece grows rather than a new
         // piece being made per keystroke.
         if (before != null) {
             val (head, last) = splitLast(before)
-            if (last.inAdd && last.end == addEnd && start == addEnd) {
-                val grown = Piece(true, last.start, last.length + bytes.size, last.newlines + newlines)
+            if (last.buffer === add && last.end == addStart) {
+                val grown = Piece(add, last.start, last.length + addLength, last.newlines + newlines)
                 return PieceTree(join(head, grown, after), buffers)
             }
         }
-        return PieceTree(join(before, Piece(true, start, bytes.size.toLong(), newlines), after), buffers)
+        return PieceTree(join(before, Piece(add, addStart, addLength, newlines), after), buffers)
     }
 
     /** Copies [length] bytes at [offset] into [dst] at [dstOffset]. */
@@ -74,7 +95,7 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
         var written = dstOffset
         forEachPiece(root, 0, offset, offset + length) { piece, from, to ->
             val n = (to - from).toInt()
-            buffers.of(piece).read(piece.start + from, dst, written, n)
+            piece.buffer.read(piece.start + from, dst, written, n)
             written += n
         }
     }
@@ -129,7 +150,7 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
             k -= leftNewlines
             base += node.left.length
             val piece = node.piece
-            if (k < piece.newlines) return base + buffers.of(piece).nthNewline(piece.start, piece.end, k) - piece.start + 1
+            if (k < piece.newlines) return base + piece.buffer.nthNewline(piece.start, piece.end, k) - piece.start + 1
             k -= piece.newlines
             base += piece.length
             node = node.right
@@ -151,7 +172,7 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
             count += node.left.newlines
             base += node.left.length
             val piece = node.piece
-            if (offset < base + piece.length) return count + buffers.of(piece).countNewlines(piece.start, piece.start + offset - base)
+            if (offset < base + piece.length) return count + piece.buffer.countNewlines(piece.start, piece.start + offset - base)
             count += piece.newlines
             base += piece.length
             node = node.right
@@ -159,17 +180,145 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
         return count
     }
 
-    /** This version with the newline counts of its original-file pieces filled in, once the line index is built. */
+    /**
+     * The zero-based line that holds [offset] if the newlines before it are known, or null. They can be known before [lineCount]
+     * is, because a line index publishes its counts as it scans. Subtrees whose counts were unknown when they were made are
+     * counted piece by piece, so this costs more than [lineOf] until [withLineCounts] fills them in.
+     */
+    fun knownLineOf(offset: Long): Long? {
+        require(offset in 0..length) { "Offset $offset is outside $length" }
+        return newlinesBefore(root, offset).takeIf { it != UNKNOWN }
+    }
+
+    private fun newlinesBefore(node: Node?, offset: Long): Long {
+        if (node == null || offset <= 0) return 0
+        if (offset >= node.length && node.newlines != UNKNOWN) return node.newlines
+        val leftLength = node.left.length
+        if (offset <= leftLength) return newlinesBefore(node.left, offset)
+        val left = newlinesBefore(node.left, leftLength)
+        if (left == UNKNOWN) return UNKNOWN
+        val piece = node.piece
+        val inPiece = offset - leftLength
+        if (inPiece < piece.length) {
+            val n = piece.buffer.countNewlines(piece.start, piece.start + inPiece)
+            return if (n == UNKNOWN) UNKNOWN else left + n
+        }
+        val n = piece.knownNewlines()
+        if (n == UNKNOWN) return UNKNOWN
+        val right = newlinesBefore(node.right, inPiece - piece.length)
+        return if (right == UNKNOWN) UNKNOWN else left + n + right
+    }
+
+    /** The offset at which zero-based [line] starts if the newlines before it are known, or null. See [knownLineOf]. */
+    fun knownLineStart(line: Long): Long? {
+        require(line >= 0) { "Line $line" }
+        if (line == 0L) return 0
+        // Line n starts after the newline with ordinal n - 1.
+        val position = seekNewline(root, longArrayOf(line - 1, 0))
+        return if (position >= 0) position + 1 else null
+    }
+
+    /**
+     * The document offset of the newline with ordinal seek[0] in [node]'s subtree, which starts at document offset seek[1].
+     * Returns -1 having advanced seek past the subtree if it holds fewer newlines, or -2 if the position is not yet known.
+     */
+    private fun seekNewline(node: Node?, seek: LongArray): Long {
+        if (node == null) return -1
+        if (node.newlines != UNKNOWN && seek[0] >= node.newlines) {
+            seek[0] -= node.newlines
+            seek[1] += node.length
+            return -1
+        }
+        val left = seekNewline(node.left, seek)
+        if (left != -1L) return left
+        val piece = node.piece
+        val n = piece.knownNewlines()
+        if (n == UNKNOWN || seek[0] < n) {
+            val position = piece.buffer.nthNewline(piece.start, piece.end, seek[0])
+            return if (position >= 0) seek[1] + position - piece.start else -2
+        }
+        seek[0] -= n
+        seek[1] += piece.length
+        return seekNewline(node.right, seek)
+    }
+
+    private fun Piece.knownNewlines(): Long = if (newlines != UNKNOWN) newlines else buffer.countNewlines(start, end)
+
+    /**
+     * This version with the newline counts filled in that the line indexes now know. Indexes publish counts as they scan, so this
+     * is worth calling as they progress as well as once they finish.
+     */
     fun withLineCounts(): PieceTree {
-        if (root.newlines != UNKNOWN || buffers.original?.index == null) return this
-        return PieceTree(fill(root), buffers)
+        if (root.newlines != UNKNOWN) return this
+        val filled = fill(root)
+        return if (filled === root) this else PieceTree(filled, buffers)
     }
 
     private fun fill(node: Node?): Node? {
         if (node == null || node.newlines != UNKNOWN) return node
+        val left = fill(node.left)
+        val right = fill(node.right)
         val p = node.piece
-        val piece = if (p.newlines == UNKNOWN) Piece(p.inAdd, p.start, p.length, buffers.of(p).countNewlines(p.start, p.end)) else p
-        return Node(fill(node.left), piece, fill(node.right))
+        val piece = if (p.newlines == UNKNOWN) p.withNewlines(p.buffer.countNewlines(p.start, p.end)) else p
+        return if (left === node.left && right === node.right && piece === p) node else Node(left, piece, right)
+    }
+
+    /** Calls [action] with each piece in document order and the document offset at which it starts. */
+    internal fun forEachPiece(action: (Piece, Long) -> Unit) {
+        var base = 0L
+        forEachPiece(root, 0, 0, length) { piece, _, _ ->
+            action(piece, base)
+            base += piece.length
+        }
+    }
+
+    /**
+     * This version with every run of bytes that [saved] holds read from [target] instead, which holds [saved]'s bytes in order.
+     * Each byte of a buffer appears at most once in a version, so a run's place in [target] is the offset at which [saved] holds
+     * it. Runs that [saved] does not hold keep their pieces. Adjacent pieces that continue each other are joined, so [saved]
+     * itself becomes a single piece.
+     */
+    internal fun rebasedOnto(saved: PieceTree, target: OriginalBuffer): PieceTree {
+        // For each buffer, the runs of it that saved holds, as start, length, and offset in target, sorted by start.
+        val runs = IdentityHashMap<TextBuffer, ArrayList<LongArray>>()
+        saved.forEachPiece { piece, offset -> runs.getOrPut(piece.buffer) { ArrayList() }.add(longArrayOf(piece.start, piece.length, offset)) }
+        runs.values.forEach { list -> list.sortBy { it[0] } }
+        val out = ArrayList<Piece>()
+
+        fun emit(buffer: TextBuffer, start: Long, end: Long) {
+            val newlines = buffer.countNewlines(start, end)
+            val last = out.lastOrNull()
+            if (last != null && last.buffer === buffer && last.end == start) {
+                val total = if (last.newlines == UNKNOWN || newlines == UNKNOWN) UNKNOWN else last.newlines + newlines
+                out[out.size - 1] = Piece(buffer, last.start, end - last.start, total)
+            } else {
+                out.add(Piece(buffer, start, end - start, newlines))
+            }
+        }
+
+        forEachPiece { piece, _ ->
+            val list = runs[piece.buffer]
+            var pos = piece.start
+            if (list != null) {
+                // Runs never overlap, so the first that might hold pos is the last that starts at or before it.
+                var i = list.binarySearchBy(pos) { it[0] }.let { if (it >= 0) it else maxOf(0, -it - 2) }
+                while (pos < piece.end) {
+                    while (i < list.size && list[i][0] + list[i][1] <= pos) i++
+                    if (i == list.size || list[i][0] >= piece.end) break
+                    val run = list[i]
+                    if (run[0] > pos) {
+                        emit(piece.buffer, pos, run[0])
+                        pos = run[0]
+                    }
+                    val end = minOf(piece.end, run[0] + run[1])
+                    val at = run[2] + (pos - run[0])
+                    emit(target, at, at + (end - pos))
+                    pos = end
+                }
+            }
+            if (pos < piece.end) emit(piece.buffer, pos, piece.end)
+        }
+        return PieceTree(build(out, 0, out.size), buffers)
     }
 
     fun writeTo(out: OutputStream) {
@@ -178,7 +327,7 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
             var pos = from
             while (pos < to) {
                 val n = minOf(chunk.size.toLong(), to - pos).toInt()
-                buffers.of(piece).read(piece.start + pos, chunk, 0, n)
+                piece.buffer.read(piece.start + pos, chunk, 0, n)
                 out.write(chunk, 0, n)
                 pos += n
             }
@@ -198,10 +347,10 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
     }
 
     private fun splitPiece(piece: Piece, at: Long): Pair<Piece, Piece> {
-        val buffer = buffers.of(piece)
+        val buffer = piece.buffer
         val leftNewlines = if (piece.newlines == UNKNOWN) UNKNOWN else buffer.countNewlines(piece.start, piece.start + at)
         val rightNewlines = if (leftNewlines == UNKNOWN) UNKNOWN else piece.newlines - leftNewlines
-        return Piece(piece.inAdd, piece.start, at, leftNewlines) to Piece(piece.inAdd, piece.start + at, piece.length - at, rightNewlines)
+        return Piece(buffer, piece.start, at, leftNewlines) to Piece(buffer, piece.start + at, piece.length - at, rightNewlines)
     }
 
     /** Splits [node] into the bytes before [offset] and the bytes from it, splitting a piece that straddles it. */
@@ -240,6 +389,15 @@ private fun forEachPiece(node: Node?, base: Long, from: Long, to: Long, action: 
     val pieceEnd = pieceStart + node.piece.length
     if (from < pieceEnd && to > pieceStart) action(node.piece, maxOf(from, pieceStart) - pieceStart, minOf(to, pieceEnd) - pieceStart)
     forEachPiece(node.right, pieceEnd, from, to, action)
+}
+
+private fun Piece.withNewlines(newlines: Long): Piece = if (newlines == this.newlines) this else Piece(buffer, start, length, newlines)
+
+/** A balanced tree of the pieces from until to, in order. */
+private fun build(pieces: List<Piece>, from: Int, to: Int): Node? {
+    if (from >= to) return null
+    val mid = (from + to) ushr 1
+    return Node(build(pieces, from, mid), pieces[mid], build(pieces, mid + 1, to))
 }
 
 private fun rotateLeft(n: Node): Node {
@@ -302,6 +460,6 @@ private fun concat(left: Node?, right: Node?): Node? {
 fun PieceTree(buffers: Buffers): PieceTree {
     val original = buffers.original
     if (original == null || original.size == 0L) return PieceTree(null, buffers)
-    val piece = Piece(false, 0, original.size, original.countNewlines(0, original.size))
+    val piece = Piece(original, 0, original.size, original.countNewlines(0, original.size))
     return PieceTree(Node(null, piece, null), buffers)
 }

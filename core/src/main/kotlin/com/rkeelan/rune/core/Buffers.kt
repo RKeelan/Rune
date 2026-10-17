@@ -1,23 +1,32 @@
 package com.rkeelan.rune.core
 
+import java.nio.file.Path
+
 /** A count of newlines that is not yet known, because the line index of the original file is still being built. */
 const val UNKNOWN = -1L
 
-/** One of the two buffers that a piece refers to. Positions are within the buffer. */
+/** A buffer that pieces refer to: an original or the add buffer. Positions are within the buffer. */
 internal interface TextBuffer {
     fun read(position: Long, dst: ByteArray, offset: Int, length: Int)
 
     /** The number of newlines in start until end, or [UNKNOWN]. */
     fun countNewlines(start: Long, end: Long): Long
 
-    /** The position of the newline with zero-based ordinal [n] in start until end. Valid only when counts are known. */
+    /** The position of the newline with zero-based ordinal [n] in start until end, or -1 if its position is not yet known. */
     fun nthNewline(start: Long, end: Long, n: Long): Long
 }
 
-/** The file as opened, read through a page cache. Its newline counts become known once [index] is set. */
+/**
+ * An original: the file as opened, or a file that saving wrote, read through a page cache. Its bytes never change, though saving
+ * may move them to other files and replace the source the cache reads (see [PageCache.replaceSource]). Its newline counts become
+ * known as [index] is built.
+ */
 class OriginalBuffer(val cache: PageCache) : TextBuffer {
     @Volatile
     var index: LineIndex? = null
+
+    /** The file in the journal's directory that holds this original, if saving wrote it, to delete once it is no longer read. */
+    internal var file: Path? = null
 
     val size: Long get() = cache.size
 
@@ -25,13 +34,38 @@ class OriginalBuffer(val cache: PageCache) : TextBuffer {
 
     override fun countNewlines(start: Long, end: Long): Long {
         val index = index ?: return UNKNOWN
-        return index.newlinesBefore(end, cache) - index.newlinesBefore(start, cache)
+        val a = index.newlinesBefore(start, cache)
+        if (a == UNKNOWN) return UNKNOWN
+        val b = index.newlinesBefore(end, cache)
+        return if (b == UNKNOWN) UNKNOWN else b - a
     }
 
     override fun nthNewline(start: Long, end: Long, n: Long): Long {
-        val index = checkNotNull(index) { "The line index is not built" }
-        return index.nthNewline(index.newlinesBefore(start, cache) + n, cache)
+        val index = index ?: return -1
+        val before = index.newlinesBefore(start, cache)
+        if (before == UNKNOWN || before + n >= index.knownNewlines) return -1
+        val position = index.nthNewline(before + n, cache)
+        return if (position < end) position else -1
     }
+
+    /**
+     * Builds [index] by reading this original from the start, bypassing the cache, and publishes each page's count as it goes.
+     * Reads go through the cache's current source, so a scan that a save overtakes reads the same bytes from where saving moved
+     * them. Returns false if [cancelled] becomes true first; calling it again resumes from where it stopped.
+     */
+    fun buildIndex(progress: (Long) -> Unit = {}, cancelled: () -> Boolean = { false }): Boolean {
+        val index = index ?: LineIndex(cache.pageSize, size).also { index = it }
+        return index.scan(cache::readThrough, progress, cancelled)
+    }
+}
+
+/** Saving's archive: the bytes of earlier originals that no version saved since holds, read by their virtual sources. */
+internal class ArchiveBuffer(val file: AppendFile) : TextBuffer {
+    override fun read(position: Long, dst: ByteArray, offset: Int, length: Int) = readFully(file, position, dst, offset, length)
+
+    override fun countNewlines(start: Long, end: Long): Long = UNKNOWN
+
+    override fun nthNewline(start: Long, end: Long, n: Long): Long = -1
 }
 
 /** The append-only buffer that holds every byte ever inserted. Pieces of old versions stay valid because it never changes. */
@@ -44,14 +78,17 @@ class AddBuffer : TextBuffer {
 
     /** Appends [bytes] and returns the position at which they start. */
     @Synchronized
-    fun append(bytes: ByteArray): Long {
+    fun append(bytes: ByteArray): Long = append(bytes, 0, bytes.size)
+
+    @Synchronized
+    internal fun append(bytes: ByteArray, from: Int, length: Int): Long {
         val start = size
         var done = 0
-        while (done < bytes.size) {
+        while (done < length) {
             val inChunk = (size % CHUNK).toInt()
             if (inChunk == 0) chunks.add(ByteArray(CHUNK))
-            val n = minOf(bytes.size - done, CHUNK - inChunk)
-            System.arraycopy(bytes, done, chunks.last(), inChunk, n)
+            val n = minOf(length - done, CHUNK - inChunk)
+            System.arraycopy(bytes, from + done, chunks.last(), inChunk, n)
             done += n
             size += n
         }

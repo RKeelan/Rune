@@ -1,12 +1,23 @@
 package com.rkeelan.rune.core
 
+import java.nio.file.Path
+
 /**
  * An editable document: the current [PieceTree] version and the undo and redo stacks of earlier and later versions. Undo and redo
  * step between whole versions, which share structure, so neither needs inverse edits. Not thread-safe: edit from one thread.
+ *
+ * With a [journal], every edit, undo, redo, and save is recorded so that [Journal.recover] can rebuild the document, and the
+ * document can be saved (see [Save]). [clock] gives the time in milliseconds for grouping edits into undo steps.
  */
-class Document(val buffers: Buffers) {
+class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonicMillis, journal: Journal? = null) {
     /** A version and the cursor to restore with it. */
-    class State(val tree: PieceTree, val cursor: Long)
+    class State(val tree: PieceTree, val cursor: Long) {
+        // Identifies the version's content, for telling whether the document differs from the version last saved.
+        internal var version = 0L
+    }
+
+    var journal: Journal? = journal
+        private set
 
     var tree: PieceTree = PieceTree(buffers)
         private set
@@ -18,51 +29,133 @@ class Document(val buffers: Buffers) {
     private val undoStack = ArrayList<State>()
     private val redoStack = ArrayList<State>()
 
-    // The previous edit, for merging a run of typing into one undo step.
-    private var lastEditStart = -1L
-    private var lastEditEnd = -1L
+    private var version = 0L
+    private var nextVersion = 1L
+    private var savedVersion = 0L
+
+    // The version each save began from, by save id.
+    private val saveVersions = HashMap<Long, Long>()
+    private var save: Save? = null
+
+    // While replaying, edits are not recorded again.
+    private var replaying = false
+
+    // The undo step being extended: its kind, where the next edit must be to extend it, and whether it holds a word and then
+    // whitespace after it.
+    private var group = NONE
+    private var groupPoint = -1L
+    private var groupHasWord = false
+    private var groupSpaceAfterWord = false
     private var lastEditTime = 0L
+
+    init {
+        journal?.add = buffers.add
+    }
 
     val length: Long get() = tree.length
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
+    /** Whether the current version differs from the one last saved, or opened if it has not been saved. */
+    val isModified: Boolean get() = version != savedVersion
+
     /**
-     * Replaces [length] bytes at [offset] with [bytes]. A run of edits, each touching the span of the previous ones, less than
-     * [MERGE_MILLIS] apart and inserting no newline, is undone in one step.
+     * Replaces [length] bytes at [offset] with [bytes]. Typing is undone a word at a time: an edit extends the current undo step
+     * when it comes less than [PAUSE_MILLIS] after the previous one and
+     *
+     * - inserts where the previous insertion or deletion left the cursor, unless the step already holds a word followed by
+     *   whitespace and the insertion starts another word, or
+     * - deletes up to [WORD_LIMIT] bytes next to the previous deletion, before or after it, under the same rule for words in the
+     *   order the bytes are deleted.
+     *
+     * So "hello world" typed without pausing is two steps, "hello " and "world", and so is backspacing over it. Anything else
+     * starts a new step: a pause, an insertion elsewhere, a deletion after an insertion, a replacement, a long deletion, or an
+     * undo or redo. An insertion after a deletion at the same place extends it, so that an autocorrection, which deletes a word
+     * and inserts its correction, is one step. Moving the cursor ends the step too; see [endUndoGroup].
      */
-    fun replace(offset: Long, length: Long, bytes: ByteArray, cursorBefore: Long, now: Long = System.currentTimeMillis()) {
-        val merges =
-            undoStack.isNotEmpty() &&
-                now - lastEditTime < MERGE_MILLIS &&
-                offset <= lastEditEnd &&
-                offset + length >= lastEditStart &&
-                bytes.none { it == '\n'.code.toByte() }
-        if (!merges) undoStack.add(State(tree, cursorBefore))
-        redoStack.clear()
-        tree = tree.replace(offset, length, bytes)
-        revision++
-        lastEditStart = if (merges) minOf(lastEditStart, offset) else offset
-        lastEditEnd = offset + bytes.size
+    fun replace(offset: Long, length: Long, bytes: ByteArray, cursorBefore: Long, now: Long = clock()) {
+        require(offset >= 0 && length >= 0 && offset + length <= tree.length) { "Replace of $length at $offset in ${tree.length}" }
+        val newStep = startsStep(offset, length, bytes, now)
         lastEditTime = now
+        val addStart = buffers.add.size
+        push(newStep, cursorBefore)
+        tree = tree.replace(offset, length, bytes)
+        if (!replaying) journal?.recordEdit(offset, length, addStart, bytes.size.toLong(), cursorBefore, newStep)
+    }
+
+    /** Ends the current undo step, so that the next edit starts another. Call it when the cursor moves other than by editing. */
+    fun endUndoGroup() {
+        group = NONE
+    }
+
+    private fun startsStep(offset: Long, length: Long, bytes: ByteArray, now: Long): Boolean {
+        val inTime = group != NONE && now - lastEditTime < PAUSE_MILLIS
+        if (length == 0L && bytes.isNotEmpty()) {
+            val extends = inTime && offset == groupPoint && !(groupSpaceAfterWord && !isSpace(bytes[0]))
+            if (!extends) resetWord()
+            group = INSERT
+            groupPoint = offset + bytes.size
+            for (b in bytes) feed(b)
+            return !extends
+        }
+        if (bytes.isEmpty() && length in 1..WORD_LIMIT) {
+            val deleted = tree.bytes(offset, length.toInt())
+            val forward = inTime && group == DELETE && offset == groupPoint
+            // Bytes in the order they are deleted: backspace deletes the last first.
+            val ordered = if (forward) deleted else deleted.reversedArray()
+            val adjacent = forward || offset + length == groupPoint
+            val extends = inTime && group == DELETE && adjacent && !(groupSpaceAfterWord && !isSpace(ordered[0]))
+            if (!extends) resetWord()
+            group = DELETE
+            groupPoint = offset
+            for (b in ordered) feed(b)
+            return !extends
+        }
+        resetWord()
+        group = if (bytes.isEmpty()) NONE else INSERT
+        groupPoint = offset + bytes.size
+        for (b in bytes) feed(b)
+        return true
+    }
+
+    private fun resetWord() {
+        groupHasWord = false
+        groupSpaceAfterWord = false
+    }
+
+    private fun feed(b: Byte) {
+        if (isSpace(b)) {
+            if (groupHasWord) groupSpaceAfterWord = true
+        } else {
+            groupHasWord = true
+            groupSpaceAfterWord = false
+        }
+    }
+
+    private fun push(newStep: Boolean, cursorBefore: Long) {
+        if (newStep) undoStack.add(State(tree, cursorBefore).also { it.version = version })
+        redoStack.clear()
+        version = nextVersion++
+        revision++
     }
 
     /** Returns to the previous version and returns the cursor to restore, or null if there is nothing to undo. */
-    fun undo(cursorNow: Long): Long? = step(undoStack, redoStack, cursorNow)
+    fun undo(cursorNow: Long): Long? = step(undoStack, redoStack, cursorNow)?.also { if (!replaying) journal?.recordUndo(cursorNow) }
 
-    fun redo(cursorNow: Long): Long? = step(redoStack, undoStack, cursorNow)
+    fun redo(cursorNow: Long): Long? = step(redoStack, undoStack, cursorNow)?.also { if (!replaying) journal?.recordRedo(cursorNow) }
 
     private fun step(from: ArrayList<State>, to: ArrayList<State>, cursorNow: Long): Long? {
         val state = from.removeLastOrNull() ?: return null
-        to.add(State(tree, cursorNow))
+        to.add(State(tree, cursorNow).also { it.version = version })
         // Versions made before the line index was built lack line counts; filling them in is cheap once it exists.
         tree = state.tree.withLineCounts()
+        version = state.version
         revision++
-        lastEditTime = 0
+        group = NONE
         return state.cursor
     }
 
-    /** Fills in line counts once the original file's line index is built. */
+    /** Fills in line counts that the line indexes have published since; call it as they progress and when they finish. */
     fun onLineIndexReady() {
         val filled = tree.withLineCounts()
         if (filled !== tree) {
@@ -71,7 +164,112 @@ class Document(val buffers: Buffers) {
         }
     }
 
+    /** Begins saving the current version. Needs a journal, whose directory holds the files saving writes. See [Save]. */
+    fun beginSave(): Save {
+        val journal = checkNotNull(journal) { "Saving needs a journal" }
+        check(save == null) { "A save is already in progress" }
+        val id = journal.nextSaveId++
+        saveVersions[id] = version
+        journal.recordSaveBegin(id)
+        return Save(id, SavePlan(tree, journal.archive.size), journal).also { save = it }
+    }
+
+    /**
+     * Makes the file [save] wrote the document's original, once [Save.write] has returned true. Older versions keep reading the
+     * previous original's bytes from that file and the archive. Flush the journal before copying the file to the destination.
+     */
+    fun finishSave(save: Save) {
+        check(save === this.save && save.isWritten) { "The save is not written, or not this document's" }
+        val plan = save.plan
+        installSave(plan.version, plan, save.file, save.index)
+        journal!!.recordSaveEnd(save.id, plan.version.length, plan.archiveStart, plan.archived)
+        save.isFinished = true
+        this.save = null
+    }
+
+    /** Abandons [save], whose [Save.write] failed or was cancelled, removing what it wrote. */
+    fun cancelSave(save: Save) {
+        check(save === this.save) { "The save is not this document's" }
+        save.discard()
+        this.save = null
+    }
+
+    /**
+     * Records that the app has copied [save]'s file to the destination, whose identity is now [identity]. The version [save]
+     * saved becomes the one [isModified] compares with.
+     */
+    fun markSaved(save: Save, identity: OriginalIdentity) {
+        check(save.isFinished) { "The save is not finished" }
+        savedVersion = saveVersions.getValue(save.id)
+        journal!!.recordSaved(save.id, identity)
+    }
+
+    /**
+     * Swaps in the original that a save wrote to [file], shared by finishing a save and replaying one. Replaying a save that a
+     * later one followed passes no file, since the later save deleted it, and nothing reads it before replaying that save moves
+     * its bytes.
+     */
+    internal fun installSave(base: PieceTree, plan: SavePlan, file: Path?, index: LineIndex?) {
+        val journal = journal!!
+        val source = if (file != null) FileChannelByteSource.open(file) else UnavailableSource(base.length)
+        val saved = OriginalBuffer(PageCache(source, journal.pageSize, journal.maxPages))
+        saved.index = index
+        saved.file = file
+        val old = plan.original
+        if (old != null) {
+            val segments = plan.runs.map { VirtualByteSource.Segment(it[0], it[1], if (it[3] == 1L) journal.archiveBuffer else saved, it[2]) }
+            old.cache.replaceSource(VirtualByteSource(old.size, segments)).close()
+            // The old original's file is still needed until the journal records this save.
+            old.file?.let(journal::deleteAfterFlush)
+            old.file = null
+        }
+        buffers.addOriginal(saved)
+        tree = tree.rebasedOnto(base, saved)
+        revision++
+        group = NONE
+    }
+
+    /** Closes the document's files and deletes its journal, original copies, and archive. Its unsaved edits are lost. */
+    fun close() {
+        buffers.originals.forEach { runCatching { it.cache.source.close() } }
+        journal?.delete()
+        journal = null
+    }
+
+    internal fun attachForReplay(journal: Journal) {
+        this.journal = journal
+        replaying = true
+    }
+
+    internal fun finishReplay() {
+        replaying = false
+        group = NONE
+    }
+
+    internal fun replay(offset: Long, length: Long, addStart: Long, addLength: Long, cursorBefore: Long, newStep: Boolean) {
+        push(newStep, cursorBefore)
+        tree = tree.replaceAdded(offset, length, addStart, addLength)
+    }
+
+    internal fun replaySaveBegin(id: Long) {
+        saveVersions[id] = version
+    }
+
+    internal fun replaySaved(id: Long) {
+        savedVersion = saveVersions[id] ?: throw JournalException("Save $id was marked saved without beginning")
+    }
+
     companion object {
-        const val MERGE_MILLIS = 2000L
+        /** A pause in typing at least this long ends an undo step. */
+        const val PAUSE_MILLIS = 1000L
+
+        /** Deletions longer than this are undo steps of their own. */
+        const val WORD_LIMIT = 64L
+
+        private const val NONE = 0
+        private const val INSERT = 1
+        private const val DELETE = 2
+
+        private fun isSpace(b: Byte) = b == ' '.code.toByte() || b == '\t'.code.toByte() || b == '\n'.code.toByte() || b == '\r'.code.toByte()
     }
 }

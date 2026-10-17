@@ -43,6 +43,7 @@ The app is a stack of screens, each replacing the one before in a single frame. 
 * Save is enabled while the document has unsaved edits. Saving a file that has changed on disk since it was opened says so in place of the bar, with Overwrite and Cancel, rather than in a dialog.
 * Edits are acted on at once and undone afterwards. Nothing asks for confirmation that Undo could take back.
 * Undo and Redo step through the document's versions. Typing is grouped into one undo step per word, so that Undo takes back what a person thinks of as one change. Grouping by time alone does not work: merging edits less than 2 seconds apart made a sentence typed without stopping into one step. Undo history lasts until the document is closed, across any number of saves (see Saving).
+* A step is a word and the whitespace typed after it, so "hello world" typed without stopping is undone as "world" and then "hello ". Backspacing groups the same way, in the order the bytes are deleted. A pause of a second, typing somewhere other than where the last edit left the cursor, moving the cursor, a deletion after typing, replacing a selection, and Undo or Redo each start a new step. Typing where a deletion just happened continues its step, so that an autocorrection, which Gboard sends as a deletion of the word and then an insertion of its correction, is undone in one step.
 * The keyboard opening shortens the view of the text but does not move it: the top line stays where it was, unless the cursor would then be hidden behind the keyboard, in which case the text scrolls just far enough to show it.
 
 ## Storage
@@ -74,7 +75,7 @@ The document is a piece tree, the structure VS Code uses for its text buffer: a 
 
 Line numbers come from counting line breaks, and counting them in a 4 GB file reads all 4 GB.
 
-* A background thread reads the original from the start and counts the line breaks in each 64 KB page, publishing the counts as it goes. Finding the start of a line finds the page its line break falls in from the counts, and scans at most two pages, however long the lines. The counts take 8 bytes a page, 256 KB for a 2 GB file.
+* A background thread reads the original from the start and counts the line breaks in each 64 KB page, publishing the counts as it goes. It reads through the original's current `ByteSource`, so a scan that a save overtakes reads the same bytes from where the save moved them (see Saving). Finding the start of a line finds the page its line break falls in from the counts, and scans at most two pages, however long the lines. The counts take 8 bytes a page, 256 KB for a 2 GB file.
 * A piece of the original takes its count of line breaks from the page counts, scanning only the partial pages at its ends.
 * The first screen does not wait for the index. It shows the start of the file, which needs only the first page.
 * Until the index is complete, the number of lines is unknown. The gutter shows line numbers for the part of the file indexed so far, and nothing below it.
@@ -99,6 +100,10 @@ Android kills an app in the background when it wants the memory, and an editor t
 * It is written on a background thread, and flushed to disk after each pause in typing and when the app goes to the background, so the app being killed loses at most the edits since the last pause.
 * Opening a document that has a journal replays it, so the document comes back as it was, with its undo history.
 * The journal is kept until the document is closed, so that undo history survives saving. It records each save, so that replaying it rebuilds the originals that saving leaves behind (see Saving).
+* The log records Undo and Redo as well as edits, and marks each edit that starts an undo step, so that replaying it rebuilds the undo history exactly, whatever the times between edits were.
+* The log and the add buffer are append-only files. Each record in the log carries its length and a CRC-32, and a flush forces the add buffer to storage before the records that refer to it, so a crash part way through a flush loses at most the records it was writing. Replay stops at the first record that is cut short, fails its checksum, or names add-buffer bytes that are missing, and the log carries on from there.
+
+Once a document has been saved, replaying its journal does not read the file it was opened from: the newest original is Rune's own file, and each earlier original is rebuilt from it and the archive.
 
 Replaying a journal needs the original's bytes to be the ones the journal was made against. After the first save the original is a file in Rune's private storage (see Saving), which nothing else changes. Before it, the original is the file itself, which another device can change in OneDrive while Rune is killed. The journal's pieces of the original then point at bytes that are no longer there: the typed text survives in the add buffer, but where it went does not.
 
@@ -115,6 +120,8 @@ Saving keeps undo working. Call the original before the save O and the new file 
 * It then replaces O's `ByteSource` with a virtual one, which maps each range of O to its place in T or in the archive and reads it from there. Older versions are untouched and keep reading O, so undo survives saving for a file of any size.
 * Each save does the same to the original before it, so a version from several saves ago reads through a chain of virtual originals, one mapping lookup per save. Only the newest original is a whole copy of the file; each earlier one costs only its archive.
 * An archive holds the bytes deleted, usually kilobytes. The original and the archives are deleted with the journal when the document is closed.
+* Edits made while the new file is being written are kept. When it is done, the current version's pieces are moved onto it wherever they hold bytes the saved version held, and adjacent pieces that continue each other are joined, so a document not edited during the save becomes a single piece.
+* The journal records the save, and is flushed, before the new file is copied to the destination. Replaying a journal that does not record the save would read the destination as the original after it had been overwritten. For the same reason, the file a previous save wrote is deleted only once the journal records the save that replaced it.
 * Saving needs free space for T and the archive. Rune checks first, and says so if there is not enough.
 
 ## Drawing and input

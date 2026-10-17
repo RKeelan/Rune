@@ -1,31 +1,55 @@
 package com.rkeelan.rune.core
 
 /**
- * The number of newlines before each page of a source. It is sparse: finding a line or counting the newlines in a range reads at
- * most two pages. Keying it by page rather than by line bounds both its size (8 bytes per 64 KB page, so 256 KB for 2 GB) and
- * the scan behind each lookup, however long the file's lines are.
+ * The number of newlines before each page of a source of [size] bytes. It is sparse: finding a line or counting the newlines in a
+ * range reads at most two pages. Keying it by page rather than by line bounds both its size (8 bytes per 64 KB page, so 256 KB
+ * for 2 GB) and the scan behind each lookup, however long the file's lines are.
+ *
+ * A scan publishes the count of each page as it goes, so the newlines in the part of the source scanned so far are known before
+ * the scan finishes. One thread scans; any number may read while it does.
  */
-class LineIndex private constructor(
-    val pageSize: Int,
-    // before[p] is the number of newlines in pages 0 until p; the last entry is the total.
-    private val before: LongArray,
-) {
-    val newlineCount: Long get() = before.last()
+class LineIndex internal constructor(val pageSize: Int, val size: Long) {
+    private val pages = ((size + pageSize - 1) / pageSize).toInt()
 
-    /** The number of newlines in the source before [position]. */
+    // before[p] is the number of newlines in pages 0 until p; before[pages] is the total. Entries up to [counted] are published.
+    private val before = LongArray(pages + 1)
+
+    // Written only after the entries it publishes, so that a reader who sees it sees them too.
+    @Volatile
+    private var counted = 0
+
+    /** Whether every page has been counted. */
+    val isComplete: Boolean get() = counted == pages
+
+    /** The number of bytes from the start of the source whose newlines are known. */
+    val indexedBytes: Long get() = minOf(counted.toLong() * pageSize, size)
+
+    /** The number of newlines in the part of the source counted so far. */
+    val knownNewlines: Long get() = before[counted]
+
+    /** The number of newlines in the whole source. Needs [isComplete]. */
+    val newlineCount: Long get() {
+        check(isComplete) { "The line index is not complete" }
+        return before[pages]
+    }
+
+    /** The number of newlines in the source before [position], or [UNKNOWN] if the scan has not reached it. */
     fun newlinesBefore(position: Long, cache: PageCache): Long {
         val p = (position / pageSize).toInt()
         val inPage = (position % pageSize).toInt()
-        if (inPage == 0) return before[p]
+        val counted = counted
+        if (inPage == 0) return if (p <= counted) before[p] else UNKNOWN
+        if (p >= counted) return UNKNOWN
         return before[p] + countNewlines(cache.page(p.toLong()), 0, inPage)
     }
 
-    /** The position of the newline with zero-based ordinal [n] in the whole source. */
+    /** The position of the newline with zero-based ordinal [n] in the whole source. Needs n < [knownNewlines]. */
     fun nthNewline(n: Long, cache: PageCache): Long {
-        require(n in 0 until newlineCount) { "Newline $n is outside a source with $newlineCount" }
+        val counted = counted
+        require(n in 0 until before[counted]) { "Newline $n is outside the ${before[counted]} counted so far" }
         // The last page p with before[p] <= n holds the newline.
         var lo = 0
-        var hi = before.size - 2
+        var hi = counted - 1
         while (lo < hi) {
             val mid = (lo + hi + 1) ushr 1
             if (before[mid] <= n) lo = mid else hi = mid - 1
@@ -36,10 +60,65 @@ class LineIndex private constructor(
         return lo.toLong() * pageSize + i
     }
 
+    /** Counts the pages that remain, reading with [read]. Returns false if [cancelled] becomes true first. */
+    internal fun scan(read: (Long, ByteArray, Int, Int) -> Unit, progress: (Long) -> Unit, cancelled: () -> Boolean): Boolean {
+        // A whole number of pages, so that pages never straddle two reads.
+        val chunk = ByteArray(pageSize * 16)
+        var position = indexedBytes
+        while (position < size) {
+            if (cancelled()) return false
+            val n = minOf(chunk.size.toLong(), size - position).toInt()
+            read(position, chunk, 0, n)
+            var i = 0
+            while (i < n) {
+                val end = minOf(i + pageSize, n)
+                publish(countNewlines(chunk, i, end))
+                i = end
+            }
+            position += n
+            progress(position)
+        }
+        return true
+    }
+
+    /** Publishes the count of the next page. */
+    internal fun publish(newlines: Long) {
+        val p = counted
+        before[p + 1] = before[p] + newlines
+        counted = p + 1
+    }
+
+    /** Counts newlines in bytes appended in order from the start of the source, publishing each page as it fills. */
+    internal inner class Counter {
+        private var inPage = 0
+        private var newlines = 0L
+
+        fun accept(bytes: ByteArray, from: Int, to: Int) {
+            var i = from
+            while (i < to) {
+                val n = minOf(to - i, pageSize - inPage)
+                newlines += countNewlines(bytes, i, i + n)
+                inPage += n
+                i += n
+                if (inPage == pageSize) {
+                    publish(newlines)
+                    inPage = 0
+                    newlines = 0
+                }
+            }
+        }
+
+        /** Publishes the last, partial page. */
+        fun finish() {
+            if (inPage > 0) publish(newlines)
+            check(isComplete) { "The counter saw fewer than the $size bytes of the source" }
+        }
+    }
+
     companion object {
         /**
          * Reads the whole of [source] in large sequential reads, bypassing any page cache so as not to evict the pages on screen.
-         * Returns null if [cancelled] becomes true first.
+         * Returns null if [cancelled] becomes true first. To publish counts as the scan proceeds, use [OriginalBuffer.buildIndex].
          */
         fun build(
             source: ByteSource,
@@ -47,30 +126,9 @@ class LineIndex private constructor(
             progress: (Long) -> Unit = {},
             cancelled: () -> Boolean = { false },
         ): LineIndex? {
-            val size = source.size
-            val pages = ((size + pageSize - 1) / pageSize).toInt()
-            val before = LongArray(pages + 1)
-            // A whole number of pages, so that pages never straddle two reads.
-            val chunk = ByteArray(pageSize * 16)
-            var position = 0L
-            var total = 0L
-            var page = 0
-            while (position < size) {
-                if (cancelled()) return null
-                val n = minOf(chunk.size.toLong(), size - position).toInt()
-                readFully(source, position, chunk, 0, n)
-                var i = 0
-                while (i < n) {
-                    val end = minOf(i + pageSize, n)
-                    before[page++] = total
-                    total += countNewlines(chunk, i, end)
-                    i = end
-                }
-                position += n
-                progress(position)
-            }
-            before[pages] = total
-            return LineIndex(pageSize, before)
+            val index = LineIndex(pageSize, source.size)
+            val read = { position: Long, dst: ByteArray, offset: Int, length: Int -> readFully(source, position, dst, offset, length) }
+            return if (index.scan(read, progress, cancelled)) index else null
         }
     }
 }

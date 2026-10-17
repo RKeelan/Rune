@@ -1,0 +1,338 @@
+package com.rkeelan.rune.core
+
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import kotlin.random.Random
+
+/**
+ * Random edits, undos, redos, and saves against a model that keeps every version as a string, checking that the journal replays
+ * the document and its whole history, and that saving keeps every version readable after the file it was opened from changes.
+ */
+class JournalTest {
+    private val root: Path = Files.createTempDirectory("journal-test")
+    private val documents = ArrayList<Document>()
+    private val sources = ArrayList<ByteSource>()
+
+    @After
+    fun tearDown() {
+        documents.forEach { runCatching { it.close() } }
+        sources.forEach { runCatching { it.close() } }
+        root.toFile().deleteRecursively()
+    }
+
+    private val pageSize = 64
+    private val maxPages = 4
+
+    private fun bytes(s: String) = s.toByteArray(Charsets.ISO_8859_1)
+
+    private fun text(tree: PieceTree) = String(tree.bytes(0, tree.length.toInt()), Charsets.ISO_8859_1)
+
+    private fun randomText(random: Random, length: Int): String {
+        val alphabet = "abcdefghij \n\n"
+        return String(CharArray(length) { alphabet[random.nextInt(alphabet.length)] })
+    }
+
+    private fun openSource(path: Path): ByteSource = FileChannelByteSource.open(path).also { sources.add(it) }
+
+    private fun identity(path: Path) = OriginalIdentity(path.toUri().toString(), Files.size(path), Files.getLastModifiedTime(path).toMillis())
+
+    /** The document's versions in undo order, with the current one at [position], mirroring its undo and redo stacks. */
+    private class Model(initial: String) {
+        val undo = ArrayList<String>()
+        val redo = ArrayList<String>()
+        var current = initial
+    }
+
+    private fun undoDepth(document: Document): Int {
+        val field = Document::class.java.getDeclaredField("undoStack")
+        field.isAccessible = true
+        return (field.get(document) as List<*>).size
+    }
+
+    private fun randomEdit(random: Random, document: Document, model: Model, now: Long) {
+        val offset = random.nextLong(model.current.length + 1L)
+        val length = minOf(random.nextLong(6), model.current.length - offset)
+        val insert = if (random.nextInt(3) == 0) "" else randomText(random, random.nextInt(1, 8))
+        val before = model.current
+        val depth = undoDepth(document)
+        document.replace(offset, length, bytes(insert), offset, now)
+        model.current = before.substring(0, offset.toInt()) + insert + before.substring((offset + length).toInt())
+        if (undoDepth(document) > depth) model.undo.add(before)
+        model.redo.clear()
+    }
+
+    private fun randomStep(random: Random, document: Document, model: Model, now: Long) {
+        when (random.nextInt(10)) {
+            in 0..6 -> randomEdit(random, document, model, now)
+
+            in 7..8 -> if (document.undo(0) != null) {
+                model.redo.add(model.current)
+                model.current = model.undo.removeAt(model.undo.size - 1)
+            }
+
+            else -> if (document.redo(0) != null) {
+                model.undo.add(model.current)
+                model.current = model.redo.removeAt(model.redo.size - 1)
+            }
+        }
+    }
+
+    /** Steps [document] through every version, checking each against [model], and returns it to the current version. */
+    private fun checkHistory(document: Document, model: Model) {
+        val versions = model.undo + model.current + model.redo.reversed()
+        val position = model.undo.size
+        assertEquals(model.current, text(document.tree))
+        for (i in position - 1 downTo 0) {
+            assertTrue(document.undo(0) != null)
+            assertEquals("version $i", versions[i], text(document.tree))
+        }
+        assertFalse(document.canUndo)
+        for (i in 1 until versions.size) {
+            assertTrue(document.redo(0) != null)
+            assertEquals("version $i", versions[i], text(document.tree))
+            document.tree.checkInvariants()
+        }
+        assertFalse(document.canRedo)
+        repeat(versions.size - 1 - position) { document.undo(0) }
+        assertEquals(model.current, text(document.tree))
+    }
+
+    /** Recovers a copy of [directory], so that recovery cannot disturb the journal still in use. */
+    private fun recoverCopy(directory: Path, file: Path, expectOriginalRead: Boolean): Document {
+        val copy = Files.createTempDirectory(root, "copy")
+        Files.list(directory).use { it.toList() }.forEach { Files.copy(it, copy.resolve(it.fileName)) }
+        val document =
+            Journal.recover(copy, pageSize, maxPages) {
+                assertTrue("The original was read after a save", expectOriginalRead)
+                openSource(file)
+            }
+        documents.add(document)
+        return document
+    }
+
+    @Test
+    fun undoRedoAndReplaySurviveChainedSaves() {
+        val random = Random(99)
+        val initial = randomText(random, 3000)
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes(initial))
+        val original = OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        var clock = 0L
+        val document = Document(Buffers(original), { clock }, journal)
+        documents.add(document)
+        val model = Model(initial)
+        var saves = 0
+
+        for (step in 0 until 1500) {
+            clock += random.nextLong(1500)
+            if (step == 300) {
+                document.buffers.originals.forEach { it.buildIndex() }
+                document.onLineIndexReady()
+            }
+            when (random.nextInt(100)) {
+                in 0..2 -> {
+                    val save = document.beginSave()
+                    val saved = model.current
+                    assertEquals(saved.length + 0L, save.version.length)
+                    // Editing carries on while the save writes.
+                    repeat(random.nextInt(4)) { randomStep(random, document, model, clock++) }
+                    if (random.nextInt(6) == 0) {
+                        assertFalse(save.write(cancelled = { true }))
+                        document.cancelSave(save)
+                        assertFalse(Files.exists(save.file))
+                    } else {
+                        var progressed = 0L
+                        assertTrue(save.write(progress = { done, total -> progressed = done.also { assertTrue(done <= total) } }))
+                        assertEquals(save.bytesNeeded, progressed)
+                        document.finishSave(save)
+                        journal.flush()
+                        assertArrayEquals(bytes(saved), Files.readAllBytes(save.file))
+                        // The app copies the saved file over the one it was opened from, which nothing reads any longer.
+                        Files.copy(save.file, file, StandardCopyOption.REPLACE_EXISTING)
+                        Files.write(file, bytes(saved.reversed() + "changed"))
+                        document.markSaved(save, identity(file))
+                        assertEquals(identity(file), journal.identity)
+                        saves++
+                    }
+                }
+
+                in 3..6 -> journal.flush()
+
+                else -> randomStep(random, document, model, clock)
+            }
+            if (step % 50 == 0) assertEquals(model.current, text(document.tree))
+            if (step % 250 == 249) {
+                journal.flush()
+                val recovered = recoverCopy(directory, file, expectOriginalRead = saves == 0)
+                assertEquals(document.isModified, recovered.isModified)
+                checkHistory(recovered, model)
+                recovered.close()
+            }
+        }
+        assertTrue("Expected several chained saves, not $saves", saves >= 3)
+        // Fewer originals remain on disk than saves were made: only the newest is a whole copy.
+        journal.flush()
+        val originals = Files.list(directory).use { it.toList() }.count { it.fileName.toString().startsWith("original-") }
+        assertEquals(1, originals)
+        checkHistory(document, model)
+        document.buffers.originals.forEach { it.buildIndex() }
+        document.onLineIndexReady()
+        assertEquals(model.current.count { it == '\n' } + 1L, document.tree.lineCount)
+
+        document.close()
+        assertFalse(Files.exists(directory))
+    }
+
+    @Test
+    fun replayRebuildsTheDocumentBeforeAnySave() {
+        val random = Random(5)
+        val initial = randomText(random, 500)
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes(initial))
+        val original = OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        var clock = 0L
+        val document = Document(Buffers(original), { clock }, journal)
+        documents.add(document)
+        val model = Model(initial)
+        repeat(400) {
+            clock += random.nextLong(1500)
+            randomStep(random, document, model, clock)
+            if (random.nextInt(20) == 0) journal.flushInBackground().get()
+        }
+        journal.close()
+        val recovered = recoverCopy(directory, file, expectOriginalRead = true)
+        checkHistory(recovered, model)
+        assertEquals(journal.identity, recovered.journal!!.identity)
+    }
+
+    @Test
+    fun aTruncatedLogLosesOnlyItsTail() {
+        val random = Random(17)
+        val initial = randomText(random, 300)
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes(initial))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        var clock = 0L
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
+        documents.add(document)
+        val model = Model(initial)
+        // The log's length after each flush, and the text it holds.
+        val flushed = ArrayList<Pair<Long, String>>()
+        journal.flush()
+        flushed.add(Files.size(directory.resolve("log")) to initial)
+        repeat(60) {
+            clock += random.nextLong(1500)
+            randomStep(random, document, model, clock)
+            journal.flush()
+            flushed.add(Files.size(directory.resolve("log")) to model.current)
+        }
+        val logLength = flushed.last().first
+        repeat(40) {
+            val cut = random.nextLong(flushed.first().first, logLength + 1)
+            val copy = Files.createTempDirectory(root, "cut")
+            Files.list(directory).use { it.toList() }.forEach { Files.copy(it, copy.resolve(it.fileName)) }
+            FileChannel.open(copy.resolve("log"), StandardOpenOption.WRITE).use { it.truncate(cut) }
+            // A torn write can leave garbage after the cut as well as nothing.
+            if (random.nextBoolean()) {
+                Files.write(
+                    copy.resolve("log"),
+                    ByteArray(random.nextInt(1, 30)) {
+                        random.nextInt().toByte()
+                    },
+                    StandardOpenOption.APPEND,
+                )
+            }
+            val expected = flushed.last { it.first <= cut }.second
+            val cutDocument = Journal.recover(copy, pageSize, maxPages) { openSource(file) }
+            documents.add(cutDocument)
+            assertEquals("cut at $cut", expected, text(cutDocument.tree))
+            // The recovered journal carries on from where its valid records end.
+            cutDocument.replace(0, 0, bytes("x"), 0)
+            cutDocument.journal!!.flush()
+            cutDocument.journal!!.close()
+            val again = Journal.recover(copy, pageSize, maxPages) { openSource(file) }
+            documents.add(again)
+            assertEquals("x$expected", text(again.tree))
+        }
+    }
+
+    @Test
+    fun aTruncatedAddBufferDropsTheEditsThatNeedIt() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        var clock = 0L
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
+        documents.add(document)
+        document.replace(5, 0, bytes(" one"), 5)
+        clock += 5000
+        document.replace(9, 0, bytes(" two"), 9)
+        journal.flush()
+        FileChannel.open(directory.resolve("add"), StandardOpenOption.WRITE).use { it.truncate(6) }
+        val recovered = Journal.recover(directory, pageSize, maxPages) { openSource(file) }
+        documents.add(recovered)
+        assertEquals("start one", text(recovered.tree))
+    }
+
+    @Test
+    fun recoveryRefusesAnOriginalOfTheWrongSize() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes("!"), 5)
+        journal.close()
+        sources.forEach { it.close() }
+        Files.write(file, bytes("longer start"))
+        assertFalse(journal.identity.matches(identity(file)))
+        try {
+            Journal.recover(directory, pageSize, maxPages) { openSource(file) }
+            fail("Expected a SourceChangedException")
+        } catch (e: SourceChangedException) {
+            assertEquals(12L, e.source!!.size)
+        }
+    }
+
+    @Test
+    fun aNewDocumentSaves() {
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, OriginalIdentity("content://new", 0, 0), pageSize, maxPages)
+        val document = Document(Buffers(null), journal = journal)
+        documents.add(document)
+        document.replace(0, 0, bytes("hello\nworld"), 0)
+        val save = document.beginSave()
+        assertEquals(11L, save.bytesNeeded)
+        assertTrue(save.hasSpace())
+        assertTrue(save.write())
+        document.finishSave(save)
+        assertEquals(2L, document.tree.lineCount)
+        assertEquals(1, document.tree.pieceCount)
+        document.markSaved(save, OriginalIdentity("content://new", 11, 1))
+        assertFalse(document.isModified)
+        journal.close()
+        val recovered = Journal.recover(directory, pageSize, maxPages) { error("Not needed") }
+        documents.add(recovered)
+        assertEquals("hello\nworld", text(recovered.tree))
+        assertFalse(recovered.isModified)
+        recovered.undo(0)
+        assertEquals("", text(recovered.tree))
+    }
+}

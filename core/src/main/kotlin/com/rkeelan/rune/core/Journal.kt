@@ -1,0 +1,441 @@
+package com.rkeelan.rune.core
+
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.zip.CRC32
+
+/**
+ * What identifies the version of a file that a document was read from: its URI, and its size and last-modified time when it was
+ * opened or last saved. The app compares the recorded identity with the file's current one before saving and on returning to
+ * the foreground; a difference means another app or device changed the file.
+ */
+data class OriginalIdentity(val uri: String, val size: Long, val lastModified: Long) {
+    /** Whether [current], read from the file now, shows the file unchanged since this identity was recorded. */
+    fun matches(current: OriginalIdentity): Boolean = this == current
+}
+
+/** A journal that cannot be replayed: its log is not a journal, or names a file that is missing or the wrong size. */
+class JournalException(message: String) : IOException(message)
+
+/**
+ * A document's unsaved work, kept in a directory of its own in the app's private storage so that it survives the app being
+ * killed. The directory holds:
+ *
+ * - `log`: the edits, undos, redos, and saves, in order, as an append-only sequence of records (see [Record]).
+ * - `add`: the add buffer's bytes, appended to as it grows. Edits in the log name ranges of it.
+ * - `archive`: the bytes that saves removed from earlier originals, which older versions still read.
+ * - `original-<n>`: the file that save n wrote, which is the document's newest original.
+ *
+ * Recording an edit only appends to memory. [flush] writes what has been recorded and forces it to storage; the app calls
+ * [flushInBackground] after a pause in typing and when it goes to the background, so the app being killed loses at most the
+ * edits since. Each record carries a checksum, and the add buffer is forced before the records that refer to it, so a crash part
+ * way through a flush loses at most the records it was writing.
+ */
+class Journal private constructor(
+    val directory: Path,
+    identity: OriginalIdentity,
+    /** The page size and page count of the caches of the originals that saving writes. */
+    val pageSize: Int,
+    val maxPages: Int,
+    private val log: FileChannel,
+    private var logSize: Long,
+    private val addFile: FileChannel,
+    private var addWritten: Long,
+    internal val archive: AppendFile,
+    internal var nextSaveId: Long,
+) : Closeable {
+    /** The identity of the file the document reads, as of opening or the last save. */
+    @Volatile
+    var identity: OriginalIdentity = identity
+        private set
+
+    internal val archiveBuffer = ArchiveBuffer(archive)
+
+    // Records not yet written, guarded by this.
+    private var pending = ByteArrayOutputStream()
+
+    // Files to delete once the records that stop them being needed are on storage, guarded by this.
+    private val deleteAfterFlush = ArrayList<Path>()
+
+    private val flushLock = Any()
+
+    @Volatile
+    internal var add: AddBuffer? = null
+
+    @Volatile
+    private var closed = false
+
+    private val executor: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { Thread(it, "journal").apply { isDaemon = true } }
+    }
+
+    internal fun recordEdit(offset: Long, deleted: Long, addStart: Long, addLength: Long, cursorBefore: Long, newStep: Boolean) = record(EDIT) {
+        writeLong(offset)
+        writeLong(deleted)
+        writeLong(addStart)
+        writeLong(addLength)
+        writeLong(cursorBefore)
+        writeBoolean(newStep)
+    }
+
+    internal fun recordUndo(cursor: Long) = record(UNDO) { writeLong(cursor) }
+
+    internal fun recordRedo(cursor: Long) = record(REDO) { writeLong(cursor) }
+
+    internal fun recordSaveBegin(id: Long) = record(SAVE_BEGIN) { writeLong(id) }
+
+    internal fun recordSaveEnd(id: Long, length: Long, archiveStart: Long, archiveLength: Long) = record(SAVE_END) {
+        writeLong(id)
+        writeLong(length)
+        writeLong(archiveStart)
+        writeLong(archiveLength)
+    }
+
+    internal fun recordSaved(id: Long, identity: OriginalIdentity) {
+        this.identity = identity
+        record(SAVED) {
+            writeLong(id)
+            writeIdentity(identity)
+        }
+    }
+
+    internal fun deleteAfterFlush(file: Path) = synchronized(this) { deleteAfterFlush.add(file) }
+
+    private fun record(type: Int, payload: DataOutputStream.() -> Unit) {
+        val bytes = encodeRecord(type, payload)
+        synchronized(this) { pending.write(bytes) }
+    }
+
+    /**
+     * Writes what has been recorded and forces it to storage. Blocks on I/O, so call it from a background thread, or use
+     * [flushInBackground]. A failed flush keeps the records it could not write, to try again.
+     */
+    fun flush() {
+        synchronized(flushLock) {
+            if (closed) return
+            val records: ByteArray
+            val deletions: List<Path>
+            synchronized(this) {
+                records = pending.toByteArray()
+                pending = ByteArrayOutputStream()
+                deletions = deleteAfterFlush.toList()
+                deleteAfterFlush.clear()
+            }
+            try {
+                // Every add-buffer range the records name was appended before they were recorded, so this covers them all.
+                val add = add
+                val addSize = add?.size ?: 0
+                if (add != null && addSize > addWritten) {
+                    val chunk = ByteArray(64 * 1024)
+                    var position = addWritten
+                    while (position < addSize) {
+                        val n = minOf(chunk.size.toLong(), addSize - position).toInt()
+                        add.read(position, chunk, 0, n)
+                        writeFully(addFile, chunk, n, position)
+                        position += n
+                    }
+                    addFile.force(false)
+                    addWritten = addSize
+                }
+                if (records.isNotEmpty()) {
+                    writeFully(log, records, records.size, logSize)
+                    log.force(false)
+                    logSize += records.size
+                }
+            } catch (e: IOException) {
+                synchronized(this) {
+                    val rest = pending.toByteArray()
+                    pending = ByteArrayOutputStream().apply {
+                        write(records)
+                        write(rest)
+                    }
+                    deleteAfterFlush.addAll(0, deletions)
+                }
+                throw e
+            }
+            deletions.forEach { Files.deleteIfExists(it) }
+        }
+    }
+
+    /** Flushes on the journal's own background thread. */
+    fun flushInBackground(): Future<*> = executor.submit { flush() }
+
+    /** Flushes and releases the journal's files, leaving them for a later [recover]. */
+    override fun close() {
+        flush()
+        release()
+    }
+
+    /** Releases the journal's files and deletes them and its directory, discarding the document's unsaved work and history. */
+    fun delete() {
+        release()
+        Files.list(directory).use { files -> files.toList() }.forEach { Files.deleteIfExists(it) }
+        Files.deleteIfExists(directory)
+    }
+
+    private fun release() {
+        synchronized(flushLock) {
+            if (closed) return
+            closed = true
+            log.close()
+            addFile.close()
+            archive.close()
+        }
+        executor.shutdown()
+    }
+
+    internal fun originalFile(id: Long): Path = directory.resolve("$ORIGINAL_PREFIX$id")
+
+    /** A record read back from the log. */
+    private class Record(val type: Int, val data: DataInputStream)
+
+    companion object {
+        private const val MAGIC = 0x52756e654a6e6c31L // "RuneJnl1"
+        private const val MAX_RECORD = 1 shl 20
+        private const val LOG = "log"
+        private const val ADD = "add"
+        private const val ARCHIVE = "archive"
+        internal const val ORIGINAL_PREFIX = "original-"
+
+        private const val IDENTITY = 1
+        private const val EDIT = 2
+        private const val UNDO = 3
+        private const val REDO = 4
+        private const val SAVE_BEGIN = 5
+        private const val SAVE_END = 6
+        private const val SAVED = 7
+
+        /** Whether [directory] holds a journal, which [recover] replays. */
+        fun exists(directory: Path): Boolean = Files.isRegularFile(directory.resolve(LOG))
+
+        /**
+         * Starts a journal in [directory], replacing any journal already there, for a document read from the file with
+         * [identity]. Creates the directory if it is missing. Pass it to the [Document] it records.
+         */
+        fun create(directory: Path, identity: OriginalIdentity, pageSize: Int = PageCache.DEFAULT_PAGE_SIZE, maxPages: Int = 64): Journal {
+            Files.createDirectories(directory)
+            Files.list(directory).use { files -> files.toList() }.forEach { Files.deleteIfExists(it) }
+            val journal =
+                Journal(
+                    directory, identity, pageSize, maxPages,
+                    openChannel(directory.resolve(LOG)), 0, openChannel(directory.resolve(ADD)), 0,
+                    AppendFile(directory.resolve(ARCHIVE)), 1,
+                )
+            journal.pending.write(ByteBuffer.allocate(8).putLong(MAGIC).array())
+            journal.pending.write(encodeRecord(IDENTITY) { writeIdentity(identity) })
+            return journal
+        }
+
+        /**
+         * Rebuilds the document whose journal is in [directory], with its current version and undo history as they were when
+         * the journal was last flushed, and returns it with the journal attached. A record cut short by a crash, and anything
+         * after it, is discarded.
+         *
+         * Until the document's first save, its original is the file it was opened from, which [openOriginal] opens given the
+         * identity the journal recorded. The app should compare that identity with the file's current one first, since the
+         * journal's edits are positions in the file as it was. After a save the original is one of the journal's own files, and
+         * [openOriginal] is not called.
+         */
+        fun recover(
+            directory: Path,
+            pageSize: Int = PageCache.DEFAULT_PAGE_SIZE,
+            maxPages: Int = 64,
+            clock: () -> Long = ::monotonicMillis,
+            openOriginal: (OriginalIdentity) -> ByteSource,
+        ): Document {
+            val logPath = directory.resolve(LOG)
+            val addPath = directory.resolve(ADD)
+            val addLength = if (Files.exists(addPath)) Files.size(addPath) else 0
+            val (records, validEnd) = readLog(logPath, addLength)
+            val first = records.firstOrNull()
+            if (first == null || first.type != IDENTITY) throw JournalException("$logPath is not a journal")
+            var identity = readIdentity(first.data)
+            val saves = records.count { it.type == SAVE_END }
+            val lastSave =
+                records.lastOrNull { it.type == SAVE_END }?.data?.let {
+                    it.mark(8)
+                    it.readLong().also { _ -> it.reset() }
+                } ?: -1L
+
+            val log = openChannel(logPath)
+            log.truncate(validEnd)
+            val addFile = openChannel(addPath)
+            val archive = AppendFile(directory.resolve(ARCHIVE))
+            val journal = Journal(directory, identity, pageSize, maxPages, log, validEnd, addFile, addLength, archive, 1)
+            try {
+                val source =
+                    if (saves > 0) {
+                        UnavailableSource(identity.size)
+                    } else {
+                        openOriginal(identity).also {
+                            if (it.size != identity.size) {
+                                it.close()
+                                throw SourceChangedException("The original is ${it.size} bytes, not the ${identity.size} the journal recorded", it)
+                            }
+                        }
+                    }
+                val buffers = Buffers(OriginalBuffer(PageCache(source, pageSize, maxPages)))
+                readAdd(addPath, addLength, buffers.add)
+                val document = Document(buffers, clock, null)
+                document.attachForReplay(journal)
+                var saveBase: PieceTree? = null
+                var saveBaseId = -1L
+                var archiveEnd = 0L
+                for (record in records.drop(1)) {
+                    val d = record.data
+                    when (record.type) {
+                        EDIT -> document.replay(d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readBoolean())
+
+                        UNDO -> document.undo(d.readLong())
+
+                        REDO -> document.redo(d.readLong())
+
+                        SAVE_BEGIN -> {
+                            saveBaseId = d.readLong()
+                            saveBase = document.tree
+                            document.replaySaveBegin(saveBaseId)
+                            journal.nextSaveId = maxOf(journal.nextSaveId, saveBaseId + 1)
+                        }
+
+                        SAVE_END -> {
+                            val id = d.readLong()
+                            val length = d.readLong()
+                            val archiveStart = d.readLong()
+                            val archiveLength = d.readLong()
+                            val base = saveBase
+                            if (base == null || id != saveBaseId) throw JournalException("Save $id ends without beginning")
+                            // Only the newest save's file remains; each earlier one became virtual when the next was saved.
+                            val file = if (id == lastSave) journal.originalFile(id) else null
+                            if (file != null && (!Files.isRegularFile(file) || Files.size(file) != length)) {
+                                throw JournalException("$file is missing or not $length bytes")
+                            }
+                            if (base.length != length) throw JournalException("Save $id wrote $length bytes of a version of ${base.length}")
+                            val plan = SavePlan(base, archiveStart)
+                            if (plan.archived != archiveLength) throw JournalException("Save $id archived $archiveLength bytes, not ${plan.archived}")
+                            document.installSave(base, plan, file, null)
+                            archiveEnd = archiveStart + archiveLength
+                            saveBase = null
+                        }
+
+                        SAVED -> {
+                            val id = d.readLong()
+                            identity = readIdentity(d)
+                            document.replaySaved(id)
+                        }
+                    }
+                }
+                journal.identity = identity
+                // Remove what a save that never finished left behind, and originals no longer read whose deletion was lost.
+                archive.truncate(archiveEnd)
+                val current = document.buffers.original?.file
+                Files.list(directory).use { files -> files.toList() }
+                    .filter { it.fileName.toString().startsWith(ORIGINAL_PREFIX) && it != current }
+                    .forEach { Files.deleteIfExists(it) }
+                synchronized(journal) { journal.deleteAfterFlush.clear() }
+                journal.add = document.buffers.add
+                document.finishReplay()
+                return document
+            } catch (e: Exception) {
+                journal.release()
+                throw e
+            }
+        }
+
+        private fun openChannel(path: Path): FileChannel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE)
+
+        private fun writeFully(channel: FileChannel, bytes: ByteArray, length: Int, position: Long) {
+            val buffer = ByteBuffer.wrap(bytes, 0, length)
+            var at = position
+            while (buffer.hasRemaining()) at += channel.write(buffer, at)
+        }
+
+        /** A record: its length, its type and payload, and a CRC-32 of the type and payload. */
+        private fun encodeRecord(type: Int, payload: DataOutputStream.() -> Unit): ByteArray {
+            val body = ByteArrayOutputStream()
+            DataOutputStream(body).use {
+                it.writeByte(type)
+                it.payload()
+            }
+            val bytes = body.toByteArray()
+            val crc = CRC32().apply { update(bytes) }
+            val out = ByteArrayOutputStream(bytes.size + 8)
+            DataOutputStream(out).use {
+                it.writeInt(bytes.size)
+                it.write(bytes)
+                it.writeInt(crc.value.toInt())
+            }
+            return out.toByteArray()
+        }
+
+        /**
+         * The log's records, up to the first that is cut short, fails its checksum, or names add-buffer bytes beyond [addLength],
+         * and the position at which the valid records end.
+         */
+        private fun readLog(path: Path, addLength: Long): Pair<List<Record>, Long> {
+            if (!Files.exists(path)) throw JournalException("$path does not exist")
+            val bytes = Files.readAllBytes(path)
+            if (bytes.size < 8 || ByteBuffer.wrap(bytes).getLong(0) != MAGIC) throw JournalException("$path is not a journal")
+            val buffer = ByteBuffer.wrap(bytes)
+            var position = 8
+            val records = ArrayList<Record>()
+            while (bytes.size - position >= 4) {
+                val length = buffer.getInt(position)
+                if (length <= 0 || length > MAX_RECORD || bytes.size - position - 4 < length + 4) break
+                val crc = CRC32().apply { update(bytes, position + 4, length) }
+                if (buffer.getInt(position + 4 + length) != crc.value.toInt()) break
+                val data = DataInputStream(bytes.inputStream(position + 5, length - 1))
+                val type = bytes[position + 4].toInt()
+                if (type == EDIT) {
+                    data.mark(length)
+                    data.skipBytes(16)
+                    val addEnd = data.readLong() + data.readLong()
+                    data.reset()
+                    if (addEnd > addLength) break
+                }
+                records.add(Record(type, data))
+                position += length + 8
+            }
+            return records to position.toLong()
+        }
+
+        private fun readAdd(path: Path, length: Long, add: AddBuffer) {
+            if (length == 0L) return
+            Files.newInputStream(path).use { input ->
+                val chunk = ByteArray(64 * 1024)
+                var remaining = length
+                while (remaining > 0) {
+                    val n = input.read(chunk, 0, minOf(chunk.size.toLong(), remaining).toInt())
+                    if (n < 0) throw JournalException("$path ended early")
+                    add.append(chunk, 0, n)
+                    remaining -= n
+                }
+            }
+        }
+
+        private fun DataOutputStream.writeIdentity(identity: OriginalIdentity) {
+            val uri = identity.uri.toByteArray(Charsets.UTF_8)
+            writeInt(uri.size)
+            write(uri)
+            writeLong(identity.size)
+            writeLong(identity.lastModified)
+        }
+
+        private fun readIdentity(data: DataInputStream): OriginalIdentity {
+            val uri = ByteArray(data.readInt()).also { data.readFully(it) }
+            return OriginalIdentity(String(uri, Charsets.UTF_8), data.readLong(), data.readLong())
+        }
+    }
+}
+
+internal fun monotonicMillis(): Long = System.nanoTime() / 1_000_000

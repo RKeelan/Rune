@@ -3,7 +3,10 @@ package com.rkeelan.rune.core
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -135,6 +138,58 @@ class PieceTreeTest {
     }
 
     @Test
+    fun linesAreKnownAsTheIndexScans() {
+        val random = Random(3)
+        val content = randomText(random, 5000)
+        val original = open(bytes(content))
+        val tree = PieceTree(Buffers(original)).insert(4000, bytes("x\ny"))
+        val model = content.substring(0, 4000) + "x\ny" + content.substring(4000)
+        var chunks = 0
+        // Pages of 64 bytes, read 16 to a chunk: stop after two chunks, 2,048 bytes.
+        assertFalse(original.buildIndex(cancelled = { chunks++ == 2 }))
+        val index = original.index!!
+        assertFalse(index.isComplete)
+        assertEquals(2048L, index.indexedBytes)
+        assertNull(tree.lineCount)
+        for (offset in listOf(0L, 100L, 2047L)) {
+            assertEquals(model.substring(0, offset.toInt()).count { it == '\n' }.toLong(), tree.knownLineOf(offset))
+        }
+        assertNull(tree.knownLineOf(3000))
+        val knownLines = index.knownNewlines
+        assertEquals(nthIndexOf(model, knownLines) + 1L, tree.knownLineStart(knownLines))
+        assertNull(tree.knownLineStart(knownLines + 1))
+        // Resuming finishes the scan, and the counts fill in.
+        assertTrue(original.buildIndex())
+        val filled = tree.withLineCounts()
+        assertEquals(model.count { it == '\n' } + 1L, filled.lineCount)
+        assertMatches(model, filled, random)
+    }
+
+    @Test
+    fun readersSeeAConsistentIndexWhileItScans() {
+        val random = Random(4)
+        val content = randomText(random, 50_000)
+        val original = open(bytes(content))
+        val tree = PieceTree(Buffers(original))
+        val newlinesBefore = IntArray(content.length + 1)
+        for (i in content.indices) newlinesBefore[i + 1] = newlinesBefore[i] + if (content[i] == '\n') 1 else 0
+        val scanner = Thread {
+            original.buildIndex(cancelled = {
+                Thread.sleep(1)
+                false
+            })
+        }
+        scanner.start()
+        while (scanner.isAlive) {
+            val offset = random.nextLong(content.length + 1L)
+            val line = tree.knownLineOf(offset) ?: continue
+            assertEquals(newlinesBefore[offset.toInt()].toLong(), line)
+        }
+        scanner.join()
+        assertTrue(original.index!!.isComplete)
+    }
+
+    @Test
     fun typingGrowsOnePiece() {
         var tree = PieceTree(Buffers(open(bytes("hello world"))))
         for ((i, c) in "abcdef".withIndex()) tree = tree.insert(5L + i, bytes(c.toString()))
@@ -181,7 +236,10 @@ class PieceTreeTest {
         try {
             cache.page(3)
             error("Expected a SourceChangedException")
-        } catch (_: SourceChangedException) {
+        } catch (e: SourceChangedException) {
+            assertSame(source, e.source)
+            assertEquals(768L, e.position)
+            assertEquals(1000L, e.expectedSize)
         }
     }
 }
