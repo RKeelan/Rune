@@ -1,0 +1,290 @@
+package com.rkeelan.rune
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.OpenDocument
+import com.rkeelan.rune.documents.RecentFile
+import kotlinx.coroutines.delay
+
+/** How long Undo is offered after closing a document, as Material's short snackbars show. */
+internal const val UNDO_MILLIS = 4_000L
+
+/**
+ * The document closed last by a swipe on Home, which Undo can bring back until the offer expires or another is closed. Only then is
+ * its file closed and its private copies deleted.
+ */
+@Stable
+class Closing(private val documents: Documents) {
+    class Closed(val document: OpenDocument, val index: Int)
+
+    var closed: Closed? by mutableStateOf(null)
+        private set
+
+    fun close(document: OpenDocument) {
+        finish()
+        closed = Closed(document, documents.close(document))
+    }
+
+    fun undo() {
+        closed?.let { documents.undoClose(it.document, it.index) }
+        closed = null
+    }
+
+    /** Closes the document for good, unless it has been brought back. */
+    fun finish() {
+        closed?.let { documents.finishClose(it.document) }
+        closed = null
+    }
+
+    /** Ends [offer] if it is still the one offered. */
+    fun expire(offer: Closed) {
+        if (closed === offer) finish()
+    }
+}
+
+/** Home as [documents] and [closing] have it. */
+@Composable
+fun HomeRoute(
+    documents: Documents,
+    closing: Closing,
+    onOpenDocument: (OpenDocument) -> Unit,
+    onOpenRecent: (RecentFile) -> Unit,
+    onOpen: () -> Unit,
+    onNew: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    val offer = closing.closed
+    if (offer != null) {
+        LaunchedEffect(offer) {
+            delay(UNDO_MILLIS)
+            closing.expire(offer)
+        }
+    }
+    val open = documents.open.toList()
+    val openKeys = open.mapTo(HashSet()) { it.key }
+    // Not the file's name, which a provider is asked for off the main thread as the file opens.
+    val status = if (documents.opening != null) "Opening…" else documents.error.orEmpty()
+    HomeScreen(
+        open = open,
+        recents = documents.recents.files.filter { it.key !in openKeys },
+        status = status,
+        closed = offer?.document?.name,
+        onOpenDocument = onOpenDocument,
+        onOpenRecent = onOpenRecent,
+        onClose = closing::close,
+        onUndo = closing::undo,
+        onOpen = onOpen,
+        onNew = onNew,
+        onSettings = onSettings,
+    )
+}
+
+/**
+ * The first screen: the documents open, each with whether it has unsaved edits, above the files opened recently, most recent
+ * first, with Open and New below them, within reach of the thumb. Swiping an open document away closes it, and a snackbar offers
+ * to undo that.
+ */
+@Composable
+fun HomeScreen(
+    open: List<OpenDocument>,
+    recents: List<RecentFile>,
+    status: String,
+    closed: String?,
+    onOpenDocument: (OpenDocument) -> Unit,
+    onOpenRecent: (RecentFile) -> Unit,
+    onClose: (OpenDocument) -> Unit,
+    onUndo: () -> Unit,
+    onOpen: () -> Unit,
+    onNew: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.screenPadding()) {
+            Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Rune", style = MaterialTheme.typography.titleLarge)
+                    // Always present, so that nothing below moves when it says something.
+                    Text(
+                        status,
+                        Modifier.testTag("status"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                HomeMenu(onSettings)
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                if (open.isNotEmpty()) {
+                    item(key = "open-header", contentType = "header") { SectionHeader("Open") }
+                    items(open, key = { "open:" + it.key }, contentType = { "document" }) { document ->
+                        SwipeToClose(onClose = { onClose(document) }) {
+                            FileRow(
+                                name = document.name,
+                                detail = if (document.dirty) "${document.file.location} · Unsaved edits" else document.file.location,
+                                tag = "document",
+                                onClick = { onOpenDocument(document) },
+                            )
+                        }
+                    }
+                }
+                if (recents.isNotEmpty()) {
+                    item(key = "recent-header", contentType = "header") { SectionHeader("Recent") }
+                    items(recents, key = { "recent:" + it.key }, contentType = { "recent" }) { recent ->
+                        FileRow(recent.name, recent.location, "recent", onClick = { onOpenRecent(recent) })
+                    }
+                }
+                if (open.isEmpty() && recents.isEmpty()) {
+                    item(key = "empty", contentType = "note") {
+                        Text(
+                            "Open a file, or make a new one.",
+                            Modifier.padding(16.dp).testTag("empty"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            // Drawn whole, with no animation, as the screens are, and below the list rather than over it.
+            if (closed != null) {
+                Snackbar(
+                    modifier = Modifier.padding(horizontal = 12.dp).padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    action = {
+                        TextButton(
+                            onClick = onUndo,
+                            modifier = Modifier.testTag("undo"),
+                            colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+                        ) {
+                            Text("Undo")
+                        }
+                    },
+                ) {
+                    Text("Closed $closed", Modifier.testTag("snackbar"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FilledTonalButton(onClick = onOpen, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open")) { Text("Open") }
+                FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new")) { Text("New") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeMenu(onSettings: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.testTag("menu")) {
+            Icon(Icons.More, contentDescription = "More")
+        }
+        // A popup is a window of its own, outside the activity's content, so it needs its own test tags as resource ids.
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
+            DropdownMenuItem(
+                text = { Text("Settings") },
+                onClick = {
+                    open = false
+                    onSettings()
+                },
+                modifier = Modifier.testTag("menu-settings"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+private fun FileRow(name: String, detail: String, tag: String, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag(tag),
+    ) {
+        Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (detail.isNotEmpty()) {
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** An open document's row, which a swipe either way closes. */
+@Composable
+private fun SwipeToClose(onClose: () -> Unit, content: @Composable () -> Unit) {
+    // Not saved with the list: a row that Undo brings back would otherwise return swiped away, and be closed again.
+    val state = remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, positionalThreshold = { distance -> distance * 0.4f }) }
+    SwipeToDismissBox(
+        state = state,
+        backgroundContent = {
+            Box(
+                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text("Close", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+        },
+        onDismiss = { onClose() },
+    ) {
+        Surface(color = MaterialTheme.colorScheme.background) { content() }
+    }
+}

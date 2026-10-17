@@ -1,0 +1,71 @@
+package com.rkeelan.rune
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.OpenDocument
+import com.rkeelan.rune.documents.RecentFile
+import com.rkeelan.rune.editor.EditorView
+
+/** What the screens ask the activity to do beyond changing screens. */
+class ScreenActions(
+    /** Starts the system's file picker. */
+    val open: () -> Unit,
+    /** Starts the system's create-document picker. */
+    val new: () -> Unit,
+    /** Opens a file opened before, and shows it once its first page is in. */
+    val openRecent: (RecentFile) -> Unit,
+    /** Makes the editor view. */
+    val createEditor: (Context) -> EditorView,
+    /** Called as the editor view leaves the screen. */
+    val editorReleased: (EditorView) -> Unit = {},
+)
+
+/**
+ * The screen [navigation] has on top. Back closes it, and never closes a document. Returning to the foreground checks the open
+ * documents' files for changes made elsewhere.
+ */
+@Composable
+fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, actions: ScreenActions) {
+    val interactions = LocalInteractions.current
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { documents.checkForChanges() }
+    BackHandler(enabled = navigation.canGoBack, onBack = navigation::back)
+    when (val screen = navigation.current) {
+        Screen.Home -> {
+            ReportDrawn()
+            HomeRoute(
+                documents,
+                closing,
+                onOpenDocument = { document: OpenDocument ->
+                    interactions.start("show-document")
+                    navigation.open(Screen.Editor(document.key), from = screen)
+                },
+                onOpenRecent = actions.openRecent,
+                onOpen = actions.open,
+                onNew = actions.new,
+                onSettings = { navigation.open(Screen.Settings, from = screen) },
+            )
+        }
+
+        is Screen.Editor -> {
+            val document = documents.find(screen.key)
+            if (document == null) {
+                // A document that is no longer open, as after the system restarted the process: Home shows instead.
+                SideEffect { navigation.closeEditorsExcept { documents.find(it) != null } }
+            } else {
+                // Keyed by the document, so that each has a view of its own.
+                key(screen.key) {
+                    EditorScreen(document, actions.createEditor, actions.editorReleased, onBack = { navigation.back(from = screen) })
+                }
+            }
+        }
+
+        Screen.Settings -> SettingsScreen(onBack = { navigation.back(from = screen) })
+    }
+}

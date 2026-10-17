@@ -1,0 +1,114 @@
+import com.android.build.api.variant.HostTestBuilder
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ktlint)
+}
+
+// Robolectric reaches into JDK internals for file descriptors, which JDK 17 and later close to it by default.
+val robolectricJvmArgs = listOf("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED")
+
+android {
+    namespace = "com.rkeelan.rune"
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+
+    defaultConfig {
+        applicationId = "com.rkeelan.rune"
+        minSdk = 34
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1"
+    }
+
+    // prod is the app in daily use. dev is for development, installs alongside it, and answers debug commands over adb.
+    flavorDimensions += "environment"
+    productFlavors {
+        create("prod") {
+            dimension = "environment"
+        }
+        create("dev") {
+            dimension = "environment"
+            applicationIdSuffix = ".dev"
+        }
+    }
+
+    buildTypes {
+        // Measurements use release builds: a debuggable build runs far slower on ART. Every build is signed with the debug key,
+        // because Android refuses an update signed with a different key.
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        // BuildConfig carries the flavour, from which the app decides whether to read the dev flavour's launch extras.
+        buildConfig = true
+    }
+
+    testOptions {
+        // Compose's popups and some Material 3 components read the app's string resources.
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.jvmArgs(robolectricJvmArgs)
+        }
+    }
+
+    lint {
+        warningsAsErrors = true
+        abortOnError = true
+        // These fire whenever a newer version is published, which would fail unrelated changes. Dependabot owns upgrades.
+        disable += setOf("GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi", "NewerVersionAvailable")
+    }
+}
+
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors = true
+    }
+}
+
+ktlint {
+    version = libs.versions.ktlint
+}
+
+androidComponents {
+    beforeVariants { variant ->
+        // Unit tests run in devDebug only, so check runs each suite once.
+        if (variant.name != "devDebug") {
+            variant.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.enable = false
+        }
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    testLogging.exceptionFormat = TestExceptionFormat.FULL
+}
+
+dependencies {
+    implementation(project(":core"))
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.espresso.core)
+}

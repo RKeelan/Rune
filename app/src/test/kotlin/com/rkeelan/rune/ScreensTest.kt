@@ -1,0 +1,198 @@
+package com.rkeelan.rune
+
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.PathFile
+import com.rkeelan.rune.editor.EditorView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+
+/** Home, the editor, and Settings as the stack of screens shows them, and Back between them. */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w411dp-h891dp")
+class ScreensTest {
+    @get:Rule(order = 0)
+    val declaresActivity = ComposeActivityRule()
+
+    @get:Rule(order = 1)
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @get:Rule(order = 2)
+    val folder = TemporaryFolder()
+
+    private lateinit var dir: File
+    private lateinit var documents: Documents
+    private lateinit var closing: Closing
+    private val navigation = Navigation()
+    private val opened = ArrayList<String>()
+
+    @Before
+    fun setUp() {
+        dir = folder.newFolder()
+        documents = testDocuments(dir)
+        closing = Closing(documents)
+    }
+
+    private fun show() {
+        val actions =
+            ScreenActions(
+                open = {},
+                new = {},
+                openRecent = { opened += it.key },
+                createEditor = { EditorView(it) },
+            )
+        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, actions) } }
+    }
+
+    private fun back() {
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `Home lists open documents above recent files, and leaves out of the recent files those open`() {
+        val notes = File(dir, "notes.md").apply { writeText("notes") }
+        compose.runOnUiThread { documents.recents.opened(PathFile(notes), now = 1) }
+        val log = openFile(documents, dir, "Log.md")
+        show()
+
+        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        compose.onNodeWithTag("document").assertTextContains("Log.md", substring = true)
+        compose.onAllNodesWithTag("recent").assertCountEquals(1)
+        compose.onNodeWithTag("recent").assertTextContains("notes.md", substring = true)
+        assertEquals("the newest recent file is the one opened", log.key, documents.recents.files.first().key)
+
+        compose.onNodeWithTag("recent").performClick()
+        assertEquals(listOf(notes.path), opened)
+    }
+
+    @Test
+    fun `an open document with unsaved edits says so on Home`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+        }
+        show()
+        compose.onNodeWithTag("document").assertTextContains("Unsaved edits", substring = true)
+    }
+
+    @Test
+    fun `swiping an open document away closes it, and Undo brings it back as it was`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread { log.document.replace(0, 0, "edit ".toByteArray(), 0) }
+        show()
+
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+        assertTrue("closed, it is a recent file again", documents.recents.files.any { it.key == log.key })
+
+        compose.onNodeWithTag("undo").performClick()
+        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        assertSame(log, documents.find(log.key))
+        assertEquals("its edits are kept", "edit # Log.md", String(log.document.tree.bytes(0, 13)))
+    }
+
+    @Test
+    fun `a closed document is closed for good once Undo is no longer offered`() {
+        val log = openFile(documents, dir, "Log.md")
+        show()
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(UNDO_MILLIS + 100)
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        assertNull(documents.find(log.key))
+        assertNull(closing.closed)
+    }
+
+    @Test
+    fun `closing a second document closes the first for good`() {
+        val log = openFile(documents, dir, "Log.md")
+        openFile(documents, dir, "Notes.md")
+        show()
+        compose.onAllNodesWithTag("document")[0].performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+        compose.onNodeWithTag("undo").performClick()
+        assertEquals(listOf(log), documents.open.toList())
+    }
+
+    @Test
+    fun `tapping an open document shows its editor, and Back returns to Home with it still open`() {
+        val log = openFile(documents, dir, "Log.md")
+        show()
+        compose.onNodeWithTag("document").performClick()
+        assertEquals(Screen.Editor(log.key), navigation.current)
+        compose.onNodeWithTag("title").assertTextEquals("Log.md")
+        compose.onNodeWithTag("bar").assertExists()
+
+        back()
+        assertEquals(Screen.Home, navigation.current)
+        assertSame("Back never closes a document", log, documents.find(log.key))
+        compose.onNodeWithTag("document").assertExists()
+    }
+
+    @Test
+    fun `the editor's back arrow returns to Home too`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread { navigation.reset(listOf(Screen.Home, Screen.Editor(log.key))) }
+        show()
+        compose.onNodeWithTag("back").performClick()
+        assertEquals(Screen.Home, navigation.current)
+    }
+
+    @Test
+    fun `Settings opens from Home's menu, and Back returns to Home`() {
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-settings").performClick()
+        assertEquals(Screen.Settings, navigation.current)
+        compose.onNodeWithTag("title").assertTextEquals("Settings")
+        back()
+        assertEquals(Screen.Home, navigation.current)
+    }
+
+    @Test
+    fun `an editor for a document no longer open gives way to Home`() {
+        compose.runOnUiThread { navigation.reset(listOf(Screen.Home, Screen.Editor("/gone.md"))) }
+        show()
+        compose.waitForIdle()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        compose.onNodeWithTag("open").assertExists()
+    }
+
+    @Test
+    fun `a file that cannot be opened says why on Home`() {
+        show()
+        compose.runOnUiThread { documents.open(PathFile(File(dir, "missing.md"))) {} }
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.onNodeWithTag("status").assertTextContains("Could not open missing.md", substring = true)
+    }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The editor view, which uiautomator finds by this id, since it is a View and carries no Compose test tag. -->
+    <item name="editor" type="id" />
+</resources>

@@ -1,0 +1,67 @@
+package com.rkeelan.rune.documents
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.rkeelan.rune.runeLog
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executor
+
+/** A file opened before: its [key] (see [DocumentFile.key]), [name], and [location], and when it was last opened. */
+@Serializable
+data class RecentFile(val key: String, val name: String, val location: String, val openedAt: Long)
+
+/**
+ * The files opened most recently, most recent first, kept in a small JSON file. It is read once, when the app starts, and written
+ * on [writer] after each change, so that the main thread never waits on storage.
+ */
+@Stable
+class Recents(private val file: File, private val writer: Executor, private val limit: Int = 50) {
+    var files: List<RecentFile> by mutableStateOf(read(file))
+        private set
+
+    /** Records that [document] was opened at [now], moving it to the top. */
+    fun opened(document: DocumentFile, now: Long = System.currentTimeMillis()) {
+        val entry = RecentFile(document.key, document.name, document.location, now)
+        update(listOf(entry) + files.filter { it.key != document.key })
+    }
+
+    /** Forgets [key], as for a file that can no longer be opened. */
+    fun forget(key: String) = update(files.filter { it.key != key })
+
+    private fun update(list: List<RecentFile>) {
+        val kept = list.take(limit)
+        files = kept
+        writer.execute { write(file, kept) }
+    }
+
+    private companion object {
+        val json = Json { ignoreUnknownKeys = true }
+
+        fun read(file: File): List<RecentFile> = try {
+            if (file.exists()) json.decodeFromString<List<RecentFile>>(file.readText()) else emptyList()
+        } catch (_: IOException) {
+            emptyList()
+        } catch (_: SerializationException) {
+            emptyList()
+        }
+
+        /** Writes [list] to a file beside [file] and renames it into place, so that a crash mid-write never leaves half a list. */
+        fun write(file: File, list: List<RecentFile>) {
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            try {
+                temp.writeText(json.encodeToString(list))
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (e: IOException) {
+                runeLog("could not write the recent files: $e")
+            }
+        }
+    }
+}

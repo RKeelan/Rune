@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The launcher icon in a light theme: a pale page on deep teal. values-night swaps them. -->
+    <color name="ic_launcher_background">#0B4F4A</color>
+    <color name="ic_launcher_foreground">#E8F3F1</color>
+</resources>

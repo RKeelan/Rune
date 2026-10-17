@@ -16,4 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "Rune"
 include(":core")
+include(":app")
 include(":prototype")

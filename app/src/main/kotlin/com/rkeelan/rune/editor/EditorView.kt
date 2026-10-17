@@ -1,0 +1,1280 @@
+package com.rkeelan.rune.editor
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.SystemClock
+import android.text.Editable
+import android.text.InputType
+import android.text.Selection
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextWatcher
+import android.util.LruCache
+import android.util.TypedValue
+import android.view.ActionMode
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
+import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.CursorAnchorInfo
+import android.view.inputmethod.EditorBoundsInfo
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.OverScroller
+import androidx.core.graphics.withTranslation
+import com.rkeelan.rune.core.Document
+import com.rkeelan.rune.core.ImeWindow
+import com.rkeelan.rune.core.ImeWindowPolicy
+import com.rkeelan.rune.core.Utf8
+import com.rkeelan.rune.documents.DocumentListener
+import com.rkeelan.rune.documents.OpenDocument
+import com.rkeelan.rune.formatMillis
+import com.rkeelan.rune.runeLog
+import java.io.IOException
+import java.text.BreakIterator
+
+private const val NEWLINE = '\n'.code.toByte()
+
+/** The most bytes Copy and Cut put on the clipboard, which holds them in memory, as does every app that pastes them. */
+private const val MAX_COPY = 16 shl 20
+
+/** A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in one. */
+private class Block(val start: Long, val end: Long, val decoded: Utf8.Decoded, val newline: Boolean, val layout: StaticLayout) {
+    val textBytes: Int get() = decoded.charToByte.last()
+    val height: Int get() = layout.height
+}
+
+/** The colours the editor draws in, from the app's Material theme. */
+data class EditorColours(val text: Int, val background: Int, val caret: Int, val selection: Int, val handle: Int, val scrollbar: Int)
+
+/**
+ * A text editor for documents of any size. It lays out only the blocks on screen, keeps its scroll position as a [ScrollAnchor]
+ * rather than a pixel offset from the top, draws what the page cache holds while the pages it lacks are read in the background,
+ * and gives the keyboard a window of text around the cursor instead of the whole document.
+ */
+class EditorView(context: Context) :
+    View(context),
+    DocumentListener {
+    private val metrics = resources.displayMetrics
+    private fun dp(value: Float) = value * metrics.density
+
+    private val textPaint =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            // Material 3's Body Large.
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, metrics)
+            color = Color.BLACK
+        }
+    private var rowHeight = textPaint.getFontMetricsInt(null)
+    private val padding = dp(12f).toInt()
+    private val scrollbarWidth = dp(4f)
+    private val scrollbarDragWidth = dp(8f)
+    private val scrollbarTouchWidth = dp(32f)
+    private val thumbHeight = dp(48f).toInt()
+    private val handleRadius = dp(10f)
+    private val handleTouchRadius = dp(24f)
+    private val caretPaint = Paint()
+    private val selectionPaint = Paint()
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val scrollbarPaint = Paint()
+    private var backgroundColour = Color.WHITE
+    private val selectionPath = Path()
+
+    private val imm = context.getSystemService(InputMethodManager::class.java)
+    private val clipboard = context.getSystemService(ClipboardManager::class.java)
+    private val layoutCache = LruCache<String, StaticLayout>(256)
+    private val scroller = OverScroller(context)
+    private var flingY = 0
+
+    private var open: OpenDocument? = null
+    private val document: Document? get() = open?.document
+
+    /** Whether edits are refused, while saving writes its private copy. */
+    val readOnly: Boolean get() = open?.writing ?: true
+
+    // The blocks on screen, top to bottom, and how far the first is scrolled above the top of the view. They are a cache of what
+    // [anchor] names, and are built again from it whenever they may be stale.
+    private val blocks = ArrayDeque<Block>()
+    private var scrollPx = 0
+    private var anchor = ScrollAnchor(0)
+
+    /** An offset to show at the top once its line has been found, which may need pages not yet read. */
+    private var jump: Long? = null
+
+    /** Whether, once [jump] is shown, to scroll up a screen, so that a jump to the end shows a screenful rather than one line. */
+    private var jumpShowsScreenAbove = false
+
+    // The selection in document bytes. [selectionEnd] is the end that moves, and is the cursor when the selection is empty.
+    private var selectionStart = 0L
+    private var selectionEnd = 0L
+
+    /** Places and moves the keyboard's window; the dev flavour's launch extras can change them to make the window move more. */
+    var windowPolicy = ImeWindowPolicy()
+    var windowMoves = WindowMoves()
+    private var imeWindow = ImeWindow(0)
+    internal var imeEditable: Editable = SpannableStringBuilder()
+        private set
+    private var muteWatcher = false
+    private val reported = IntArray(4) { -2 }
+    internal var extractedTextToken = -1
+    private var lastKeyboardCall = 0L
+    private var monitorCursor = false
+    private var cursorUpdatePosted = false
+    private val screenMatrix = Matrix()
+    private val location = IntArray(2)
+
+    /** How many times the keyboard's window has moved, for the debug receiver. */
+    var windowMovesMade = 0
+        private set
+
+    private var lastToolType = MotionEvent.TOOL_TYPE_FINGER
+    private var draggingThumb = false
+    private var thumbGrab = 0f
+
+    private enum class Handle { START, END }
+
+    private var draggingHandle: Handle? = null
+    private var actionMode: ActionMode? = null
+
+    // Keystroke timing: the first keyboard call since the last frame, and when it arrived.
+    private var pendingInput: String? = null
+    private var pendingInputNanos = 0L
+    private var frameCallbackRegistered = false
+    private var firstTextFrameLogged = true
+    private var shownAt = 0L
+
+    /** Called once the first frame showing text after [show] has been committed. */
+    var onFirstTextFrame: () -> Unit = {}
+
+    /** Called after each change to the text, the selection, or the document shown. */
+    var onChanged: () -> Unit = {}
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    private val textWidth: Int get() = maxOf(1, width - 2 * padding - scrollbarTouchWidth.toInt() / 2)
+
+    /** Shows [document], or nothing, keeping where the editor was in the document it showed before. */
+    fun show(document: OpenDocument?) {
+        if (open === document) return
+        open?.let {
+            it.position = position()
+            it.listener = null
+        }
+        actionMode?.finish()
+        open = document
+        document?.listener = this
+        textPaint.typeface = if (document?.monospace == false) Typeface.DEFAULT else Typeface.MONOSPACE
+        rowHeight = textPaint.getFontMetricsInt(null)
+        layoutCache.evictAll()
+        val position = document?.position ?: EditorPosition.at(0)
+        anchor = position.anchor
+        jump = position.jump
+        selectionStart = position.selectionStart
+        selectionEnd = position.selectionEnd
+        firstTextFrameLogged = document == null
+        shownAt = SystemClock.elapsedRealtimeNanos()
+        rebuild()
+        rebase()
+        changed()
+    }
+
+    /** Where the editor is now, to return to. */
+    fun position(): EditorPosition = EditorPosition(anchor, selectionStart, selectionEnd, jump)
+
+    fun setColours(colours: EditorColours) {
+        textPaint.color = colours.text
+        backgroundColour = colours.background
+        caretPaint.color = colours.caret
+        selectionPaint.color = colours.selection
+        handlePaint.color = colours.handle
+        scrollbarPaint.color = colours.scrollbar
+        invalidate()
+    }
+
+    // Reading
+
+    /**
+     * Runs [block], which reads the document to lay it out, with pages not yet read asked for rather than waited for. A page not
+     * yet read, or a read that fails, ends the block early and returns [fallback]; the editor draws what it has so far.
+     */
+    private inline fun <T> reading(fallback: T, crossinline block: () -> T): T {
+        val pages = open?.pages ?: return fallback
+        return try {
+            pages.whileDrawing { block() }
+        } catch (_: PageNotReadyException) {
+            fallback
+        } catch (e: IOException) {
+            open?.onChangedOnDisk("read failed: $e")
+            fallback
+        }
+    }
+
+    override fun onPagesArrived() {
+        rebuild()
+    }
+
+    override fun onLineIndexReady() {
+        changed()
+        invalidate()
+    }
+
+    override fun onReplaced() {
+        // The new original holds the same text, so every offset is still good, but the layouts and the window read the old one.
+        layoutCache.evictAll()
+        rebuild()
+        rebase()
+        changed()
+    }
+
+    override fun onChangedOnDisk() {
+        invalidate()
+    }
+
+    // Blocks
+
+    private fun layoutFor(text: String): StaticLayout = layoutCache.get(text) ?: StaticLayout.Builder
+        .obtain(text, 0, text.length, textPaint, textWidth)
+        .setIncludePad(false)
+        .build()
+        .also { layoutCache.put(text, it) }
+
+    private fun makeBlock(start: Long, end: Long, bytes: ByteArray, from: Int, to: Int, newline: Boolean): Block {
+        val decoded = Utf8.decode(bytes, from, to)
+        return Block(start, end, decoded, newline, layoutFor(decoded.text))
+    }
+
+    /** The block that starts at [start]: up to and including the next newline, or a segment of a longer line. */
+    private fun blockAt(start: Long): Block? {
+        val tree = document!!.tree
+        val length = tree.length
+        if (start > length) return null
+        if (start == length) {
+            // The empty last line after a final newline, or of an empty document.
+            if (length > 0 && tree.byteAt(length - 1) != NEWLINE) return null
+            return makeBlock(start, start, ByteArray(0), 0, 0, false)
+        }
+        val n = minOf(Blocks.MAX_BLOCK + 1L, length - start).toInt()
+        val bytes = tree.bytes(start, n)
+        val newline = bytes.indexOf(NEWLINE)
+        if (newline >= 0) return makeBlock(start, start + newline + 1, bytes, 0, newline, true)
+        if (start + n == length && n <= Blocks.MAX_BLOCK) return makeBlock(start, length, bytes, 0, n, false)
+        val cut = Blocks.cut(bytes, Blocks.MAX_BLOCK)
+        return makeBlock(start, start + cut, bytes, 0, cut, false)
+    }
+
+    /** The block that ends at [end], which is greater than zero. */
+    private fun blockBefore(end: Long): Block {
+        val tree = document!!.tree
+        val lookback = minOf(end, Blocks.MAX_BLOCK + 1L).toInt()
+        val base = end - lookback
+        val bytes = tree.bytes(base, lookback)
+        val newline = bytes[lookback - 1] == NEWLINE
+        val textEnd = if (newline) lookback - 1 else lookback
+        var i = textEnd - 1
+        while (i >= 0 && bytes[i] != NEWLINE) i--
+        var from =
+            when {
+                i >= 0 -> i + 1
+                base == 0L -> 0
+                else -> maxOf(0, textEnd - Blocks.MAX_BLOCK)
+            }
+        while (from < textEnd && Utf8.isContinuation(bytes[from])) from++
+        return makeBlock(base + from, end, bytes, from, textEnd, newline)
+    }
+
+    private fun isFinal(block: Block) = block.end == document!!.tree.length && !block.newline
+
+    /** Where to start laying out to show [offset]: its line's start, or [offset] itself within a line too long to scan back over. */
+    private fun lineStartFor(offset: Long): Long {
+        val tree = document!!.tree
+        val limit = offset - Blocks.MAX_BLOCK
+        val newline = tree.lastIndexOf(NEWLINE, offset, maxOf(0, limit))
+        if (newline >= 0) return newline + 1
+        if (limit <= 0) return 0
+        var start = offset
+        while (start > 0 && start < tree.length && Utf8.isContinuation(tree.byteAt(start))) start--
+        return start
+    }
+
+    /** Lays out the blocks that [anchor] (or [jump]) puts on screen, from scratch. */
+    private fun rebuild() {
+        blocks.clear()
+        val doc = document
+        if (width == 0 || doc == null) {
+            invalidate()
+            return
+        }
+        reading(Unit) {
+            jump?.let { offset ->
+                anchor = ScrollAnchor(lineStartFor(offset.coerceIn(0, doc.length)))
+                jump = null
+            }
+            val start = anchor.start.coerceIn(0, doc.length)
+            val first = blockAt(start) ?: blockBefore(start)
+            blocks.addLast(first)
+            scrollPx = Blocks.scrollPx(anchor, first.layout.lineCount) { first.layout.getLineTop(it) }
+            fill()
+            if (jumpShowsScreenAbove) {
+                jumpShowsScreenAbove = false
+                scrollPx -= height - 2 * rowHeight
+                fill()
+            }
+        }
+        afterLayout()
+    }
+
+    /** Adds and drops blocks so that they cover the view, and keeps [scrollPx] within the first block. Reads pages. */
+    private fun fill() {
+        if (blocks.isEmpty()) return
+        while (scrollPx < 0) {
+            val first = blocks.first()
+            if (first.start == 0L) {
+                scrollPx = 0
+                break
+            }
+            val block = blockBefore(first.start)
+            blocks.addFirst(block)
+            scrollPx += block.height
+        }
+        var total = blocks.sumOf { it.height }
+        while (total - scrollPx < height) {
+            val last = blocks.last()
+            if (isFinal(last)) break
+            val next = blockAt(last.end) ?: break
+            blocks.addLast(next)
+            total += next.height
+        }
+        dropHidden()
+    }
+
+    private fun dropHidden() {
+        var total = blocks.sumOf { it.height }
+        while (blocks.size > 1 && scrollPx >= blocks.first().height) {
+            val first = blocks.removeFirst()
+            scrollPx -= first.height
+            total -= first.height
+        }
+        // Scrolling stops with the last line at the top of the view.
+        if (blocks.size == 1 && isFinal(blocks.first())) scrollPx = minOf(scrollPx, maxOf(0, blocks.first().height - rowHeight))
+        while (blocks.size > 1 && total - blocks.last().height - scrollPx >= height) total -= blocks.removeLast().height
+    }
+
+    /** Records the anchor of what is on screen, and logs the first frame of text. */
+    private fun afterLayout() {
+        val first = blocks.firstOrNull()
+        if (first != null) {
+            anchor = Blocks.anchor(first.start, first.layout.lineCount, scrollPx) { first.layout.getLineTop(it) }
+            if (!firstTextFrameLogged) {
+                firstTextFrameLogged = true
+                // Timed from the request to open the file the first time the document is shown, and from [show] after that.
+                val opening = open?.openedAt ?: 0L
+                open?.openedAt = 0L
+                val from = if (opening != 0L) opening else shownAt
+                val since = if (opening != 0L) "opening" else "showing"
+                viewTreeObserver.registerFrameCommitCallback {
+                    runeLog("editor first text frame ${formatMillis(SystemClock.elapsedRealtimeNanos() - from)} after $since")
+                    onFirstTextFrame()
+                }
+            }
+        }
+        if (monitorCursor) postCursorAnchorInfo()
+        invalidate()
+    }
+
+    fun scrollByPixels(dy: Int) {
+        if (document == null || blocks.isEmpty()) return
+        val before = anchor
+        scrollPx += dy
+        reading(Unit) { fill() }
+        dropHidden()
+        afterLayout()
+        if (anchor == before) scroller.forceFinished(true)
+    }
+
+    /** Shows the part of the document at [fraction] of the way through by bytes, as dragging the scrollbar's thumb does. */
+    fun jumpTo(fraction: Double) {
+        val doc = document ?: return
+        jump = Scrollbar.offsetAt(fraction, doc.length)
+        jumpShowsScreenAbove = fraction >= 1.0
+        rebuild()
+    }
+
+    /** Shows byte [offset] at the top, and puts the cursor there. */
+    fun jumpToOffset(offset: Long) {
+        val doc = document ?: return
+        val target = offset.coerceIn(0, doc.length)
+        jump = target
+        rebuild()
+        moveCursor(target, extend = false)
+    }
+
+    fun goToStart() = jumpToOffset(0)
+
+    fun goToEnd() {
+        val doc = document ?: return
+        jump = doc.length
+        jumpShowsScreenAbove = true
+        rebuild()
+        moveCursor(doc.length, extend = false)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw) {
+            // Rewrapping keeps the top row's first character at the top, so the text stays where it was.
+            val first = blocks.firstOrNull()
+            if (first != null) {
+                val row = first.layout.getLineForVertical(scrollPx)
+                val char = first.layout.getLineStart(row)
+                layoutCache.evictAll()
+                val relaid = layoutFor(first.decoded.text)
+                val newRow = relaid.getLineForOffset(char)
+                anchor = ScrollAnchor(first.start, newRow, 0)
+            } else {
+                layoutCache.evictAll()
+            }
+        }
+        if (document != null) {
+            rebuild()
+            // The keyboard opening shortens the view; the text stays where it was unless that hides the cursor.
+            if (h < oldh && hasFocus()) ensureCursorVisible()
+        }
+    }
+
+    // Drawing
+
+    private fun contains(block: Block, offset: Long): Boolean {
+        val textEnd = block.start + block.textBytes
+        return offset >= block.start && (offset < textEnd || (offset == textEnd && (block.newline || isFinal(block))))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        // Compose's host does not clip this view, so a block partly above the top would paint over the screen's other content.
+        canvas.clipRect(0, 0, width, height)
+        canvas.drawColor(backgroundColour)
+        if (document == null) return
+        val selMin = minOf(selectionStart, selectionEnd)
+        val selMax = maxOf(selectionStart, selectionEnd)
+        var y = -scrollPx
+        for (block in blocks) {
+            if (y >= height) break
+            canvas.withTranslation(padding.toFloat(), y.toFloat()) {
+                if (selMin != selMax && selMax > block.start && selMin <= block.start + block.textBytes) {
+                    val from = block.decoded.charAt((maxOf(selMin, block.start) - block.start).toInt())
+                    val to = block.decoded.charAt((minOf(selMax, block.start + block.textBytes) - block.start).toInt())
+                    selectionPath.reset()
+                    block.layout.getSelectionPath(from, to, selectionPath)
+                    drawPath(selectionPath, selectionPaint)
+                }
+                block.layout.draw(this)
+                if (selMin == selMax && hasFocus() && contains(block, selectionEnd)) {
+                    val ch = block.decoded.charAt((selectionEnd - block.start).toInt())
+                    val line = block.layout.getLineForOffset(ch)
+                    val x = block.layout.getPrimaryHorizontal(ch)
+                    drawRect(x - dp(1f), block.layout.getLineTop(line).toFloat(), x + dp(1f), block.layout.getLineBottom(line).toFloat(), caretPaint)
+                }
+                if (selMin != selMax) {
+                    drawHandle(this, block, selMin)
+                    drawHandle(this, block, selMax)
+                }
+            }
+            y += block.height
+        }
+        drawScrollbar(canvas)
+    }
+
+    private fun drawHandle(canvas: Canvas, block: Block, offset: Long) {
+        if (!contains(block, offset)) return
+        val ch = block.decoded.charAt((offset - block.start).toInt())
+        val line = block.layout.getLineForOffset(ch)
+        val x = block.layout.getPrimaryHorizontal(ch)
+        val bottom = block.layout.getLineBottom(line).toFloat()
+        canvas.drawRect(x - dp(1f), bottom, x + dp(1f), bottom + handleRadius, handlePaint)
+        canvas.drawCircle(x, bottom + 2 * handleRadius, handleRadius, handlePaint)
+    }
+
+    /** Whether the document is longer than the view shows, so that the scrollbar is worth showing. */
+    private fun scrollable(): Boolean {
+        val first = blocks.firstOrNull() ?: return true
+        return first.start > 0 || scrollPx > 0 || blocks.last().end < document!!.tree.length || blocks.sumOf { it.height } > height
+    }
+
+    private fun thumbTop(): Float {
+        val doc = document ?: return 0f
+        val top = blocks.firstOrNull()?.start ?: anchor.start
+        return Scrollbar.thumbTop(Scrollbar.fraction(top, doc.length), height, thumbHeight).toFloat()
+    }
+
+    private fun drawScrollbar(canvas: Canvas) {
+        if (!draggingThumb && !scrollable()) return
+        val top = thumbTop()
+        val w = if (draggingThumb) scrollbarDragWidth else scrollbarWidth
+        canvas.drawRect(width - w - dp(2f), top, width - dp(2f), top + thumbHeight, scrollbarPaint)
+    }
+
+    // Positions
+
+    /** Where the caret at [offset] is drawn, relative to the view, or null if it is not on screen. */
+    private class Caret(val x: Float, val top: Int, val baseline: Int, val bottom: Int)
+
+    private fun caretAt(offset: Long): Caret? {
+        var y = -scrollPx
+        for (block in blocks) {
+            if (contains(block, offset)) {
+                val ch = block.decoded.charAt((offset - block.start).toInt())
+                val line = block.layout.getLineForOffset(ch)
+                val layout = block.layout
+                return Caret(
+                    layout.getPrimaryHorizontal(ch) + padding,
+                    y + layout.getLineTop(line),
+                    y + layout.getLineBaseline(line),
+                    y + layout.getLineBottom(line),
+                )
+            }
+            y += block.height
+        }
+        return null
+    }
+
+    private fun offsetAt(x: Float, y: Float): Long? {
+        var top = -scrollPx
+        for (block in blocks) {
+            if (y < top + block.height) {
+                val line = block.layout.getLineForVertical((y - top).toInt().coerceAtLeast(0))
+                val ch = block.layout.getOffsetForHorizontal(line, x - padding)
+                return block.start + block.decoded.charToByte[ch]
+            }
+            top += block.height
+        }
+        return blocks.lastOrNull()?.let { it.start + it.textBytes }
+    }
+
+    private fun ensureCursorVisible() {
+        if (blocks.isEmpty()) return
+        val caret = caretAt(selectionEnd)
+        if (caret == null) {
+            val above = selectionEnd < blocks.first().start
+            jump = selectionEnd
+            jumpShowsScreenAbove = !above
+            rebuild()
+            caretAt(selectionEnd)?.let { scrollIntoView(it) }
+            return
+        }
+        scrollIntoView(caret)
+    }
+
+    private fun scrollIntoView(caret: Caret) {
+        if (caret.top < 0) {
+            scrollByPixels(caret.top)
+        } else if (caret.bottom > height) {
+            scrollByPixels(caret.bottom - height)
+        }
+    }
+
+    private fun previousCharStart(offset: Long): Long = reading(maxOf(0, offset - 1)) {
+        val tree = document!!.tree
+        var p = offset - 1
+        while (p > 0 && Utf8.isContinuation(tree.byteAt(p))) p--
+        maxOf(0, p)
+    }
+
+    private fun nextCharStart(offset: Long): Long = reading(offset) {
+        val tree = document!!.tree
+        var p = offset + 1
+        while (p < tree.length && Utf8.isContinuation(tree.byteAt(p))) p++
+        minOf(tree.length, p)
+    }
+
+    // Editing
+
+    /** Replaces the document's start until end with [bytes]. Returns false if it could not read the bytes the edit needs. */
+    private fun replaceInDocument(start: Long, end: Long, bytes: ByteArray): Boolean = try {
+        document!!.replace(start, end - start, bytes, selectionEnd)
+        true
+    } catch (e: IOException) {
+        open?.onChangedOnDisk("edit could not read the file: $e")
+        false
+    }
+
+    /** Replaces start until end with [text] on behalf of the view itself (keys, paste), keeping the keyboard's window in step. */
+    private fun replaceRange(start: Long, end: Long, text: String) {
+        if (document == null || readOnly) return
+        val bytes = text.toByteArray()
+        val windowStart = imeWindow.toWindow(imeEditable, start)
+        val windowEnd = imeWindow.toWindow(imeEditable, end)
+        if (!replaceInDocument(start, end, bytes)) return
+        selectionStart = start + bytes.size
+        selectionEnd = selectionStart
+        var inWindow = windowStart >= 0 && windowEnd >= 0
+        if (inWindow) {
+            muteWatcher = true
+            imeEditable.replace(windowStart, windowEnd, text)
+            muteWatcher = false
+            inWindow = setEditableSelection()
+        }
+        onDocumentChanged(start, end - start, bytes.size.toLong())
+        afterChange(inWindow)
+    }
+
+    private fun replaceSelection(text: String) = replaceRange(minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd), text)
+
+    /** Keeps the text on screen in place across an edit at [start] that replaced [oldLength] bytes with [newLength]. */
+    private fun onDocumentChanged(start: Long, oldLength: Long, newLength: Long) {
+        val first = anchor.start
+        var top =
+            when {
+                first >= start + oldLength -> first + newLength - oldLength
+                first <= start -> first
+                else -> start
+            }
+        val tree = document!!.tree
+        top = top.coerceIn(0, tree.length)
+        if (top != first) {
+            anchor = anchor.copy(start = top)
+            // An edit across the top line's start can leave it mid-line; the line holding it goes to the top instead.
+            if (reading(false) { top > 0 && tree.byteAt(top - 1) != NEWLINE }) jump = top
+        }
+        rebuild()
+    }
+
+    /** Brings the cursor into view, unless [reveal] is false, and moves the keyboard's window if it needs to move. */
+    private fun afterChange(inWindow: Boolean, reveal: Boolean = true) {
+        actionMode?.let { if (selectionStart == selectionEnd) it.finish() else it.invalidateContentRect() }
+        if (reveal) ensureCursorVisible()
+        moveWindowIfNeeded(inWindow)
+        scheduleFrameLog()
+        changed()
+        invalidate()
+    }
+
+    private fun changed() {
+        open?.onEdited(selectionStart != selectionEnd)
+        onChanged()
+    }
+
+    private fun moveCursor(to: Long, extend: Boolean) {
+        selectionEnd = to
+        if (!extend) selectionStart = to
+        BaseInputConnection.removeComposingSpans(imeEditable)
+        afterChange(setEditableSelection())
+    }
+
+    fun undo() {
+        val doc = document ?: return
+        if (readOnly) return
+        val cursor = doc.undo(selectionEnd) ?: return
+        afterHistoryStep(cursor)
+    }
+
+    fun redo() {
+        val doc = document ?: return
+        if (readOnly) return
+        val cursor = doc.redo(selectionEnd) ?: return
+        afterHistoryStep(cursor)
+    }
+
+    private fun afterHistoryStep(cursor: Long) {
+        val tree = document!!.tree
+        selectionEnd = cursor.coerceIn(0, tree.length)
+        selectionStart = selectionEnd
+        if (anchor.start > tree.length) anchor = ScrollAnchor(tree.length)
+        jump = jump ?: anchor.start.takeIf { start -> reading(false) { start > 0 && tree.byteAt(start - 1) != NEWLINE } }
+        rebuild()
+        actionMode?.finish()
+        ensureCursorVisible()
+        rebase()
+        scheduleFrameLog()
+        changed()
+    }
+
+    /** The selected text, or null if there is none or it is too long to copy. */
+    private fun selectedText(): String? {
+        val doc = document ?: return null
+        val from = minOf(selectionStart, selectionEnd)
+        val to = maxOf(selectionStart, selectionEnd)
+        if (from == to) return null
+        if (to - from > MAX_COPY) {
+            runeLog("copy refused: ${to - from} bytes is more than $MAX_COPY")
+            return null
+        }
+        return try {
+            String(doc.tree.bytes(from, (to - from).toInt()), Charsets.UTF_8)
+        } catch (e: IOException) {
+            open?.onChangedOnDisk("copy could not read the file: $e")
+            null
+        }
+    }
+
+    fun copy(): Boolean {
+        val text = selectedText() ?: return false
+        clipboard.setPrimaryClip(ClipData.newPlainText(open?.name, text))
+        return true
+    }
+
+    fun cut() {
+        if (!readOnly && copy()) replaceSelection("")
+    }
+
+    fun paste() {
+        val clip = clipboard.primaryClip ?: return
+        if (clip.itemCount == 0) return
+        val text = clip.getItemAt(0).coerceToText(context).toString()
+        if (text.isNotEmpty()) replaceSelection(text)
+    }
+
+    fun selectAll() {
+        // Selecting a whole multi-gigabyte document is legal; the keyboard's window then holds only the end with the cursor.
+        selectionStart = 0
+        selectionEnd = document?.length ?: 0
+        afterChange(setEditableSelection())
+    }
+
+    // The keyboard's window
+
+    private val watcher =
+        object : TextWatcher {
+            private var byteStart = 0L
+            private var byteLength = 0L
+
+            override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
+                if (muteWatcher || s !== imeEditable) return
+                byteStart = imeWindow.toDocument(s, start)
+                byteLength = Utf8.length(s, start, start + count)
+            }
+
+            override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
+                if (muteWatcher || s !== imeEditable) return
+                val bytes = s.subSequence(start, start + count).toString().toByteArray()
+                if (replaceInDocument(byteStart, byteStart + byteLength, bytes)) {
+                    onDocumentChanged(byteStart, byteLength, bytes.size.toLong())
+                } else {
+                    // The window now differs from the document; a new window, built from the document, replaces it.
+                    post { rebase() }
+                }
+            }
+
+            override fun afterTextChanged(s: Editable) = Unit
+        }
+
+    /** Puts the editable's selection where the document's is. Returns false if the selection is outside the window. */
+    private fun setEditableSelection(): Boolean {
+        val start = imeWindow.toWindow(imeEditable, selectionStart)
+        val end = imeWindow.toWindow(imeEditable, selectionEnd)
+        if (start < 0 || end < 0) return false
+        Selection.setSelection(imeEditable, start, end)
+        return true
+    }
+
+    /** Called as each keyboard call arrives, before it is applied. */
+    internal fun onKeyboardCall(op: String) {
+        lastKeyboardCall = SystemClock.uptimeMillis()
+        if (revisionBeforeCalls == null) {
+            revisionBeforeCalls = document?.revision
+            selectionBeforeCalls = selectionStart
+            cursorBeforeCalls = selectionEnd
+        }
+        if (pendingInput == null) {
+            pendingInput = op
+            pendingInputNanos = SystemClock.elapsedRealtimeNanos()
+        }
+    }
+
+    /** Called once the keyboard has finished a change to the window. */
+    internal fun onImeEditsDone() {
+        val e = imeEditable
+        val start = Selection.getSelectionStart(e)
+        val end = Selection.getSelectionEnd(e)
+        if (start >= 0 && end >= 0) {
+            selectionStart = imeWindow.toDocument(e, start)
+            selectionEnd = imeWindow.toDocument(e, end)
+        }
+        // Calls that changed nothing, such as the finishComposingText Gboard sends as the editor loses focus, leave the text
+        // where it is rather than scrolling back to the cursor.
+        val before = revisionBeforeCalls
+        val changed = before != null && (document?.revision != before || selectionStart != selectionBeforeCalls || selectionEnd != cursorBeforeCalls)
+        revisionBeforeCalls = null
+        afterChange(inWindow = true, reveal = changed)
+    }
+
+    // The version and selection before the keyboard's calls since it last finished a change, or null between changes.
+    private var revisionBeforeCalls: Long? = null
+    private var selectionBeforeCalls = 0L
+    private var cursorBeforeCalls = 0L
+
+    private fun nearEdge(): Boolean {
+        val e = imeEditable
+        return windowPolicy.needsRebase(
+            Selection.getSelectionStart(e),
+            Selection.getSelectionEnd(e),
+            e.length,
+            imeWindow,
+            Utf8.length(e),
+            document?.length ?: 0,
+        )
+    }
+
+    private val deferredMove = Runnable { moveWindowIfNeeded(inWindow = true) }
+
+    /** Moves the keyboard's window as [WindowMoves] decides, and tells the keyboard where the selection is. */
+    private fun moveWindowIfNeeded(inWindow: Boolean) {
+        removeCallbacks(deferredMove)
+        when (val move = windowMoves.decide(inWindow, inWindow && nearEdge(), lastKeyboardCall, SystemClock.uptimeMillis())) {
+            WindowMoves.Move.Now -> rebase()
+
+            is WindowMoves.Move.At -> {
+                reportSelection()
+                postDelayed(deferredMove, move.time - SystemClock.uptimeMillis())
+            }
+
+            WindowMoves.Move.None -> reportSelection()
+        }
+    }
+
+    private fun reportSelection() {
+        val e = imeEditable
+        val values =
+            intArrayOf(
+                Selection.getSelectionStart(e),
+                Selection.getSelectionEnd(e),
+                BaseInputConnection.getComposingSpanStart(e),
+                BaseInputConnection.getComposingSpanEnd(e),
+            )
+        if (!values.contentEquals(reported)) {
+            values.copyInto(reported)
+            imm.updateSelection(this, values[0], values[1], values[2], values[3])
+        }
+        if (extractedTextToken >= 0) imm.updateExtractedText(this, extractedTextToken, extractedText())
+        if (monitorCursor) postCursorAnchorInfo()
+    }
+
+    /** Moves the keyboard's window to centre on the cursor, and restarts input so that the keyboard reads it afresh. */
+    private fun rebase() {
+        val tree = document?.tree ?: return
+        removeCallbacks(deferredMove)
+        val text =
+            try {
+                val span = windowPolicy.span(selectionEnd, tree.length) { tree.byteAt(it) }
+                imeWindow = ImeWindow(span.first)
+                String(tree.bytes(span.first, (span.last + 1 - span.first).toInt()), Charsets.UTF_8)
+            } catch (e: IOException) {
+                open?.onChangedOnDisk("the keyboard's window could not read the file: $e")
+                imeWindow = ImeWindow(selectionEnd)
+                ""
+            }
+        imeEditable =
+            SpannableStringBuilder(text).also {
+                it.setSpan(watcher, 0, it.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+            }
+        setEditableSelection()
+        reported.fill(-2)
+        extractedTextToken = -1
+        windowMovesMade++
+        runeLog("window moved to ${imeWindow.start} (${text.length} chars) cursor=$selectionEnd")
+        imm.restartInput(this)
+        reportSelection()
+    }
+
+    internal fun extractedText(): ExtractedText {
+        val e = imeEditable
+        return ExtractedText().apply {
+            text = SpannableStringBuilder(e)
+            startOffset = 0
+            partialStartOffset = -1
+            partialEndOffset = -1
+            selectionStart = Selection.getSelectionStart(e)
+            selectionEnd = Selection.getSelectionEnd(e)
+            flags = 0
+        }
+    }
+
+    internal fun performContextMenuAction(id: Int): Boolean {
+        when (id) {
+            android.R.id.selectAll -> selectAll()
+            android.R.id.copy -> copy()
+            android.R.id.cut -> cut()
+            android.R.id.paste -> paste()
+            else -> return false
+        }
+        return true
+    }
+
+    /** Starts or stops reporting the cursor's place on screen to the keyboard, which Gboard asks for. */
+    internal fun requestCursorUpdates(mode: Int): Boolean {
+        monitorCursor = mode and InputConnection.CURSOR_UPDATE_MONITOR != 0
+        if (mode and InputConnection.CURSOR_UPDATE_IMMEDIATE != 0) sendCursorAnchorInfo()
+        return true
+    }
+
+    /** Sends the cursor's place once the current change has been laid out, at most once a frame. */
+    private fun postCursorAnchorInfo() {
+        if (cursorUpdatePosted) return
+        cursorUpdatePosted = true
+        postOnAnimation {
+            cursorUpdatePosted = false
+            if (monitorCursor) sendCursorAnchorInfo()
+        }
+    }
+
+    private fun sendCursorAnchorInfo() {
+        val e = imeEditable
+        val builder = CursorAnchorInfo.Builder()
+        builder.setSelectionRange(Selection.getSelectionStart(e), Selection.getSelectionEnd(e))
+        val composingStart = BaseInputConnection.getComposingSpanStart(e)
+        val composingEnd = BaseInputConnection.getComposingSpanEnd(e)
+        if (composingStart in 0 until composingEnd) builder.setComposingText(composingStart, e.subSequence(composingStart, composingEnd))
+        getLocationOnScreen(location)
+        screenMatrix.setTranslate(location[0].toFloat(), location[1].toFloat())
+        builder.setMatrix(screenMatrix)
+        caretAt(selectionEnd)?.let { caret ->
+            val visible = caret.top >= 0 && caret.bottom <= height
+            val flags = if (visible) CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION else CursorAnchorInfo.FLAG_HAS_INVISIBLE_REGION
+            builder.setInsertionMarkerLocation(caret.x, caret.top.toFloat(), caret.baseline.toFloat(), caret.bottom.toFloat(), flags)
+        }
+        val bounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        builder.setEditorBoundsInfo(EditorBoundsInfo.Builder().setEditorBounds(bounds).setHandwritingBounds(bounds).build())
+        imm.updateCursorAnchorInfo(this, builder.build())
+    }
+
+    override fun onCheckIsTextEditor() = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (document == null) return null
+        outAttrs.inputType =
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or
+            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        outAttrs.initialSelStart = Selection.getSelectionStart(imeEditable)
+        outAttrs.initialSelEnd = Selection.getSelectionEnd(imeEditable)
+        outAttrs.setInitialSurroundingText(imeEditable)
+        // Gboard opens its handwriting mode rather than the keyboard if it believes a stylus focused the editor.
+        outAttrs.initialToolType = lastToolType
+        return EditorInputConnection(this, imeEditable)
+    }
+
+    // Keys
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val doc = document ?: return super.onKeyDown(keyCode, event)
+        val shift = event.isShiftPressed
+        val selMin = minOf(selectionStart, selectionEnd)
+        val selMax = maxOf(selectionStart, selectionEnd)
+        when (keyCode) {
+            KeyEvent.KEYCODE_DEL -> {
+                if (selMin != selMax) {
+                    replaceRange(selMin, selMax, "")
+                } else if (selectionEnd > 0) {
+                    replaceRange(previousCharStart(selectionEnd), selectionEnd, "")
+                }
+            }
+
+            KeyEvent.KEYCODE_FORWARD_DEL -> {
+                if (selMin != selMax) {
+                    replaceRange(selMin, selMax, "")
+                } else if (selectionEnd < doc.length) {
+                    replaceRange(selectionEnd, nextCharStart(selectionEnd), "")
+                }
+            }
+
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> replaceSelection("\n")
+
+            KeyEvent.KEYCODE_DPAD_LEFT -> moveCursor(if (selMin != selMax && !shift) selMin else previousCharStart(selectionEnd), shift)
+
+            KeyEvent.KEYCODE_DPAD_RIGHT -> moveCursor(if (selMin != selMax && !shift) selMax else nextCharStart(selectionEnd), shift)
+
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> moveVertically(if (keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1, shift)
+
+            KeyEvent.KEYCODE_MOVE_HOME -> reading(Unit) { moveCursor(lineStartFor(selectionEnd), shift) }
+
+            KeyEvent.KEYCODE_MOVE_END -> reading(Unit) {
+                val newline = doc.tree.indexOf(NEWLINE, selectionEnd, selectionEnd + Blocks.MAX_BLOCK)
+                moveCursor(if (newline >= 0) newline else minOf(doc.length, selectionEnd + Blocks.MAX_BLOCK), shift)
+            }
+
+            KeyEvent.KEYCODE_Z if event.isCtrlPressed -> if (shift) redo() else undo()
+
+            KeyEvent.KEYCODE_Y if event.isCtrlPressed -> redo()
+
+            KeyEvent.KEYCODE_A if event.isCtrlPressed -> selectAll()
+
+            KeyEvent.KEYCODE_C if event.isCtrlPressed -> copy()
+
+            KeyEvent.KEYCODE_X if event.isCtrlPressed -> cut()
+
+            KeyEvent.KEYCODE_V if event.isCtrlPressed -> paste()
+
+            else -> {
+                val c = event.unicodeChar
+                if (c == 0 || event.isCtrlPressed) return super.onKeyDown(keyCode, event)
+                replaceSelection(String(Character.toChars(c)))
+            }
+        }
+        return true
+    }
+
+    private fun moveVertically(direction: Int, extend: Boolean) {
+        ensureCursorVisible()
+        var caret = caretAt(selectionEnd) ?: return
+        var targetY = caret.top + direction * rowHeight + rowHeight / 2
+        if (targetY < 0 || targetY >= height) {
+            scrollByPixels(direction * rowHeight)
+            caret = caretAt(selectionEnd) ?: return
+            targetY = caret.top + direction * rowHeight + rowHeight / 2
+        }
+        val target = offsetAt(caret.x, targetY.toFloat()) ?: return
+        moveCursor(target, extend)
+    }
+
+    // Touch
+
+    private val gestures =
+        GestureDetector(
+            context,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean {
+                    scroller.forceFinished(true)
+                    return true
+                }
+
+                override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+                    scrollByPixels(distanceY.toInt())
+                    return true
+                }
+
+                override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                    flingY = 0
+                    scroller.fling(0, 0, 0, -velocityY.toInt(), 0, 0, Int.MIN_VALUE / 2, Int.MAX_VALUE / 2)
+                    postInvalidateOnAnimation()
+                    return true
+                }
+
+                override fun onSingleTapUp(e: MotionEvent): Boolean {
+                    performClick()
+                    val offset = offsetAt(e.x, e.y) ?: return true
+                    actionMode?.finish()
+                    requestFocus()
+                    moveCursor(offset, extend = false)
+                    imm.showSoftInput(this@EditorView, 0)
+                    return true
+                }
+
+                override fun onLongPress(e: MotionEvent) {
+                    val offset = offsetAt(e.x, e.y) ?: return
+                    requestFocus()
+                    selectWordAt(offset)
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (selectionStart != selectionEnd) startSelectionToolbar()
+                }
+            },
+        )
+
+    /** Selects the word holding [offset], by the platform's word boundaries within its block. */
+    private fun selectWordAt(offset: Long) {
+        val block = blocks.firstOrNull { contains(it, offset) } ?: return
+        val text = block.decoded.text
+        val ch = block.decoded.charAt((offset - block.start).toInt()).coerceIn(0, text.length)
+        val words = BreakIterator.getWordInstance().apply { setText(text) }
+        var end = if (ch >= text.length) BreakIterator.DONE else words.following(ch)
+        var start = if (end == BreakIterator.DONE) BreakIterator.DONE else words.previous()
+        if (start == BreakIterator.DONE || end == BreakIterator.DONE) {
+            start = ch
+            end = ch
+        }
+        selectionStart = block.start + block.decoded.charToByte[start]
+        selectionEnd = block.start + block.decoded.charToByte[end]
+        BaseInputConnection.removeComposingSpans(imeEditable)
+        afterChange(setEditableSelection())
+    }
+
+    private val selectionToolbar =
+        object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                menu.add(Menu.NONE, android.R.id.cut, 0, android.R.string.cut)
+                menu.add(Menu.NONE, android.R.id.copy, 1, android.R.string.copy)
+                menu.add(Menu.NONE, android.R.id.paste, 2, android.R.string.paste)
+                menu.add(Menu.NONE, android.R.id.selectAll, 3, android.R.string.selectAll)
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                val selected = selectionStart != selectionEnd
+                menu.findItem(android.R.id.cut).isVisible = selected && !readOnly
+                menu.findItem(android.R.id.copy).isVisible = selected
+                menu.findItem(android.R.id.paste).isVisible = clipboard.hasPrimaryClip() && !readOnly
+                return true
+            }
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                performContextMenuAction(item.itemId)
+                if (item.itemId != android.R.id.selectAll) mode.finish()
+                return true
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                actionMode = null
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                val start = caretAt(minOf(selectionStart, selectionEnd))
+                val end = caretAt(maxOf(selectionStart, selectionEnd))
+                val top = start?.top ?: 0
+                val bottom = end?.bottom ?: height
+                if (start != null && end != null && start.top == end.top) {
+                    outRect.set(start.x.toInt(), top, end.x.toInt() + 1, bottom)
+                } else {
+                    outRect.set(padding, top, width - padding, bottom)
+                }
+            }
+        }
+
+    private fun startSelectionToolbar() {
+        if (actionMode == null) actionMode = startActionMode(selectionToolbar, ActionMode.TYPE_FLOATING)
+    }
+
+    /** The selection handle within reach of a touch at [x], [y], if any. */
+    private fun handleAt(x: Float, y: Float): Handle? {
+        if (selectionStart == selectionEnd) return null
+        for (handle in Handle.entries) {
+            val caret = caretAt(if (handle == Handle.START) minOf(selectionStart, selectionEnd) else maxOf(selectionStart, selectionEnd)) ?: continue
+            val dx = x - caret.x
+            val dy = y - (caret.bottom + 2 * handleRadius)
+            if (dx * dx + dy * dy <= handleTouchRadius * handleTouchRadius) return handle
+        }
+        return null
+    }
+
+    private fun dragHandle(event: MotionEvent) {
+        val handle = draggingHandle ?: return
+        // The finger is below the handle, which is below the row it marks.
+        val offset = offsetAt(event.x, event.y - 2 * handleRadius - rowHeight / 2) ?: return
+        val min = minOf(selectionStart, selectionEnd)
+        val max = maxOf(selectionStart, selectionEnd)
+        if (handle == Handle.START) {
+            selectionStart = minOf(offset, max)
+            selectionEnd = max
+        } else {
+            selectionStart = min
+            selectionEnd = maxOf(offset, min)
+        }
+        afterChange(setEditableSelection())
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    // The gesture detector's tap handler calls performClick, where lint cannot see it.
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (document == null) return super.onTouchEvent(event)
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            lastToolType = event.getToolType(0)
+            val top = thumbTop()
+            if (event.x >= width - scrollbarTouchWidth && event.y in top - dp(16f)..top + thumbHeight + dp(16f) && scrollable()) {
+                draggingThumb = true
+                thumbGrab = event.y - top
+            } else {
+                draggingHandle = handleAt(event.x, event.y)
+            }
+        }
+        if (draggingThumb) {
+            scroller.forceFinished(true)
+            jumpTo(Scrollbar.fractionAtThumbTop((event.y - thumbGrab).toDouble(), height, thumbHeight))
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                draggingThumb = false
+                invalidate()
+            }
+            return true
+        }
+        if (draggingHandle != null) {
+            dragHandle(event)
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                draggingHandle = null
+                actionMode?.invalidateContentRect() ?: startSelectionToolbar()
+            }
+            return true
+        }
+        return gestures.onTouchEvent(event)
+    }
+
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            val y = scroller.currY
+            scrollByPixels(y - flingY)
+            flingY = y
+            postInvalidateOnAnimation()
+        }
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        actionMode?.finish()
+        open?.position = position()
+        super.onDetachedFromWindow()
+    }
+
+    // Measurement and debugging
+
+    /** Logs the time from the first keyboard call since the last frame to the commit of the frame that shows its result. */
+    private fun scheduleFrameLog() {
+        if (pendingInput == null || frameCallbackRegistered) return
+        frameCallbackRegistered = true
+        viewTreeObserver.registerFrameCommitCallback {
+            runeLog("interaction ${pendingInput?.replace(' ', '-')} ${formatMillis(SystemClock.elapsedRealtimeNanos() - pendingInputNanos)}")
+            pendingInput = null
+            frameCallbackRegistered = false
+        }
+    }
+
+    /** Types [text] through the keyboard's connection, as a keyboard's commitText does, for the debug receiver. */
+    fun typeAsKeyboard(text: String) {
+        val connection = EditorInputConnection(this, imeEditable)
+        connection.commitText(text, 1)
+    }
+
+    /** Puts the cursor at [offset], scrolling to show it, for the debug receiver. */
+    fun moveCursorTo(offset: Long) {
+        val doc = document ?: return
+        moveCursor(offset.coerceIn(0, doc.length), extend = false)
+    }
+
+    /** The editor's state, for the debug receiver: the version, the selection, the keyboard's window, and the text at the cursor. */
+    fun describe(): String {
+        val doc = document ?: return "no document"
+        val tree = doc.tree
+        val around =
+            reading("(not read)") {
+                val from = maxOf(0, selectionEnd - 40)
+                val to = minOf(tree.length, selectionEnd + 20)
+                val before = String(tree.bytes(from, (selectionEnd - from).toInt()), Charsets.UTF_8)
+                val after = String(tree.bytes(selectionEnd, (to - selectionEnd).toInt()), Charsets.UTF_8)
+                "\"${before.replace("\n", "\\n")}|${after.replace("\n", "\\n")}\""
+            }
+        return "version=${doc.revision} length=${doc.length} pieces=${tree.pieceCount} cursor=$selectionEnd selection=$selectionStart..$selectionEnd " +
+            "anchor=${anchor.start}/${anchor.row}/${anchor.pixel} window=${imeWindow.start}+${imeEditable.length} windowMoves=$windowMovesMade " +
+            "text=$around"
+    }
+}

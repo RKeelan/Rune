@@ -1,0 +1,224 @@
+package com.rkeelan.rune
+
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.ReportDrawn
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.PopupProperties
+import com.rkeelan.rune.documents.OpenDocument
+import com.rkeelan.rune.documents.SaveState
+import com.rkeelan.rune.editor.EditorColours
+import com.rkeelan.rune.editor.EditorView
+import java.text.NumberFormat
+
+/**
+ * The editor: the document's name and state at the top, its text, and the bar of editing controls at the bottom, which rides
+ * above the keyboard while it is up. [createEditor] makes the editor view, which the screen shows [document] in.
+ */
+@Composable
+fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, onReleased: (EditorView) -> Unit, onBack: () -> Unit) {
+    val interactions = LocalInteractions.current
+    var editor by remember { mutableStateOf<EditorView?>(null) }
+    val colours = MaterialTheme.colorScheme
+    val editorColours =
+        EditorColours(
+            text = colours.onSurface.toArgb(),
+            background = colours.surface.toArgb(),
+            caret = colours.primary.toArgb(),
+            selection = colours.primary.copy(alpha = 0.3f).toArgb(),
+            handle = colours.primary.toArgb(),
+            scrollbar = colours.onSurfaceVariant.copy(alpha = 0.5f).toArgb(),
+        )
+    // The editor's text is in its first frame, since the screen opens only once its first page has been read.
+    ReportDrawn()
+    Surface(Modifier.fillMaxSize(), color = colours.surface) {
+        Column(Modifier.screenPadding(typing = true)) {
+            ScreenTop(document.name, subtitle = editorStatus(document), onBack = onBack)
+            AndroidView(
+                factory = { context -> createEditor(context).also { editor = it } },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                onRelease = { view ->
+                    view.context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
+                    view.show(null)
+                    onReleased(view)
+                },
+                update = { view ->
+                    view.setColours(editorColours)
+                    view.show(document)
+                },
+            )
+            when (val save = document.saveState) {
+                SaveState.Conflict -> ConflictBar(onCancel = document::cancelSave, onOverwrite = { document.save(overwrite = true) })
+
+                is SaveState.Saving -> SavingBar(save.fraction)
+
+                else -> EditorBar(
+                    canUndo = document.canUndo,
+                    canRedo = document.canRedo,
+                    canCopy = document.hasSelection,
+                    canPaste = !document.writing,
+                    canSave = document.dirty || save is SaveState.Failed,
+                    onUndo = {
+                        interactions.start("undo")
+                        editor?.undo()
+                    },
+                    onRedo = {
+                        interactions.start("redo")
+                        editor?.redo()
+                    },
+                    onCopy = { editor?.copy() },
+                    onPaste = {
+                        interactions.start("paste")
+                        editor?.paste()
+                    },
+                    onSave = document::save,
+                    onSelectAll = { editor?.selectAll() },
+                    onGoToStart = { editor?.goToStart() },
+                    onGoToEnd = { editor?.goToEnd() },
+                )
+            }
+        }
+    }
+}
+
+/** What the line under the name says: whether the file has changed on disk or failed to save, unsaved edits, and its lines. */
+private fun editorStatus(document: OpenDocument): String {
+    val save = document.saveState
+    val state =
+        when {
+            document.changedOnDisk -> "Changed on disk; Rune has stopped reading it"
+            save is SaveState.Failed -> save.message
+            document.dirty -> "Unsaved edits"
+            else -> document.file.location
+        }
+    val lines = document.lineCount?.let { "${NumberFormat.getIntegerInstance().format(it)} lines" } ?: "Counting lines, ${(document.indexed * 100).toInt()}%"
+    return "$state · $lines"
+}
+
+/** The height of the bar and of whatever takes its place, so that the text above never moves as they change. */
+private val BAR_HEIGHT = 56.dp
+
+/**
+ * Undo, Redo, Copy, Paste, Search, Save, and an overflow menu, as icons. None of them takes focus, so tapping one never closes the
+ * keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always disabled.
+ */
+@Composable
+fun EditorBar(
+    canUndo: Boolean,
+    canRedo: Boolean,
+    canCopy: Boolean,
+    canPaste: Boolean,
+    canSave: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
+    onSave: () -> Unit,
+    onSelectAll: () -> Unit,
+    onGoToStart: () -> Unit,
+    onGoToEnd: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().height(BAR_HEIGHT).testTag("bar"),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BarButton(Icons.Undo, "Undo", "undo", canUndo, onUndo)
+        BarButton(Icons.Redo, "Redo", "redo", canRedo, onRedo)
+        BarButton(Icons.Copy, "Copy", "copy", canCopy, onCopy)
+        BarButton(Icons.Paste, "Paste", "paste", canPaste, onPaste)
+        BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
+        BarButton(Icons.Save, "Save", "save", canSave, onSave)
+        BarMenu(onSelectAll, onGoToStart, onGoToEnd)
+    }
+}
+
+@Composable
+private fun BarButton(icon: ImageVector, description: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.focusProperties { canFocus = false }.testTag(tag)) {
+        Icon(icon, contentDescription = description)
+    }
+}
+
+@Composable
+private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        BarButton(Icons.More, "More", "menu", enabled = true) { open = true }
+        // Not focusable, so that opening it does not take focus from the editor, which would close the keyboard.
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            properties = PopupProperties(focusable = false),
+            modifier = Modifier.semantics { testTagsAsResourceId = true },
+        ) {
+            MenuItem("Select all", "menu-select-all") {
+                open = false
+                onSelectAll()
+            }
+            MenuItem("Go to start", "menu-start") {
+                open = false
+                onGoToStart()
+            }
+            MenuItem("Go to end", "menu-end") {
+                open = false
+                onGoToEnd()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuItem(text: String, tag: String, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(text) }, onClick = onClick, modifier = Modifier.focusProperties { canFocus = false }.testTag(tag))
+}
+
+/** In place of the bar when saving found the file changed on disk: Cancel, or Overwrite it. */
+@Composable
+private fun ConflictBar(onCancel: () -> Unit, onOverwrite: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Changed on disk since opened", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = onCancel, modifier = Modifier.focusProperties { canFocus = false }.testTag("cancel")) { Text("Cancel") }
+        TextButton(onClick = onOverwrite, modifier = Modifier.focusProperties { canFocus = false }.testTag("overwrite")) { Text("Overwrite") }
+    }
+}
+
+/** In place of the bar while saving, with how far it has got. */
+@Composable
+private fun SavingBar(fraction: Float) {
+    Column(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center) {
+        Text("Saving…", Modifier.testTag("saving"), style = MaterialTheme.typography.bodyMedium)
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    }
+}

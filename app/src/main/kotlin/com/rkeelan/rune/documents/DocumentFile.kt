@@ -1,0 +1,159 @@
+package com.rkeelan.rune.documents
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import androidx.core.net.toUri
+import com.rkeelan.rune.core.ByteSource
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+
+/** A file's size and last-modified time, which tell whether it has changed since it was opened. Either is null if unknown. */
+data class FileStamp(val size: Long?, val lastModified: Long?) {
+    /** Whether [other] differs in anything both stamps know. */
+    fun differsFrom(other: FileStamp): Boolean = (size != null && other.size != null && size != other.size) ||
+        (lastModified != null && other.lastModified != null && lastModified != other.lastModified)
+}
+
+/**
+ * A file Rune can open: one from the Storage Access Framework, or, in the dev flavour, one named by its path. [key] names it in
+ * the screens and the recent files: a content URI, or a path.
+ */
+interface DocumentFile {
+    val key: String
+
+    /** The file's name, such as "Log.md". */
+    val name: String
+
+    /** Where the file is, such as "Download/rune-test" or "OneDrive". */
+    val location: String
+
+    /** Opens the file for positional reads. */
+    fun open(): ByteSource
+
+    /** The file's stamp as it is now, or null if it cannot be found. */
+    fun stamp(): FileStamp?
+
+    /** Opens the file for writing from its start, truncated, as saving needs. */
+    fun openForWriting(): OutputStream
+
+    companion object {
+        /** The file that [key], a content URI or a path, names. */
+        fun of(context: Context, key: String): DocumentFile = if (key.startsWith("content:")) SafFile(context, key.toUri()) else PathFile(File(key))
+    }
+}
+
+/** A file from another app, through the Storage Access Framework. */
+class SafFile(context: Context, val uri: Uri) : DocumentFile {
+    private val resolver: ContentResolver = context.contentResolver
+    private val packageManager = context.packageManager
+
+    override val key: String = uri.toString()
+
+    override val name: String by lazy { query(OpenableColumns.DISPLAY_NAME) ?: uri.lastPathSegment?.substringAfterLast('/') ?: key }
+
+    override val location: String by lazy { folderOf(uri) ?: providerLabel() }
+
+    override fun open(): ByteSource {
+        val descriptor = resolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("No file descriptor for $uri")
+        return DescriptorByteSource(descriptor)
+    }
+
+    override fun stamp(): FileStamp? = try {
+        resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
+            ?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                fun long(column: Int) = if (column < 0 || cursor.isNull(column)) null else cursor.getLong(column)
+                FileStamp(
+                    long(cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)),
+                    long(cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)),
+                )
+            }
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        // A provider that does not know the columns of a document.
+        null
+    }
+
+    override fun openForWriting(): OutputStream =
+        // "wt" rather than "w": on some providers "w" does not truncate, leaving the end of a longer old file in place.
+        resolver.openOutputStream(uri, "wt") ?: throw FileNotFoundException("No output stream for $uri")
+
+    private fun query(column: String): String? = try {
+        resolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+        }
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun providerLabel(): String {
+        val authority = uri.authority ?: return ""
+        return packageManager.resolveContentProvider(authority, 0)?.loadLabel(packageManager)?.toString() ?: authority
+    }
+
+    private companion object {
+        /** The folder of a file in shared storage, whose document ids are a volume and a path ("primary:Download/a.md"). */
+        fun folderOf(uri: Uri): String? {
+            if (uri.authority != "com.android.externalstorage.documents") return null
+            val id = try {
+                DocumentsContract.getDocumentId(uri)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            return id.substringAfter(':').substringBeforeLast('/', "").ifEmpty { "Internal storage" }
+        }
+    }
+}
+
+/** A file named by its path, which the dev flavour opens from its launch extras and debug commands. */
+class PathFile(private val file: File) : DocumentFile {
+    override val key: String = file.path
+    override val name: String = file.name
+    override val location: String = file.parent.orEmpty()
+
+    override fun open(): ByteSource = DescriptorByteSource(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+
+    override fun stamp(): FileStamp? = if (file.exists()) FileStamp(file.length(), file.lastModified()) else null
+
+    override fun openForWriting(): OutputStream = file.outputStream()
+}
+
+/**
+ * A [ByteSource] over a file descriptor, read with positional reads, which neither move a shared file pointer nor need the reads
+ * in order, and which are safe from several threads. A descriptor for a pipe, which some providers give for a file in the cloud,
+ * cannot be read this way, and is refused.
+ */
+class DescriptorByteSource(private val descriptor: ParcelFileDescriptor) : ByteSource {
+    private val channel: FileChannel = FileInputStream(descriptor.fileDescriptor).channel
+
+    override val size: Long =
+        descriptor.statSize.also {
+            if (it < 0) {
+                descriptor.close()
+                throw IOException("The provider gives this file as a stream, which Rune cannot read in place")
+            }
+        }
+
+    override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
+        if (position >= size) return -1
+        val wanted = minOf(length.toLong(), size - position).toInt()
+        return channel.read(ByteBuffer.wrap(dst, offset, wanted), position)
+    }
+
+    override fun close() {
+        channel.close()
+        descriptor.close()
+    }
+}
