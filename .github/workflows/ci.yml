@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  # Documentation and working notes are read by no build, so a pull request that changes only them runs nothing. Markdown is
+  # ignored only at the root, since test fixtures for a Markdown editor may well be Markdown.
+  pull_request:
+    branches: [ main ]
+    paths-ignore:
+      - '*.md'
+      - docs/**
+      - state/**
+      - scripts/**
+      - prototype/scripts/**
+      - .claude/**
+      - .github/dependabot.yml
+  # Pull requests restore Gradle's cache from entries that runs on main save, so a change on main to what keys the cache, or to
+  # this workflow, runs the job there to save a new entry. Every other change on main has already passed CI on its pull request.
+  push:
+    branches: [ main ]
+    paths:
+      - '**/*.gradle.kts'
+      - gradle.properties
+      - gradle/libs.versions.toml
+      - gradle/wrapper/gradle-wrapper.properties
+      - .github/workflows/ci.yml
+  workflow_dispatch:
+
+# A newer push to a pull request cancels the run still going for the one before. Runs on main are never cancelled, since they
+# exist to save the cache.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # One job, since each job is billed rounded up to a whole minute and pays for its own checkout, JDK, and cache restore, and
+  # :prototype's Lint compiles :core anyway.
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Setup JDK
+      uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      with:
+        distribution: temurin
+        java-version: 21
+
+    # The runner's Android SDK has its licences accepted but lacks the platform compileSdk names (37 minor 2). AGP installs the
+    # build tools it needs.
+    - name: Install the Android platform
+      run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" > /dev/null'
+
+    # Validates the Gradle wrapper. The steps below cache Gradle User Home, since this action's open-source (basic) cache provider
+    # restores only an exact match for its key, and its default provider is a proprietary component.
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      with:
+        cache-provider: external
+        validate-wrappers: true
+
+    # Gradle's distribution, downloads, compiled build scripts, transforms, and build cache. A pull request can restore entries
+    # saved on main but not those of other pull requests, so only runs on main save one. The key changes with Gradle's inputs,
+    # which the push trigger lists; when no entry matches it, the newest entry saved on main is restored, which lacks only what
+    # has changed since.
+    - name: Restore Gradle's cache
+      id: gradle-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+        restore-keys: gradle-${{ runner.os }}-
+
+    # ktlint, :core's unit tests, and :prototype's Lint on the debug variant. No daemon is left holding Gradle User Home open
+    # while it is saved.
+    - name: Check
+      run: ./gradlew check --no-daemon
+
+    - name: Save Gradle's cache
+      if: github.event_name != 'pull_request' && steps.gradle-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ steps.gradle-cache.outputs.cache-primary-key }}

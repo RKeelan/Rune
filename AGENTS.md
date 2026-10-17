@@ -16,3 +16,7 @@ Rune is an Android text editor for Markdown and MDX, built to open very large fi
 ```
 
 Run `./gradlew check` before handing work off.
+
+## CI
+
+`.github/workflows/ci.yml` runs `./gradlew check` on Linux for pull requests, except those that change only documentation, `state/`, or scripts. It restores Gradle User Home from an entry saved by a run on `main`, which runs only when the build scripts, `gradle.properties`, the version catalogue, the wrapper, or the workflow change. GitHub evicts a cache entry unused for a week; after that, or after a failed run on `main`, run the workflow by hand on `main` (`gh workflow run ci.yml --ref main`) to save a new one.
