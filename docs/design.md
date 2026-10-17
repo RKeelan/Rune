@@ -1,0 +1,226 @@
+# Rune design
+
+Rune is an Android text editor for the maintainer's phone, a Pixel 10 Pro XL. It edits Markdown and MDX above all, but it opens any text file, and it opens files of any size: a 1.2 MB log kept in OneDrive is an ordinary case, and a multi-gigabyte log is one it has to handle. It is written in Kotlin, with a custom Android View for the text and Jetpack Compose for everything around it. An SSH client, with terminals alongside documents as in VS Code, is to come later, and the design leaves room for it.
+
+## Goals
+
+* Any file opens, whatever its size, and shows its text in the first frame of the editor. The file is never read whole into memory, and nothing the app does on the main thread grows with the size of the file.
+* Typing works as it does in any Android text field. Gboard's spacebar swipe, glide typing, autocorrect, and voice input behave normally, since an editor that breaks them is one the maintainer stops using.
+* Every keystroke and every scroll frame answers within a frame or two (see Speed requirements).
+* Work is never lost. Unsaved edits survive the app being killed in the background, and come back as they were when it is next opened.
+* The app never writes to a file behind the maintainer's back. Most files live in OneDrive, which syncs whatever is written, so a write happens only when asked for.
+* Screens appear whole. A new screen replaces the old one in a single frame, with no transitions, and nothing on a screen reflows as its state changes.
+* The controls used while editing sit at the bottom of the screen, within reach of the thumb on a large phone.
+
+## Anti-features
+
+* No whole-document parse. Highlighting is line by line and approximate, and anything that needs a full Markdown parser parses only the blocks on screen, because a parse that builds a tree of the whole document cannot keep up with a multi-gigabyte one (see Highlighting).
+* No transitions, sliding sheets, or dialogs. A confirmation that is needed appears in place of the control that asked for it.
+* No autosave to the file itself. Unsaved work is kept in the app's own storage instead (see Undo, recovery, and the journal).
+* No store listing. Builds are installed with adb, as Meals' are.
+
+## Later
+
+* An SSH client: terminals, and documents opened over SFTP, as peers in one workspace (see SSH and terminals).
+* A rendered, WYSIWYG view of Markdown, which can be edited as well as read (see Rendered Markdown).
+* Replace, as distinct from search.
+
+## Screens
+
+The app is a stack of screens, each replacing the one before in a single frame. Back closes the top screen.
+
+* Home is the first screen, and the bottom of the stack. It lists open documents above recent files, most recent first, each with its name, its folder or provider ("OneDrive"), and whether it has unsaved edits. Tapping one opens it. Below the list, within thumb reach, are Open, which starts the system file picker, and New, which starts the system's create-document picker.
+* The editor shows one document. Back from it returns to Home, including when the file was opened from another app, such as OneDrive's "Open in another app": the stack is built as Home with the editor above it, so the back gesture goes Home rather than closing the app.
+* Back never asks about unsaved edits, and never closes the document. It stays open, with its unsaved edits kept in the journal and its undo history intact, and Home marks it as having unsaved edits.
+* A document is closed by swiping it away on Home, with an Undo snackbar. Closing deletes its journal, its undo history, and the private copies saving made (see Saving), which for a large file free as much space as the file takes. Closing a document with unsaved edits discards them, which is why it is a swipe that Undo can take back rather than a side effect of leaving the editor.
+* Settings opens from Home's overflow menu.
+
+## Editing
+
+* Opening a file does not open the keyboard. Reading is the common case, especially for a large log, and the keyboard would hide half of it. Tapping the text places the cursor there and opens the keyboard. A long press selects a word, with handles and the floating Cut, Copy, Paste, and Select all toolbar Android shows for any text field.
+* The bottom bar holds Undo, Redo, Copy, Paste, Search, Save, and an overflow menu, as icons rather than labelled buttons. It sits at the bottom of the screen while the keyboard is down and rides just above it while it is up. Its buttons never take focus, so tapping one never closes the keyboard or ends what the keyboard is composing.
+* Copy and Paste are on the bar as well as the floating toolbar, because the floating toolbar needs a long press to appear and sits wherever the selection is, often under the thumb. The bar's seven 48 dp buttons take 336 dp of the phone's width, about 443 dp at its default display size (1,080 px at 390 dpi).
+* Save is enabled while the document has unsaved edits. Saving a file that has changed on disk since it was opened says so in place of the bar, with Overwrite and Cancel, rather than in a dialog.
+* Edits are acted on at once and undone afterwards. Nothing asks for confirmation that Undo could take back.
+* Undo and Redo step through the document's versions. Typing is grouped into one undo step per word, or per pause of about a second, so that Undo takes back what a person thinks of as one change. Undo history lasts until the document is closed, across any number of saves (see Saving).
+* The keyboard opening shortens the view of the text but does not move it: the top line stays where it was, unless the cursor would then be hidden behind the keyboard, in which case the text scrolls just far enough to show it.
+
+## Storage
+
+Opening a file must not read it, since reading 4 GB takes seconds and 4 GB does not fit in an app's memory. Every structure below is therefore sized by the edits made and the part of the file on screen, never by the file.
+
+### Reading the file
+
+* A file is read through a `ByteSource`: an interface that reports a length and reads a range of bytes at a given offset. Local files, files from other apps through the Storage Access Framework, and later files over SFTP each implement it. Nothing above it knows where the bytes come from.
+* A local or SAF file is opened as a file descriptor, and read with positional reads (`FileChannel.read(buffer, position)`), which neither move a shared file pointer nor need the reads in order.
+* Reads go through a cache of fixed pages, 64 KB each and about 64 of them, so about 4 MB, evicted least recently used. The editor reads a page only through the cache.
+* Pages are read on a background thread, never the main thread. The view asks for the pages around what it shows, a screen above and below as well, and draws with what the cache holds. A page that arrives late is drawn in the next frame.
+* The file is not memory-mapped. A mapped file that another process truncates raises SIGBUS when a page beyond the new end is touched, which kills the app, and OneDrive's sync rewrites files whenever a newer version arrives. A positional read past the end returns short, which the app can handle. Positional reads also work alike on a local file, a SAF file descriptor, and an SFTP handle, where mapping works only on the first.
+
+### The piece tree
+
+The document is a piece tree, the structure VS Code uses for its text buffer: a piece table held in a balanced tree.
+
+* There are two buffers. The original is the file, read through its `ByteSource` and never changed. The add buffer holds every byte typed or pasted, appended in order and never changed once written.
+* The document is a sequence of pieces, each naming a buffer and a range of bytes in it. Typing appends to the add buffer and inserts a piece, splitting the piece the cursor was in; deleting shortens or removes pieces. No edit copies the file's bytes.
+* The pieces are the leaves of a balanced tree, and each node records the total bytes and the total line breaks beneath it. Finding the piece that holds a byte offset, or the start of a line, walks down the tree in O(log n) steps for n pieces.
+* The tree is persistent: an edit copies the nodes on the path from the root to the leaf it changes and shares everything else with the version before. Each version is immutable, which gives three things. Undo and redo are a step from one version to another. Background work—indexing lines, highlighting, searching, saving—reads a version of its own while editing carries on, without locks. And a version holds a consistent document for as long as it is held, whatever the editor does meanwhile.
+* All offsets are bytes, held in a `Long`. A file of more than 2 GB has offsets beyond an `Int`, so nothing in the buffer uses one.
+* When a file is opened, the original is cut into pieces of 1 MB each, so that the line index can record the line breaks of each as it counts them. A 4 GB file starts as a tree of about 4,000 pieces.
+
+### The line index
+
+Line numbers come from counting line breaks, and counting them in a 4 GB file reads all 4 GB.
+
+* A background thread reads the file from the start and counts line breaks in each original piece. As it finishes a piece, the tree's counts for that piece become known. Within each piece it records a checkpoint, the byte offset of a line's start, every 4,096 lines. Finding the start of a line descends the tree to the right piece, goes to the nearest checkpoint before the line, and reads forward from there over at most 4,096 lines.
+* The first screen does not wait for the index. It shows the start of the file, which needs only the first page.
+* Until the index is complete, the number of lines is unknown. The gutter shows line numbers for the part of the file indexed so far, and nothing below it.
+* Edits keep the index current at no extra cost: an inserted piece counts its own line breaks as it is made.
+* The scrollbar measures the position by bytes, the byte offset of the top line over the document's length, both before the index is complete and after it. A position by lines would need the index, and neither measure gives the true height, which with soft wrap depends on laying out every line. Dragging the scrollbar's thumb jumps to a byte offset and starts drawing at the line that holds it.
+
+### Text and line endings
+
+* Text is UTF-8. Only what is drawn, what the keyboard is shown (see The keyboard window), and what search matches is decoded, a line at a time.
+* A line break is LF, and CR LF counts as one break. Both are kept as they are: the bytes of the original are never rewritten, so a file with CR LF endings is saved with them. A new line typed in a document takes the ending of the document's first line break.
+* A file starting with a UTF-8 byte order mark keeps it, and the mark is not shown.
+* A line more than about 10,000 characters long is drawn in segments, each laid out and wrapped as if it were a line of its own, and broken at a character boundary. A minified JSON file or a log of base64 can hold a line of hundreds of megabytes, which no text layout handles.
+
+### Undo, recovery, and the journal
+
+Android kills an app in the background when it wants the memory, and an editor that loses unsaved work when that happens cannot be trusted. Autosaving to the file would avoid that, but most of the maintainer's files are in OneDrive, which syncs every write, so a half-finished edit would reach every device. Rune keeps unsaved work in its own storage instead.
+
+* Each open document with unsaved edits has a journal in the app's private storage: the add buffer, appended to as it grows, and a log of edits, each a position, the length deleted, and the range of the add buffer inserted. Replaying the log over the original gives the document's current version, and every version before it.
+* The journal records the original's identity: its URI, its size, and its last-modified time.
+* It is written on a background thread, and flushed to disk after each pause in typing and when the app goes to the background, so the app being killed loses at most the edits since the last pause.
+* Opening a document that has a journal replays it, so the document comes back as it was, with its undo history.
+* The journal is kept until the document is closed, so that undo history survives saving. It records each save, so that replaying it rebuilds the originals that saving leaves behind (see Saving).
+
+Replaying a journal needs the original's bytes to be the ones the journal was made against. After the first save the original is a file in Rune's private storage (see Saving), which nothing else changes. Before it, the original is the file itself, which another device can change in OneDrive while Rune is killed. The journal's pieces of the original then point at bytes that are no longer there: the typed text survives in the add buffer, but where it went does not.
+
+### Saving
+
+* Before saving, Rune compares the file's size and last-modified time with those recorded when it was opened, and if either differs, says the file has changed and asks whether to overwrite it (see Editing).
+* Saving writes the document's pieces in order to a new file in the app's private files directory, reading the original through the page cache. It cannot write them straight to the file, because the pieces still read from it, and overwriting the start of the file would change bytes that later pieces have yet to copy. The new file lives beside the journal rather than in the cache directory, which Android may clear while the app is in the background.
+* The new file becomes the document's original, as a single piece, so the editor no longer reads the destination. Rune then copies the new file to the destination, opened for writing with truncation (mode `"wt"`; on some providers plain `"w"` does not truncate, leaving the end of a longer old file in place).
+* The save of a large file runs in the background with its progress shown in place of the bar, and editing carries on during it, against the new original.
+
+Saving keeps undo working. Call the original before the save O and the new file T. Older versions of the document still read their pieces of O, which saving is about to overwrite, or after the first save to delete. But every byte of O that the current version still holds is now in T, at an offset the current version's pieces give, and each byte of O appears in the current version at most once, since pasted text goes through the add buffer. The only bytes of O that older versions need and that exist nowhere else are the ranges deleted since O became the original.
+
+* Before overwriting the destination, Rune appends those deleted ranges to an archive file beside the journal.
+* It then replaces O's `ByteSource` with a virtual one, which maps each range of O to its place in T or in the archive and reads it from there. Older versions are untouched and keep reading O, so undo survives saving for a file of any size.
+* Each save does the same to the original before it, so a version from several saves ago reads through a chain of virtual originals, one mapping lookup per save. Only the newest original is a whole copy of the file; each earlier one costs only its archive.
+* An archive holds the bytes deleted, usually kilobytes. The original and the archives are deleted with the journal when the document is closed.
+* Saving needs free space for T and the archive. Rune checks first, and says so if there is not enough.
+
+## Drawing and input
+
+### The editor view
+
+The text is one custom Android View, placed in the Compose screen with `AndroidView`. It draws only the visible lines and owns its own `InputConnection` to the keyboard. It is not a `TextField` or an `EditText`, both of which hold the whole document as one string.
+
+A View suits this better than a Compose layout for three reasons. The pieces a text editor needs beyond drawing text are mature View APIs: the floating `ActionMode` toolbar for Cut, Copy, and Paste, the `Magnifier` shown while dragging a selection handle, and the `AccessibilityNodeProvider`, through which the visible lines become nodes that TalkBack can read. Text input is a View API in any case, since an `InputConnection` belongs to a View, and Compose's own text fields reach it through an adapter. And the terminal libraries Rune might use are Views, so a terminal and the editor can share the same approach to input, drawing, and the accessory keys.
+
+* The view draws each line with a `StaticLayout`, cached for the visible lines and a margin around them, keyed by the line's position and the version that last changed it. Scrolling by a line lays out at most the line coming into view.
+* It draws its own cursor and selection handles, since the handles `TextView` draws are not available to other views.
+* It handles a hardware keyboard's keys, including the arrows, Home, End, and Ctrl shortcuts, in `onKeyDown`.
+
+### The keyboard window
+
+An Android keyboard reads and edits the text through the `InputConnection`, and it addresses that text with `Int` offsets counted in UTF-16 characters from the start of the document. It also expects the document to be one contiguous string it can ask about: the text before the cursor, the text after it, the current selection, and the word being composed. A multi-gigabyte document fits neither expectation, so the keyboard is shown a window of the document instead.
+
+* The window is about 2,000 characters either side of the cursor, decoded into a string the `InputConnection` holds. The keyboard sees it as the whole document, with the cursor at its position in the window.
+* Each edit the keyboard makes—composing text, committing it, deleting around the cursor, moving the selection—is applied to the window's string and to the piece tree at once, mapping offsets in the window to bytes in the document.
+* When the cursor leaves the middle of the window, by more than half its reach, or by a tap far from it, Rune finishes any composition, builds a new window around the cursor, and calls `restartInput`, which makes the keyboard read the text afresh. While the keyboard is composing, the window is not moved.
+* The view reports each change of selection with `updateSelection`, in window offsets, and reports the cursor's position on screen through `CursorAnchorInfo` when the keyboard asks for it, as handwriting and floating keyboards do.
+
+The window is what makes typing behave normally. Gboard's spacebar swipe moves the cursor through the text it has been shown, glide typing and autocorrect replace the word before the cursor, and voice input inserts text and then revises it as recognition improves. Giving each line its own text field breaks all of these, because each field shows the keyboard a single line: the swipe stops at the end of the line, autocorrect cannot see the previous line, and deleting at the start of a line cannot join it to the one above.
+
+### Soft wrap and scrolling
+
+* Lines wrap at the width of the screen. Only the visible lines are laid out, and their layouts are cached, so wrapping costs nothing for the lines off screen.
+* The scroll position is a logical line, the wrapped row within it, and a pixel offset within that row, never a pixel offset from the top of the document. A pixel offset from the top would need every line above laid out. Scrolling by a distance lays out lines from the anchor until the distance is covered.
+* A fling decelerates as in any Android list. Dragging the scrollbar's thumb jumps by byte position (see The line index).
+* Rotating the phone or changing the font size keeps the logical line at the top, and rewraps only what is visible.
+
+## Highlighting
+
+Highlighting is a lexer that reads one line at a time, and carries a small state from the end of one line to the start of the next: whether the line is inside a fenced code block (and its fence's character and length), in front matter, in a JSX or HTML block, or in none. Within a line it marks headings, emphasis, code spans, links, list markers, block quotes, and MDX's `import` and `export` lines, JSX tags, and `{expressions}`. It also records where each block starts and ends—paragraph, list, table, fence, front matter—with the state at its start, not only colour spans, because rendering Markdown works block by block (see Rendered Markdown).
+
+* The state at the start of a line is checkpointed with the line index's checkpoints, so highlighting a line needs the lexer to read from the checkpoint before it, at most 4,096 lines.
+* The visible lines and a margin around them are highlighted on a background thread, against the version on screen. The view draws a line plain until its highlighting arrives, which on an ordinary scroll is before the line is drawn at all.
+* An edit invalidates the states after it. The lexer reads on from the edit until a line's state matches the state it had before the edit, and stops there, so typing a character re-lexes one line, while opening a code fence re-lexes until the fence is closed or the margin ends.
+* Jumping far into a file that has not been lexed that far assumes the state is none until the background pass catches up. A code fence open across the jump is highlighted wrongly until then.
+
+The JetBrains Markdown parser and tree-sitter are not used, because each builds a tree of the whole document, which for a multi-gigabyte file is neither fast nor small. A line lexer is less exact than CommonMark (it does not know, for example, that a line indented four spaces inside a list is a paragraph and not code), but it costs the same however large the file.
+
+## Search
+
+* Search reads a version of the document on a background thread, a page at a time from the cursor onward, wrapping at the end. It can be cancelled, and a new query cancels the one before.
+* Plain text is matched against the UTF-8 bytes, so a match is found without decoding. Regular expressions run over decoded chunks of the document, each overlapping the one before by 64 KB so that a match across a chunk's edge is found.
+* Matches arrive as they are found. The first after the cursor is shown as soon as it is found, the count rises as the rest arrive, and the next and previous arrows move through those found so far.
+* The search field sits in place of the bottom bar, above the keyboard, with the count and arrows beside it. Back closes it.
+
+## Speed requirements
+
+Rune is held to Meals' speed requirements, timed the same way: on the Pixel 10 Pro XL, with a release build compiled from its profiles, which is how the phone runs an app once background dexopt has compiled it. Figures from the emulator do not show whether a requirement is met.
+
+* A cold start shows Home, with its recent files, within a median of 130 ms.
+* Opening a file shows its text in the editor's first frame. The editor screen is not shown until the page it starts on has been read, so no frame shows an empty editor or a spinner. From the tap on a recent local file to that frame takes at most 100 ms at the 90th percentile, whatever the file's size. Opening a file through OneDrive took 12 ms on the phone to open its stream, so the budget is mostly the app's.
+* Every keystroke and every scroll frame commits the frame that shows its result within 17 ms of the input at the 90th percentile: two frames at the phone's 120 Hz. The figure runs from input to commit, not to display, because the display presents a committed frame a further 17 to 20 ms later. Keystrokes are timed in a 4 GB file as well as a small one, and must not differ.
+
+A 1.2 MB file was enough to stop a design that held the whole document in a text field: opened from OneDrive on the phone, it loaded in 118 ms, then highlighting the whole document on the main thread and laying out every line kept the CPU busy and the garbage collector reclaiming tens of megabytes at a time, until Android declared the app not responding 42 seconds later.
+
+The 100 ms budget is Nielsen's limit for a response that feels instantaneous.
+
+### Measuring
+
+* The app logs how long each interaction took, from the input event's time to the commit of the frame showing its result, with tag `Rune` and the prefix `RUNE interaction`, through an `InteractionTimer` like Meals'. Android logs when Home reports itself fully drawn, and when the editor does.
+* `scripts/measure` drives the phone over adb, as Meals' `measure.ts` does: cold starts, opening files of each size, typing, and flinging, many runs of each, reporting the median and the 90th percentile.
+* `scripts/generate-test-files.py` writes Markdown and log files of any size, up to several gigabytes, and pushes them to the device's Download folder.
+
+The emulator's data partition holds 10 GB, so a 2 GB test file fits, but several multi-gigabyte files at once may not; a test pushes the files it needs and removes them afterwards.
+
+## Modules and toolchain
+
+The Gradle project has two modules, as Meals does.
+
+* `:core` is pure Kotlin on the JVM, and never depends on Android: the `ByteSource` interface and page cache, the piece tree, the line index, line endings and decoding, the journal's format, the highlighter, search, and the keyboard window's model, which maps window offsets to document bytes and decides when to rebase. Its tests run on the JVM, against generated files of any size, without an emulator. The SSH protocol code goes here too, behind interfaces, when it comes.
+* `:app` is thin: the editor view and its `InputConnection`, the Compose screens, `ByteSource` for local and SAF files, and the wiring between them.
+* There are no ViewModels, no dependency injection framework, and no navigation-compose. The screens are a plain stack of serialisable `Screen` values held by the activity, which survives the activity being recreated, and objects are constructed and passed by hand in the `Application`. A document's state lives in an object the app holds, not in the screen that shows it, so that several can be open at once.
+* Recent files are a small JSON file in the app's storage. There is no database.
+* minSdk is 34, since the app runs on one phone, with the current target and compile SDK. Versions are pinned in a version catalogue (`gradle/libs.versions.toml`). `./gradlew check` runs ktlint, Android Lint, and the unit tests, and warnings are errors. Tests that need Android run under Robolectric.
+* The package is `com.rkeelan.rune`. A `dev` flavour, `com.rkeelan.rune.dev` ("Rune dev"), installs alongside it for development.
+
+## Development and testing
+
+* The `dev` flavour has a debug broadcast receiver that answers commands over adb: open a file, move the cursor, type text, dump the editor's state (the version, the cursor, the window, the index's progress), and flush the journal.
+* Its launch intent takes extras naming a file to open and a line or byte offset to open at, so a script can start the app where it needs it.
+* Compose controls carry test tags, which `testTagsAsResourceId` exposes to uiautomator, and the editor view has a resource id of its own.
+* The app logs structured lines to logcat with tag `Rune`, each prefixed `RUNE`, for timings and for events worth checking, such as a window rebase or a journal replay.
+* Typing is tested on the emulator with Gboard, through the keyboard rather than through `adb shell input text`, which bypasses it.
+
+## Appearance
+
+* Text meant for reading, including the document's, is 16 sp, Material 3's Body Large. Every touch target is at least 48 dp square.
+* Colours are Material 3's dynamic colours, from the wallpaper, following the system's light or dark theme.
+* Nothing on a screen moves as its state changes: a count that appears has its place already, and a disabled button keeps its place.
+* The font follows the file type. Markdown and MDX files (`.md`, `.mdx`, `.markdown`) are set in a proportional font, which suits prose, with code spans and fenced code in a monospaced one. Every other file, `.txt` and `.log` included, is monospaced, which suits logs and code.
+
+## Rendered Markdown
+
+None of this is built, but the design leaves room for a WYSIWYG view of Markdown, in which the document is shown rendered and can be edited as well as read.
+
+* Rendering works a block at a time: a paragraph, a list, a table, or a fence renders from its own lines. A full parser such as commonmark-java therefore parses only the visible blocks and a margin around them, using the block boundaries the highlighter records, so the rendered view costs the same however large the file.
+* Editing in the rendered view uses the same editor view and keyboard window, with a mapping between positions in the rendered text and bytes in the source, so the keyboard edits what it is shown and the piece tree receives edits to the source.
+
+## SSH and terminals
+
+None of this is built, but the design above is shaped to allow it.
+
+* Remote files are a `ByteSource` over SFTP, which reads a range of a file at an offset. A multi-gigabyte log on a server opens without being downloaded, through the same page cache, piece tree, and line index as a local file. Reads cost a round trip, so the page cache reads ahead more aggressively for a remote source.
+* Terminals join documents as open sessions on Home, opened, left, and closed the same way. Documents already live outside the screens that show them, so this changes Home's list, not the editor.
+* An accessory key bar with Esc, Ctrl, Tab, and the arrows serves both the editor and the terminal, in the place of the bottom bar.
+* Live connections are held in a foreground service, so that Android does not kill them in the background. From Android 14 a foreground service must declare its type in the manifest.
+* Private keys are stored encrypted with a key held in the Android Keystore, so that they cannot be read from the app's storage.
+* A shell function on the server, `rune <file>`, writes an escape sequence that the terminal recognises, and the app opens the file in an editor over SFTP on the same connection, as VS Code's `code` does in a remote terminal.
+
