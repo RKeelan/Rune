@@ -1,0 +1,35 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+// Pure Kotlin: the document storage and IME window arithmetic, tested on the JVM. It must never depend on Android.
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.ktlint)
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
+        // Compile against JDK 17's class library, whichever JDK runs Gradle, so that :core cannot call a newer JDK method that
+        // Android lacks.
+        freeCompilerArgs.add("-Xjdk-release=17")
+        allWarningsAsErrors = true
+    }
+}
+
+ktlint {
+    version = libs.versions.ktlint
+}
+
+tasks.test {
+    testLogging.exceptionFormat = TestExceptionFormat.FULL
+}
+
+dependencies {
+    testImplementation(libs.junit)
+}

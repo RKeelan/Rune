@@ -5,16 +5,13 @@ Rune is an Android text editor for Markdown and MDX, built to open very large fi
 ## Repository Guidance
 
 - `state/todo.md` lists known issues and wishes, and `state/investigation.md` records completed investigations. Keep them current if your change relies on them.
-- The code in `app/` predates `docs/design.md` and is being replaced by the `:core` and `:app` modules the design describes; do not extend its structure.
-- Use `docs/deployment-verification.md` for end-to-end build, install, and verification checks on an emulator or device.
+- `:core` holds the storage and keyboard-window code, and `:prototype` is a test harness for it on the emulator. The `:app` module the design describes is not yet built.
 
 ## Build Commands
 
 ```powershell
-./gradlew assembleDebug                # Build the debug APK
-./gradlew testDebugUnitTest            # Unit tests
-./gradlew lintDebug                    # Android Lint
-./gradlew connectedDebugAndroidTest    # Instrumented tests; needs an emulator or device
+./gradlew check                           # ktlint, unit tests, and Android Lint, with warnings as errors
+./gradlew :prototype:assembleRelease      # Build the prototype APK
 ```
 
-Run the unit tests and lint before handing work off, and the instrumented tests when the change touches device behaviour and an emulator or device is available.
+Run `./gradlew check` before handing work off.

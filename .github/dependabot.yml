@@ -8,15 +8,6 @@ updates:
       all-dependencies:
         patterns:
           - "*"
-  - package-ecosystem: "gradle"
-    directory: "/app"
-    schedule:
-      interval: "monthly"
-    groups:
-      all-dependencies:
-        patterns:
-          - "*"
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

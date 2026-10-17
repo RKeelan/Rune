@@ -3,7 +3,6 @@
 /local.properties
 /.idea
 .DS_Store
-/build
 /captures
 .externalNativeBuild
 .cxx
@@ -12,5 +11,6 @@ local.properties
 # Claude Code local settings
 .claude/settings.local.json
 
-# Module build directories
-/app/build/
+# The root's and every module's build directories
+build/
+.kotlin/
