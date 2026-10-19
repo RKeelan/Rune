@@ -1,0 +1,44 @@
+# Rune
+
+A text editor for Android focused on Markdown and MDX files. It opens text files of several gigabytes without reading them whole into memory, and it keeps unsaved edits in its own storage until they are saved, rather than writing them to the file. It is built for one phone and one user, so it has no store listing.
+
+`docs/design.md` holds the design: the goals, the storage and editing model, the screens, the speed requirements, and what is planned but not built. Read it before changing anything substantial.
+
+## Modules
+
+* `:core` is pure Kotlin on the JVM and never depends on Android. It holds the file reading and page cache, the piece tree, the line index, the journal, saving, and the Markdown and MDX highlighter.
+* `:app` is the Android app: the editor view, the open documents and their files, and the Compose screens.
+
+The `prod` flavour is `com.rkeelan.rune`. The `dev` flavour, `com.rkeelan.rune.dev` ("Rune dev"), installs alongside it. Only `dev` reads launch extras and answers debug commands over adb; the comments in `LaunchExtras.kt` and `app/src/dev/.../DebugReceiver.kt` list them.
+
+## Building
+
+```powershell
+./gradlew check          # ktlint, unit tests, and Android Lint, with warnings as errors
+./gradlew ktlintFormat   # Fix formatting
+```
+
+Unit tests run in the `devDebug` variant only; those that need Android run under Robolectric. CI runs `./gradlew check`.
+
+## Installing
+
+Builds are installed with adb, not from a store. Set `ANDROID_SERIAL` first, so that adb knows which device you mean:
+
+```powershell
+$env:ANDROID_SERIAL = "emulator-5554"
+./gradlew installDevRelease
+```
+
+`installProdRelease` installs the prod flavour. To open files by path in the dev flavour, grant it storage access with `adb shell appops set com.rkeelan.rune.dev MANAGE_EXTERNAL_STORAGE allow`.
+
+## Scripts
+
+`scripts/` drives the emulator over adb, and each script's header describes its use.
+
+* `make-test-files.sh` builds large Markdown test files on the device.
+* `measure-open.sh` times opening a file, and `measure-scroll.sh` drags the scrollbar through one.
+* `gboard.sh` taps Gboard's keys, and `glide.ps1` glide-types through the emulator console.
+
+## Notes
+
+`state/todo.md` lists known issues and wishes, and `state/investigation.md` records completed investigations.
