@@ -43,6 +43,7 @@ import androidx.core.graphics.withTranslation
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
+import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.core.Utf8
 import com.rkeelan.rune.documents.DocumentListener
 import com.rkeelan.rune.documents.OpenDocument
@@ -50,20 +51,49 @@ import com.rkeelan.rune.formatMillis
 import com.rkeelan.rune.runeLog
 import java.io.IOException
 import java.text.BreakIterator
+import kotlin.math.abs
 
 private const val NEWLINE = '\n'.code.toByte()
 
 /** The most bytes Copy and Cut put on the clipboard, which holds them in memory, as does every app that pastes them. */
 private const val MAX_COPY = 16 shl 20
 
-/** A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in one. */
-private class Block(val start: Long, val end: Long, val decoded: Utf8.Decoded, val newline: Boolean, val layout: StaticLayout) {
+/** The most bytes scanned back from the top of the view for the line starts above it: the most of a line that is highlighted. */
+private const val MAX_SCAN_BACK = 64 * 1024
+
+/** The fewest lines highlighted above and below those on screen. */
+private const val MIN_HIGHLIGHT_MARGIN = 32
+
+// What scanning back for a line start finds instead of one.
+private const val TOO_FAR = -1L
+private const val PAGE_NOT_READY = -2L
+
+/**
+ * A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in one.
+ * [spans] are the highlighting it was laid out with, as [Highlights.charSpans] gives them.
+ */
+private class Block(val start: Long, val end: Long, val decoded: Utf8.Decoded, val newline: Boolean, val layout: StaticLayout, val spans: IntArray?) {
     val textBytes: Int get() = decoded.charToByte.last()
     val height: Int get() = layout.height
 }
 
+/** What a layout is cached by: its text, and the highlighting it is drawn with. */
+private class LayoutKey(val text: String, val spans: IntArray?) {
+    override fun equals(other: Any?) = other is LayoutKey && text == other.text && spans.contentEquals(other.spans)
+
+    override fun hashCode() = text.hashCode() * 31 + spans.contentHashCode()
+}
+
 /** The colours the editor draws in, from the app's Material theme. */
-data class EditorColours(val text: Int, val background: Int, val caret: Int, val selection: Int, val handle: Int, val scrollbar: Int)
+data class EditorColours(
+    val text: Int,
+    val background: Int,
+    val caret: Int,
+    val selection: Int,
+    val handle: Int,
+    val scrollbar: Int,
+    val highlight: HighlightColours,
+)
 
 /**
  * A text editor for documents of any size. It lays out only the blocks on screen, keeps its scroll position as a [ScrollAnchor]
@@ -100,7 +130,13 @@ class EditorView(context: Context) :
 
     private val imm = context.getSystemService(InputMethodManager::class.java)
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
-    private val layoutCache = LruCache<String, StaticLayout>(256)
+    private val layoutCache = LruCache<LayoutKey, StaticLayout>(256)
+    private val styles = TokenStyles(textPaint.textSize)
+    private val scanBuffer = ByteArray(4096)
+
+    // The version whose highlighting was last asked for, or null to ask again, and how far the view has scrolled since.
+    private var highlightAsked: PieceTree? = null
+    private var scrolledSinceAsked = 0
     private val scroller = OverScroller(context)
     private var flingY = 0
 
@@ -187,6 +223,7 @@ class EditorView(context: Context) :
         textPaint.typeface = if (document?.monospace == false) Typeface.DEFAULT else Typeface.MONOSPACE
         rowHeight = textPaint.getFontMetricsInt(null)
         layoutCache.evictAll()
+        highlightAsked = null
         val position = document?.position ?: EditorPosition.at(0)
         anchor = position.anchor
         jump = position.jump
@@ -209,6 +246,7 @@ class EditorView(context: Context) :
         selectionPaint.color = colours.selection
         handlePaint.color = colours.handle
         scrollbarPaint.color = colours.scrollbar
+        styles.colours = colours.highlight
         invalidate()
     }
 
@@ -236,6 +274,8 @@ class EditorView(context: Context) :
 
     override fun onLineIndexReady() {
         changed()
+        // The index gives the document a new version, for which highlighting is asked for again.
+        if (blocks.isNotEmpty() && needsHighlighting()) requestHighlighting()
         invalidate()
     }
 
@@ -245,15 +285,19 @@ class EditorView(context: Context) :
 
     // Blocks
 
-    private fun layoutFor(text: String): StaticLayout = layoutCache.get(text) ?: StaticLayout.Builder
-        .obtain(text, 0, text.length, textPaint, textWidth)
-        .setIncludePad(false)
-        .build()
-        .also { layoutCache.put(text, it) }
+    private fun layoutFor(text: String, spans: IntArray?): StaticLayout {
+        val key = LayoutKey(text, spans)
+        return layoutCache.get(key) ?: StaticLayout.Builder
+            .obtain(styles.styled(text, spans), 0, text.length, textPaint, textWidth)
+            .setIncludePad(false)
+            .build()
+            .also { layoutCache.put(key, it) }
+    }
 
     private fun makeBlock(start: Long, end: Long, bytes: ByteArray, from: Int, to: Int, newline: Boolean): Block {
         val decoded = Utf8.decode(bytes, from, to)
-        return Block(start, end, decoded, newline, layoutFor(decoded.text))
+        val spans = open?.highlights()?.charSpans(start, decoded)
+        return Block(start, end, decoded, newline, layoutFor(decoded.text, spans), spans)
     }
 
     /** The block that starts at [start]: up to and including the next newline, or a segment of a longer line. */
@@ -321,6 +365,7 @@ class EditorView(context: Context) :
             jump?.let { offset ->
                 anchor = ScrollAnchor(lineStartFor(offset.coerceIn(0, doc.length)))
                 jump = null
+                highlightAsked = null
             }
             val start = anchor.start.coerceIn(0, doc.length)
             val first = blockAt(start) ?: blockBefore(start)
@@ -372,11 +417,12 @@ class EditorView(context: Context) :
         while (blocks.size > 1 && total - blocks.last().height - scrollPx >= height) total -= blocks.removeLast().height
     }
 
-    /** Records the anchor of what is on screen, and logs the first frame of text. */
+    /** Records the anchor of what is on screen, asks for its highlighting if it needs it, and logs the first frame of text. */
     private fun afterLayout() {
         val first = blocks.firstOrNull()
         if (first != null) {
             anchor = Blocks.anchor(first.start, first.layout.lineCount, scrollPx) { first.layout.getLineTop(it) }
+            if (needsHighlighting()) requestHighlighting()
             if (!firstTextFrameLogged) {
                 firstTextFrameLogged = true
                 // Timed from the request to open the file the first time the document is shown, and from [show] after that.
@@ -398,6 +444,7 @@ class EditorView(context: Context) :
         if (document == null || blocks.isEmpty()) return
         val before = anchor
         scrollPx += dy
+        scrolledSinceAsked = (scrolledSinceAsked + abs(dy)).coerceAtMost(Int.MAX_VALUE / 2)
         reading(Unit) { fill() }
         dropHidden()
         afterLayout()
@@ -440,7 +487,7 @@ class EditorView(context: Context) :
                 val row = first.layout.getLineForVertical(scrollPx)
                 val char = first.layout.getLineStart(row)
                 layoutCache.evictAll()
-                val relaid = layoutFor(first.decoded.text)
+                val relaid = layoutFor(first.decoded.text, first.spans)
                 val newRow = relaid.getLineForOffset(char)
                 anchor = ScrollAnchor(first.start, newRow, 0)
             } else {
@@ -452,6 +499,90 @@ class EditorView(context: Context) :
             // The keyboard opening shortens the view; the text stays where it was unless that hides the cursor.
             if (h < oldh && hasFocus()) ensureCursorVisible()
         }
+    }
+
+    // Highlighting
+
+    /** The lines highlighted above and below those on screen: a screenful of rows, which is at least a screenful of lines. */
+    private val highlightMargin: Int get() = maxOf(MIN_HIGHLIGHT_MARGIN, height / maxOf(1, rowHeight))
+
+    /**
+     * Whether to ask for the highlighting of the lines on screen: the version has changed since it was last asked for, the view
+     * has jumped, or it has scrolled half a margin of rows, and so at most half a margin of lines, towards the edge of what was
+     * asked for.
+     */
+    private fun needsHighlighting(): Boolean {
+        val open = open ?: return false
+        return open.highlighted && (highlightAsked !== open.document.tree || scrolledSinceAsked > highlightMargin / 2 * rowHeight)
+    }
+
+    /** Asks for the lines on screen to be highlighted, with a margin above and below. Reads pages, through [reading]. */
+    private fun requestHighlighting() {
+        val open = open ?: return
+        val tree = open.document.tree
+        val margin = highlightMargin
+        val above = reading(PAGE_NOT_READY) { lineStartAbove(tree, blocks.first().start, margin) }
+        // Asked for again once the page arrives and the view is laid out again.
+        if (above == PAGE_NOT_READY) return
+        highlightAsked = tree
+        scrolledSinceAsked = 0
+        // A top line that starts further back than a line is highlighted for is drawn plain, so the lines after it are asked for.
+        val start = if (above == TOO_FAR) blocks.firstOrNull { it.newline }?.end ?: return else above
+        open.requestHighlighting(start, 2 * margin + 1 + blocks.count { it.newline }) {
+            if (this.open === open) onHighlighted()
+        }
+    }
+
+    /**
+     * The start of the line [lines] lines above the one holding [offset], or of a nearer one if the document starts first or
+     * [MAX_SCAN_BACK] bytes have been scanned. [TOO_FAR] if the line holding [offset] starts further back than that. Reads pages.
+     */
+    private fun lineStartAbove(tree: PieceTree, offset: Long, lines: Int): Long {
+        val limit = maxOf(0, offset - MAX_SCAN_BACK)
+        var end = offset
+        var found = TOO_FAR
+        var above = -1
+        while (end > limit) {
+            val n = minOf(scanBuffer.size.toLong(), end - limit).toInt()
+            tree.read(end - n, scanBuffer, 0, n)
+            for (i in n - 1 downTo 0) {
+                if (scanBuffer[i] != NEWLINE) continue
+                found = end - n + i + 1
+                if (++above == lines) return found
+            }
+            end -= n
+        }
+        return if (limit == 0L) 0 else found
+    }
+
+    /**
+     * Lays out again the blocks on screen whose highlighting has changed, keeping the text where it was, once highlighting has
+     * arrived. A result dropped because the version has changed since it was asked for, by a change the view did not lay out
+     * after, such as the line index's, leaves the request to be made again.
+     */
+    private fun onHighlighted() {
+        if (blocks.isEmpty()) return
+        val highlights = open?.highlights()
+        var changed = false
+        if (highlights != null) {
+            for (i in blocks.indices) {
+                val block = blocks[i]
+                val spans = highlights.charSpans(block.start, block.decoded)
+                if (spans.contentEquals(block.spans)) continue
+                blocks[i] = Block(block.start, block.end, block.decoded, block.newline, layoutFor(block.decoded.text, spans), spans)
+                changed = true
+            }
+        }
+        if (!changed) {
+            if (needsHighlighting()) requestHighlighting()
+            return
+        }
+        // A line set partly in the monospaced font can wrap differently, so the top row is found again in the new layout.
+        val first = blocks.first()
+        scrollPx = Blocks.scrollPx(anchor, first.layout.lineCount) { first.layout.getLineTop(it) }
+        reading(Unit) { fill() }
+        dropHidden()
+        afterLayout()
     }
 
     // Drawing
@@ -600,9 +731,16 @@ class EditorView(context: Context) :
 
     // Editing
 
+    /** Runs [change] on the document and reports it to the highlighter, after any earlier change not yet reported, such as a save's. */
+    private inline fun <T> changeDocument(change: (Document) -> T): T {
+        val open = open!!
+        open.reportChanges()
+        return change(open.document).also { open.reportChanges() }
+    }
+
     /** Replaces the document's start until end with [bytes]. Returns false if it could not read the bytes the edit needs. */
     private fun replaceInDocument(start: Long, end: Long, bytes: ByteArray): Boolean = try {
-        document!!.replace(start, end - start, bytes, selectionEnd)
+        changeDocument { it.replace(start, end - start, bytes, selectionEnd) }
         true
     } catch (e: IOException) {
         open?.onChangedOnDisk("edit could not read the file: $e")
@@ -675,14 +813,14 @@ class EditorView(context: Context) :
     fun undo() {
         val doc = document ?: return
         if (readOnly) return
-        val cursor = doc.undo(selectionEnd) ?: return
+        val cursor = changeDocument { it.undo(selectionEnd) } ?: return
         afterHistoryStep(cursor)
     }
 
     fun redo() {
         val doc = document ?: return
         if (readOnly) return
-        val cursor = doc.redo(selectionEnd) ?: return
+        val cursor = changeDocument { it.redo(selectionEnd) } ?: return
         afterHistoryStep(cursor)
     }
 
@@ -1241,6 +1379,9 @@ class EditorView(context: Context) :
         }
     }
 
+    /** The text of each block on screen, top to bottom, with the highlighting it was laid out with, for tests. */
+    internal val textsOnScreen: List<CharSequence> get() = blocks.map { it.layout.text }
+
     /** Types [text] through the keyboard's connection, as a keyboard's commitText does, for the debug receiver. */
     fun typeAsKeyboard(text: String) {
         val connection = EditorInputConnection(this, imeEditable)
@@ -1253,7 +1394,10 @@ class EditorView(context: Context) :
         moveCursor(offset.coerceIn(0, doc.length), extend = false)
     }
 
-    /** The editor's state, for the debug receiver: the version, the selection, the keyboard's window, and the text at the cursor. */
+    /**
+     * The editor's state, for the debug receiver: the version, the selection, the keyboard's window, the highlighting, and the
+     * text at the cursor.
+     */
     fun describe(): String {
         val doc = document ?: return "no document"
         val tree = doc.tree
@@ -1267,6 +1411,6 @@ class EditorView(context: Context) :
             }
         return "version=${doc.revision} length=${doc.length} pieces=${tree.pieceCount} cursor=$selectionEnd selection=$selectionStart..$selectionEnd " +
             "anchor=${anchor.start}/${anchor.row}/${anchor.pixel} window=${imeWindow.start}+${imeEditable.length} windowMoves=$windowMovesMade " +
-            "text=$around"
+            "highlights=${open?.highlights() ?: "none"} text=$around"
     }
 }

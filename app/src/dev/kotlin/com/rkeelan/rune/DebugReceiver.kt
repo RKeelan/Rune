@@ -23,8 +23,8 @@ import java.util.Locale
  * - `cursor`: puts the cursor at byte `offset`, or at the start of zero-based `line` once the line index is complete.
  * - `type`: types `text` through the keyboard's connection, as a keyboard's commitText does.
  * - `flush`: writes to storage the journals of the open documents that have been edited, and waits for them.
- * - `dump`: the open documents, the editor's version, selection, keyboard window, and the text around the cursor, and the
- *   directories that hold journals, with the size of each.
+ * - `dump`: the open documents, the editor's version, selection, keyboard window, highlighting, and the text around the cursor,
+ *   and the directories that hold journals, with the size of each.
  *
  * The reply is the broadcast's result data, which `am broadcast` prints, and is also logged with tag `Rune`. A process in the
  * stopped state, after installation or `am force-stop`, receives no broadcasts until the app is launched. The app must be in the

@@ -67,4 +67,18 @@ class HighlighterTest {
             assertEquals(50L, result.start)
         }
     }
+
+    @Test
+    fun theBackgroundThreadRunsInsideAround() {
+        val inside = ThreadLocal.withInitial { false }
+        val tree = treeOf("# Title\n")
+        Highlighter(Dialect.MARKDOWN, tree) { run ->
+            inside.set(true)
+            run()
+        }.use { highlighter ->
+            val answeredInside = LinkedBlockingQueue<Boolean>()
+            highlighter.request(tree, 0, 1) { answeredInside.add(inside.get()) }
+            assertEquals(true, answeredInside.poll(10, TimeUnit.SECONDS))
+        }
+    }
 }

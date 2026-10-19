@@ -34,19 +34,21 @@ class PageCache(source: ByteSource, val pageSize: Int = DEFAULT_PAGE_SIZE, priva
         }
 
     /** The page with [index], which holds [pageSize] bytes, or fewer if it is the last page. */
-    @Synchronized
     fun page(index: Long): ByteArray {
-        pages[index]?.let {
-            hits++
-            return it
+        synchronized(this) {
+            pages[index]?.let {
+                hits++
+                return it
+            }
+            misses++
         }
-        misses++
         val start = index * pageSize
         require(start in 0 until size) { "Page $index is outside a source of $size bytes" }
         val length = minOf(pageSize.toLong(), size - start).toInt()
         val page = ByteArray(length)
+        // Read outside the lock, so that a thread waiting on storage, such as the highlighter's, holds up no other thread's hits.
         readThrough(start, page, 0, length)
-        pages[index] = page
+        synchronized(this) { pages[index] = page }
         return page
     }
 

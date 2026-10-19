@@ -15,14 +15,15 @@ import java.util.concurrent.atomic.AtomicReference
  * margin around them; results arrive on the background thread, keyed by the version they were lexed from. While idle, the thread
  * lexes on through the document, without spans, so that requests far into it become exact, and settles the effect of edits.
  *
- * Every method may be called from any thread; calls take effect in the order made.
+ * Every method may be called from any thread; calls take effect in the order made. [around] runs the whole of the background
+ * thread's life, so that the caller can set how reads behave on it, such as not keeping the pages they read in a cache.
  */
-class Highlighter(dialect: Dialect, version: PieceTree) : Closeable {
+class Highlighter(dialect: Dialect, version: PieceTree, around: (() -> Unit) -> Unit = { it() }) : Closeable {
     private val engine = HighlightEngine(dialect, version)
     private val executor =
         ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, LinkedBlockingQueue()) { task ->
             // The lowest priority, so that lexing ahead never competes with drawing or input for a core.
-            Thread(task, "Rune highlighter").also {
+            Thread({ around { task.run() } }, "Rune highlighter").also {
                 it.isDaemon = true
                 it.priority = Thread.MIN_PRIORITY
             }

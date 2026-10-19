@@ -40,6 +40,7 @@ import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.editor.EditorColours
 import com.rkeelan.rune.editor.EditorView
+import com.rkeelan.rune.editor.HighlightColours
 import java.text.NumberFormat
 
 /**
@@ -51,6 +52,15 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
     val interactions = LocalInteractions.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
     val colours = MaterialTheme.colorScheme
+    val highlightColours =
+        HighlightColours(
+            heading = colours.primary.toArgb(),
+            link = colours.primary.toArgb(),
+            code = colours.tertiary.toArgb(),
+            marker = colours.secondary.toArgb(),
+            markup = colours.secondary.toArgb(),
+            muted = colours.onSurfaceVariant.toArgb(),
+        )
     val editorColours =
         EditorColours(
             text = colours.onSurface.toArgb(),
@@ -59,6 +69,7 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
             selection = colours.primary.copy(alpha = 0.3f).toArgb(),
             handle = colours.primary.toArgb(),
             scrollbar = colours.onSurfaceVariant.copy(alpha = 0.5f).toArgb(),
+            highlight = highlightColours,
         )
     // The editor's text is in its first frame, since the screen opens only once its first page has been read.
     ReportDrawn()

@@ -17,7 +17,10 @@ import com.rkeelan.rune.core.OriginalIdentity
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
+import com.rkeelan.rune.core.highlight.Dialect
+import com.rkeelan.rune.core.highlight.Highlighter
 import com.rkeelan.rune.editor.EditorPosition
+import com.rkeelan.rune.editor.Highlights
 import com.rkeelan.rune.editor.PagedSource
 import com.rkeelan.rune.runeLog
 import java.io.File
@@ -119,6 +122,21 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         private set
 
     val document: Document = openDocument(raw)
+
+    /** The flavour of Markdown the file is highlighted as, or null for a file that is not highlighted. */
+    private val dialect: Dialect? = Dialect.forFileName(file.name)
+
+    /**
+     * Highlights the document on a thread of its own until [release]. Its reads keep none of the pages they read, since lexing
+     * on through the document while idle would otherwise evict those around the screen.
+     */
+    private val highlighter: Highlighter? = dialect?.let { Highlighter(it, document.tree) { run -> PagedSource.whileScanning(run) } }
+
+    /** The highlighting known for the current version, around where the editor last asked for it. */
+    private var highlights: Highlights? = null
+
+    /** The revision last reported to the highlighter. */
+    private var reportedRevision = document.revision
 
     /** Where the editor was, so that it returns there; it opens at [start]. */
     var position: EditorPosition = EditorPosition.at(start.coerceIn(0, document.length))
@@ -227,6 +245,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * has gone a pause without changing. Called on the main thread.
      */
     fun onEdited(hasSelection: Boolean) {
+        reportChanges()
         dirty = document.isModified
         canUndo = document.canUndo
         canRedo = document.canRedo
@@ -236,6 +255,50 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             editedRevision = document.revision
             host.main.removeCallbacks(flushAfterPause)
             host.main.postDelayed(flushAfterPause, Document.PAUSE_MILLIS)
+        }
+    }
+
+    /** Whether the document is highlighted, as Markdown and MDX are. */
+    val highlighted: Boolean get() = dialect != null
+
+    /**
+     * Reports the change to the document since the last report to the highlighter, and moves [highlights] with it: the
+     * document's [Document.lastChange] if it is the only change since, and otherwise a change whose extent is not known. Called
+     * on the main thread after each change, and before the highlighting is read or asked for, so that a change nothing reported
+     * is caught up then.
+     */
+    fun reportChanges() {
+        val revision = document.revision
+        if (revision == reportedRevision) return
+        val change = if (revision == reportedRevision + 1) document.lastChange else null
+        highlighter?.change(document.tree, change)
+        highlights = change?.let { highlights?.edited(it, document.tree) }
+        reportedRevision = revision
+    }
+
+    /** The highlighting known for the current version, after any change not yet reported; null if none is known. */
+    fun highlights(): Highlights? {
+        reportChanges()
+        return highlights
+    }
+
+    /**
+     * Asks for [lineCount] lines of the current version from [start], a line start, to be highlighted on the highlighter's
+     * thread, and again once they are exact if they were not. As each result arrives, [highlights] takes it if it is for the
+     * current version, and drops it if not, and then [onArrived] is called, on the main thread, either way. Does nothing for a
+     * document that is not highlighted.
+     */
+    fun requestHighlighting(start: Long, lineCount: Int, onArrived: () -> Unit) {
+        reportChanges()
+        val highlighter = highlighter ?: return
+        highlighter.request(document.tree, start, lineCount) { result ->
+            val arrived = Highlights.of(result)
+            host.main.post {
+                if (released) return@post
+                reportChanges()
+                if (arrived.version === document.tree) highlights = arrived
+                onArrived()
+            }
         }
     }
 
@@ -452,6 +515,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         saveCancelled = true
         listener = null
         host.main.removeCallbacks(flushAfterPause)
+        highlighter?.close()
         reader.shutdownNow()
         // On the thread that saves, so that a save in progress has stopped first.
         host.io.execute {
