@@ -82,8 +82,8 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
     @Volatile
     internal var index: LineIndex? = null
 
-    /** Whether the journal's directory has room for [bytesNeeded]. */
-    fun hasSpace(): Boolean = Files.getFileStore(journal.directory).usableSpace >= bytesNeeded
+    /** Whether the journal's directory has room for [bytesNeeded]. Asks through [java.io.File], since Android refuses [Files.getFileStore]. */
+    fun hasSpace(): Boolean = journal.directory.toFile().usableSpace >= bytesNeeded
 
     /**
      * Writes [file] and the archive, reporting the bytes done of [bytesNeeded] to [progress]. Returns false, having removed what

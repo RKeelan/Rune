@@ -29,12 +29,13 @@ class ScreenActions(
 
 /**
  * The screen [navigation] has on top. Back closes it, and never closes a document. Returning to the foreground checks the open
- * documents' files for changes made elsewhere.
+ * documents' files for changes made elsewhere, and going to the background writes their journals to storage.
  */
 @Composable
 fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, actions: ScreenActions) {
     val interactions = LocalInteractions.current
     LifecycleEventEffect(Lifecycle.Event.ON_START) { documents.checkForChanges() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { documents.flushJournals() }
     BackHandler(enabled = navigation.canGoBack, onBack = navigation::back)
     when (val screen = navigation.current) {
         Screen.Home -> {

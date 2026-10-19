@@ -22,7 +22,10 @@ sealed interface OpenAt {
 
 /**
  * The documents open, most recently opened first, and the files opened before ([recents]). Opening reads the file's first screen
- * on [DocumentHost.io] before the document is listed, so that the editor shows text in its first frame. Called on the main thread.
+ * on [DocumentHost.io] before the document is listed, so that the editor shows text in its first frame, and restores the unsaved
+ * edits an earlier process kept for the file in its journal. Called on the main thread.
+ *
+ * A file has at most one document, open or closing, at a time, because a document's journal is in a directory named for its file.
  */
 @Stable
 class Documents(private val host: DocumentHost, val recents: Recents) {
@@ -32,23 +35,35 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     var opening: DocumentFile? by mutableStateOf(null)
         private set
 
-    /** Why the last file could not be opened, until another is. */
+    /** Why the last file could not be opened, or its unsaved edits not restored, until another is opened. */
     var error: String? by mutableStateOf(null)
         private set
+
+    /** Documents taken off the list by [close], whose files stay open until [finishClose]. */
+    private val closing = ArrayList<OpenDocument>()
+
+    /** The keys of the files being opened. */
+    private val loading = HashSet<String>()
 
     fun find(key: String): OpenDocument? = open.firstOrNull { it.key == key }
 
     /**
      * Opens [file] at [at], and calls [onOpened] once its first screen has been read. A file already open is not opened again; it
-     * moves to [at] if that is not its start.
+     * moves to [at] if that is not its start. A file whose document is closing gets that document back, as [undoClose] does, so
+     * that [finishClose] leaves it open. A file already being opened is not opened again.
      */
     fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onOpened: (OpenDocument) -> Unit) {
+        closing.firstOrNull { it.key == file.key }?.let { document ->
+            closing.remove(document)
+            open.add(0, document)
+            recents.opened(file)
+        }
         find(file.key)?.let { document ->
             if (at is OpenAt.Offset) document.position = document.position.jumpingTo(at.offset)
             onOpened(document)
             return
         }
-        if (opening?.key == file.key) return
+        if (!loading.add(file.key)) return
         opening = file
         error = null
         val requested = SystemClock.elapsedRealtimeNanos()
@@ -83,10 +98,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 "opened ${file.name} in ${file.location} size=${document.document.length} ms=${(SystemClock.elapsedRealtimeNanos() - requested) / 1_000_000}",
             )
             host.main.post {
+                loading.remove(file.key)
                 if (opening?.key == file.key) opening = null
                 open.add(0, document)
                 recents.opened(file)
                 document.startIndex()
+                document.recoveryFailure?.let { error = it }
                 onOpened(document)
             }
         }
@@ -95,6 +112,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     private fun failed(file: DocumentFile, e: Exception) {
         runeLog("could not open ${file.key}: $e")
         host.main.post {
+            loading.remove(file.key)
             if (opening?.key == file.key) opening = null
             error = "Could not open ${file.name}: ${e.message ?: e::class.java.simpleName}"
         }
@@ -103,17 +121,22 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /** Takes [document] off the list, keeping it whole so that [undoClose] can bring it back until [finishClose]. */
     fun close(document: OpenDocument): Int {
         val index = open.indexOf(document)
-        if (index >= 0) open.removeAt(index)
+        if (index >= 0) {
+            open.removeAt(index)
+            closing.add(document)
+        }
         return index
     }
 
     /** Puts [document], closed with [close], back where it was. */
     fun undoClose(document: OpenDocument, index: Int) {
+        closing.remove(document)
         if (document !in open) open.add(index.coerceIn(0, open.size), document)
     }
 
-    /** Closes [document]'s file and deletes its private copies, unless it has been brought back. */
+    /** Closes [document]'s file and deletes its journal and private copies, unless it has been brought back. */
     fun finishClose(document: OpenDocument) {
+        closing.remove(document)
         if (document in open) return
         runeLog("closed ${document.name}")
         document.release()
@@ -121,6 +144,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     /** Checks each open document's file for changes made elsewhere, as on returning to the foreground. */
     fun checkForChanges() = open.forEach { it.checkForChanges() }
+
+    /** Writes each open document's journal to storage, as on going to the background, where the app may be killed. */
+    fun flushJournals() = open.forEach { it.flushJournal() }
 
     fun dismissError() {
         error = null

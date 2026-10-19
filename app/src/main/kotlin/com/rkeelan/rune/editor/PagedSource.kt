@@ -20,8 +20,9 @@ class PageNotReadyException : RuntimeException(null, null, false, false)
  *
  * Inside [whileDrawing], a read of a page not yet read asks [reader] to read it and throws [PageNotReadyException]; the editor
  * draws what it has, and [onArrived] tells it to lay out again once the page is in. Each page read while drawing also asks for
- * the pages either side of it, which is a screen or more of text above and below. Outside [whileDrawing], as when an edit, a
- * save, or the line index reads, a missing page is read at once on the calling thread.
+ * the pages either side of it, which is a screen or more of text above and below. Outside [whileDrawing], as when an edit
+ * reads, a missing page is read at once on the calling thread. Inside [whileScanning], as when saving or the line index reads the
+ * whole file, it is read at once and not kept.
  *
  * A read that fails, typically because another process truncated the file, stops all further reading of [base]: pages already
  * read can still be read, and every other read throws [SourceChangedException]. [onFailed] reports the failure, once.
@@ -92,7 +93,9 @@ class PagedSource(
         if (position >= size) return -1
         val index = position / pageSize
         val inPage = (position - index * pageSize).toInt()
-        val page = synchronized(this) { pages[index] } ?: missing(index)
+        val resident = synchronized(this) { pages[index] }
+        if (resident == null && scanning.get() == true) return readPast(position, dst, offset, length)
+        val page = resident ?: missing(index)
         if (drawing.get() == true) {
             request(index - 1)
             request(index + 1)
@@ -128,6 +131,19 @@ class PagedSource(
         return page
     }
 
+    /** Reads from [base] straight into [dst], keeping nothing, for [whileScanning]. */
+    private fun readPast(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
+        if (stopped) throw SourceChangedException("Reading stopped because the file changed")
+        try {
+            val n = base.read(position, dst, offset, length)
+            if (n < 0) throw SourceChangedException("The file ended at $position, before the $size bytes it had when opened", base, position, size)
+            return n
+        } catch (e: IOException) {
+            fail(e)
+            throw e
+        }
+    }
+
     private fun readInBackground(index: Long) {
         try {
             if (!stopped) page(index)
@@ -150,4 +166,23 @@ class PagedSource(
     }
 
     override fun close() = base.close()
+
+    companion object {
+        private val scanning = ThreadLocal.withInitial { false }
+
+        /**
+         * Runs [block], in which a read of a page not yet read goes to the file and keeps nothing, for a scan of a whole file that
+         * would otherwise evict the pages around the screen. It covers every source on the calling thread, because saving moves an
+         * older original's bytes into the newer one, whose source then serves the scan's reads.
+         */
+        fun <T> whileScanning(block: () -> T): T {
+            val outer = scanning.get()
+            scanning.set(true)
+            try {
+                return block()
+            } finally {
+                scanning.set(outer)
+            }
+        }
+    }
 }

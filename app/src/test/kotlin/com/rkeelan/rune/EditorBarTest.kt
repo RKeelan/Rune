@@ -58,7 +58,6 @@ class EditorBarTest {
                         canUndo = canUndo,
                         canRedo = true,
                         canCopy = canCopy,
-                        canPaste = true,
                         canSave = true,
                         onUndo = { tapped += "undo" },
                         onRedo = { tapped += "redo" },

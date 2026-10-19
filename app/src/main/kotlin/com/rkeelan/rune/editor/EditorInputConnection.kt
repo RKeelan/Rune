@@ -15,8 +15,8 @@ internal const val TAG_IC = "RuneIC"
 
 /**
  * The keyboard's view of the document: [editable] holds the window of text around the cursor, and BaseInputConnection does the
- * composing-span bookkeeping on it. The editor mirrors each change to the window into the document. While the editor is saving,
- * calls that would change the text are refused, and the window is left as it was.
+ * composing-span bookkeeping on it. The editor mirrors each change to the window into the document. While the editor shows no
+ * document, calls that would change the text are refused, and the window is left as it was.
  */
 internal class EditorInputConnection(private val editor: EditorView, private val editable: Editable) : BaseInputConnection(editor, true) {
     private var batchDepth = 0

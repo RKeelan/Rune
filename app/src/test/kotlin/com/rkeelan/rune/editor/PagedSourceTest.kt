@@ -3,6 +3,7 @@ package com.rkeelan.rune.editor
 import com.rkeelan.rune.MemorySource
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.SourceChangedException
+import com.rkeelan.rune.core.readFully
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,6 +62,20 @@ class PagedSourceTest {
         assertTrue(source.isResident(4))
         assertTrue(source.isResident(6))
         assertFalse(source.isResident(7))
+    }
+
+    @Test
+    fun `while scanning, a page not yet read is read at once and not kept, and a page kept is still used`() {
+        val source = source()
+        source.load(PAGE * 2L)
+        val dst = ByteArray(3 * PAGE)
+        PagedSource.whileScanning { readFully(source, 0, dst, 0, dst.size) }
+        assertArrayEquals(bytes.copyOfRange(0, 3 * PAGE), dst)
+        assertFalse(source.isResident(0))
+        assertFalse(source.isResident(1))
+        assertTrue(source.isResident(2))
+        source.read(0, ByteArray(1), 0, 1)
+        assertTrue("outside a scan, pages are kept again", source.isResident(0))
     }
 
     @Test

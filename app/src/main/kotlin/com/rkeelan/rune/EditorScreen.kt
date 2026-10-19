@@ -87,7 +87,6 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
                     canUndo = document.canUndo,
                     canRedo = document.canRedo,
                     canCopy = document.hasSelection,
-                    canPaste = !document.writing,
                     canSave = document.dirty || save is SaveState.Failed,
                     onUndo = {
                         interactions.start("undo")
@@ -138,7 +137,6 @@ fun EditorBar(
     canUndo: Boolean,
     canRedo: Boolean,
     canCopy: Boolean,
-    canPaste: Boolean,
     canSave: Boolean,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -157,7 +155,7 @@ fun EditorBar(
         BarButton(Icons.Undo, "Undo", "undo", canUndo, onUndo)
         BarButton(Icons.Redo, "Redo", "redo", canRedo, onRedo)
         BarButton(Icons.Copy, "Copy", "copy", canCopy, onCopy)
-        BarButton(Icons.Paste, "Paste", "paste", canPaste, onPaste)
+        BarButton(Icons.Paste, "Paste", "paste", enabled = true, onClick = onPaste)
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
         BarMenu(onSelectAll, onGoToStart, onGoToEnd)

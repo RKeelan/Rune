@@ -119,6 +119,22 @@ class ScreensTest {
     }
 
     @Test
+    fun `opening a closed document again while Undo is offered brings it back, and withdraws the offer`() {
+        val log = openFile(documents, dir, "Log.md")
+        show()
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertExists()
+
+        compose.runOnUiThread { documents.open(PathFile(File(dir, "Log.md"))) {} }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        assertSame(log, documents.find(log.key))
+        compose.mainClock.advanceTimeBy(UNDO_MILLIS + 100)
+        assertSame("the closing it undid does not finish later", log, documents.find(log.key))
+    }
+
+    @Test
     fun `a closed document is closed for good once Undo is no longer offered`() {
         val log = openFile(documents, dir, "Log.md")
         show()

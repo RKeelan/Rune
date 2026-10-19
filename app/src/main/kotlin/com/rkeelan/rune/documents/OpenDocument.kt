@@ -11,17 +11,22 @@ import com.rkeelan.rune.core.Buffers
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.FileChannelByteSource
-import com.rkeelan.rune.core.LineIndex
+import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.OriginalBuffer
+import com.rkeelan.rune.core.OriginalIdentity
 import com.rkeelan.rune.core.PageCache
-import com.rkeelan.rune.core.PieceTree
+import com.rkeelan.rune.core.Save
+import com.rkeelan.rune.core.SourceChangedException
 import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.editor.PagedSource
 import com.rkeelan.rune.runeLog
 import java.io.File
-import java.io.FilterOutputStream
 import java.io.IOException
-import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,14 +47,11 @@ sealed interface SaveState {
 
 /** What the editor view showing a document needs to hear about it. Called on the main thread. */
 interface DocumentListener {
-    /** Pages it asked for have been read. */
+    /** Pages it asked for have been read, or saving has given the document a new source to read them from. */
     fun onPagesArrived()
 
     /** The line index is complete, and line numbers are known. */
     fun onLineIndexReady()
-
-    /** Saving has given the document a new original with the same text, so everything read from the old one is stale. */
-    fun onReplaced()
 
     /** The file has changed on disk, and reading it has stopped. */
     fun onChangedOnDisk()
@@ -61,16 +63,34 @@ class DocumentHost(
     val main: Handler,
     /** Opens files and saves them, one at a time. */
     val io: ExecutorService,
-    /** Where each document keeps the private copies saving makes, in a directory of its own. */
+    /** Where each document keeps its journal and the private copies saving makes, in a directory of its own. */
     val privateDir: File,
-)
+) {
+    /** The directory for the journal of the file [key] names, named by a hash of the key, so that opening the file again finds it. */
+    fun journalDirectory(key: String): File {
+        val hash = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        return File(privateDir, hash.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') })
+    }
+
+    /**
+     * Deletes the directories in [privateDir] that hold no journal to recover, such as those of documents an earlier process
+     * opened but never edited. Journals that could not be replayed and were kept are left alone. Run it on [io] before any
+     * document opens.
+     */
+    fun removeUnusedDirectories() {
+        privateDir.listFiles()?.filterNot { Journal.exists(it.toPath()) }?.forEach { it.deleteRecursively() }
+    }
+}
 
 /**
  * An open document: its file, the text as edited, and what the screens show about it. It lives in the app's [Documents], not in
  * the screen that shows it, so it stays open, with its edits and undo history, when the editor is left for Home.
  *
- * The document reads its original through a [PagedSource], which reads pages on a background thread, under a [PageCache]. Saving
- * writes the text to a private copy, which becomes the original, and then copies it to the file.
+ * The document reads its original through a [PagedSource], which reads pages on a background thread, under a [PageCache]. Its
+ * edits, undos, and saves are recorded in a [Journal], kept in a directory of its own in [DocumentHost.privateDir] and written to
+ * storage after each pause in typing and when the app goes to the background, so that opening the file after the app was killed
+ * brings them back. Saving writes the text to a private copy, which becomes the original, and then copies it to the file. The
+ * document, its undo history, and its journal last until it is closed.
  */
 @Stable
 class OpenDocument internal constructor(val file: DocumentFile, private val host: DocumentHost, raw: ByteSource, stamp: FileStamp?, start: Long) {
@@ -80,34 +100,37 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** Markdown and MDX are set in a proportional font, which suits prose; everything else in a monospaced one. */
     val monospace: Boolean = !isMarkdown(file.name)
 
+    // Declared before [document], since opening it can set them.
+
     /** The file's stamp when it was opened or last saved. */
     private var stamp: FileStamp? = stamp
 
-    private var raw: ByteSource = raw
     private val reader: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "pages-$name").apply { isDaemon = true } }
-    private val dir = File(host.privateDir, "${System.currentTimeMillis()}-${key.hashCode().toUInt().toString(16)}")
-    private var privateOriginal: File? = null
+    private val journalDir = host.journalDirectory(key)
 
     var pages: PagedSource = pagedSource(raw)
         private set
-    private var original = OriginalBuffer(PageCache(pages, maxPages = CACHE_PAGES))
-    var document: Document = Document(Buffers(original))
+
+    /** Whether the document reads the file it was opened from, as it does until a save makes a private copy its original. */
+    private var readsFile = true
+
+    /** Why the unsaved edits kept for the file could not be restored, if they could not; the file opens without them. */
+    var recoveryFailure: String? = null
         private set
 
-    /** The version the file holds, or null when that is not known, as after a failed save. */
-    private var cleanTree: PieceTree? = document.tree
+    val document: Document = openDocument(raw)
 
     /** Where the editor was, so that it returns there; it opens at [start]. */
-    var position: EditorPosition = EditorPosition.at(start)
+    var position: EditorPosition = EditorPosition.at(start.coerceIn(0, document.length))
 
     /** The editor view showing this document, if one is. */
     var listener: DocumentListener? = null
 
-    var dirty by mutableStateOf(false)
+    var dirty by mutableStateOf(document.isModified)
         private set
-    var canUndo by mutableStateOf(false)
+    var canUndo by mutableStateOf(document.canUndo)
         private set
-    var canRedo by mutableStateOf(false)
+    var canRedo by mutableStateOf(document.canRedo)
         private set
     var hasSelection by mutableStateOf(false)
         private set
@@ -122,30 +145,108 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var lineCount: Long? by mutableStateOf(null)
         private set
 
-    /** While saving writes its private copy, the text must not change, so the editor takes no edits. */
-    var writing = false
-        private set
-
     @Volatile
     private var indexCancelled = false
+
+    @Volatile
+    private var saveCancelled = false
+
+    /** Whether the document has been closed, after which nothing it started finishes. */
+    private var released = false
+
+    /** The version the journal was last asked to keep, so that only a change to the text waits for a pause to flush it. */
+    private var editedRevision = document.revision
+    private val flushAfterPause = Runnable { flushJournal() }
 
     /** When the file was asked to open, for timing the editor's first frame of text. */
     var openedAt = SystemClock.elapsedRealtimeNanos()
         internal set
 
-    /** Reads, on the calling thread, the pages the editor needs to show [position]'s first screen. Called before it is shown. */
-    internal fun loadFirstScreen() {
-        val at = position.jump ?: 0L
-        for (offset in longArrayOf(at - PageCache.DEFAULT_PAGE_SIZE / 8, at, at + PageCache.DEFAULT_PAGE_SIZE / 4)) pages.load(offset)
+    /** Replays the journal an earlier process left for the file, or starts one if there is none to replay. */
+    private fun openDocument(raw: ByteSource): Document {
+        val directory = journalDir.toPath()
+        if (Journal.exists(directory)) recover(raw, directory)?.let { return it }
+        val identity = OriginalIdentity(key, raw.size, stamp?.lastModified ?: -1)
+        val journal = Journal.create(directory, identity, maxPages = CACHE_PAGES, openSaved = ::openSaved)
+        return Document(Buffers(OriginalBuffer(PageCache(pages, maxPages = CACHE_PAGES))), journal = journal)
     }
 
-    /** Updates what the screens show after the editor changed the text or the selection. Called on the main thread. */
-    fun onEdited(hasSelection: Boolean) {
+    /**
+     * Rebuilds the document, with its edits and undo history, from the journal in [directory]. A journal that cannot be replayed,
+     * as when the file has changed since it was made, is moved aside and kept, never deleted; [recoveryFailure] says so, and this
+     * returns null for the file to open without it.
+     */
+    private fun recover(raw: ByteSource, directory: Path): Document? {
+        val started = SystemClock.elapsedRealtime()
+        val opened = ArrayList<ByteSource>()
+        val document =
+            try {
+                Journal.recover(directory, maxPages = CACHE_PAGES, openSaved = { openSaved(it).also(opened::add) }) { identity ->
+                    // The journal's edits are positions in the file as it was when the journal was made.
+                    val recorded = identity.toStamp()
+                    val now = FileStamp(raw.size, stamp?.lastModified)
+                    if (recorded.differsFrom(now)) throw SourceChangedException("$name has changed since its journal was made: $recorded is now $now")
+                    pages
+                }
+            } catch (e: Exception) {
+                opened.forEach { runCatching { it.close() } }
+                val kept = File(journalDir.parentFile, "${journalDir.name}-kept-${System.currentTimeMillis()}")
+                Files.move(directory, kept.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                runeLog("journal of $name could not be replayed, and is kept in $kept: $e")
+                val why = if (e is SourceChangedException) "it has changed since" else e.message ?: e::class.java.simpleName
+                recoveryFailure = "Could not restore the unsaved edits to $name: $why"
+                return null
+            }
+        stamp = document.journal!!.identity.toStamp()
+        // After a save, the original is the journal's own copy, and the file is not read.
+        val current = document.buffers.original?.cache?.source
+        if (current is PagedSource && current !== pages) {
+            pages.close()
+            pages = current
+            readsFile = false
+        }
+        runeLog("journal of $name replayed length=${document.length} modified=${document.isModified} ms=${SystemClock.elapsedRealtime() - started}")
+        return document
+    }
+
+    /** Opens a file that saving wrote, which becomes the original, to read through a [PagedSource] as the file itself is read. */
+    private fun openSaved(path: Path): ByteSource = pagedSource(FileChannelByteSource.open(path))
+
+    /** Reads, on the calling thread, the pages the editor needs to show [position]'s first screen. Called before it is shown. */
+    internal fun loadFirstScreen() {
         val tree = document.tree
-        dirty = tree !== cleanTree
-        canUndo = document.canUndo && !writing
-        canRedo = document.canRedo && !writing
+        val at = position.jump ?: 0L
+        val from = (at - PageCache.DEFAULT_PAGE_SIZE / 8).coerceIn(0, tree.length)
+        val to = (at + PageCache.DEFAULT_PAGE_SIZE / 4).coerceIn(from, tree.length)
+        // Through the document rather than the file, whose offsets differ from the document's once a journal has been replayed.
+        tree.read(from, ByteArray((to - from).toInt()), 0, (to - from).toInt())
+    }
+
+    /**
+     * Updates what the screens show after the editor changed the text or the selection, and flushes the journal once the text
+     * has gone a pause without changing. Called on the main thread.
+     */
+    fun onEdited(hasSelection: Boolean) {
+        dirty = document.isModified
+        canUndo = document.canUndo
+        canRedo = document.canRedo
+        lineCount = document.tree.lineCount
         this.hasSelection = hasSelection
+        if (document.revision != editedRevision) {
+            editedRevision = document.revision
+            host.main.removeCallbacks(flushAfterPause)
+            host.main.postDelayed(flushAfterPause, Document.PAUSE_MILLIS)
+        }
+    }
+
+    /**
+     * Writes the journal to storage in the background, once the document has edits for it to keep. A document never edited
+     * leaves no journal behind.
+     */
+    internal fun flushJournal() {
+        host.main.removeCallbacks(flushAfterPause)
+        if (released || !(document.canUndo || document.canRedo)) return
+        document.journal?.flushInBackground { e -> runeLog("journal flush failed: $name: $e") }
     }
 
     /** The file has changed on disk, or a read of it failed: reading stops, and the editor keeps drawing what it has. */
@@ -158,9 +259,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         listener?.onChangedOnDisk()
     }
 
-    /** Checks the file's stamp, as on returning to the foreground, and treats a change as [onChangedOnDisk] does. */
+    /**
+     * Checks the file's stamp, as on returning to the foreground, and treats a change as [onChangedOnDisk] does. Once the
+     * document has been saved, it no longer reads the file, and a change matters only to the next save, which checks for itself.
+     */
     internal fun checkForChanges() {
-        if (saveState is SaveState.Saving || changedOnDisk) return
+        if (!readsFile || saveState is SaveState.Saving || changedOnDisk) return
         val before = stamp ?: return
         host.io.execute {
             val now = file.stamp() ?: return@execute
@@ -169,37 +273,21 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Saves the text to the file. Unless [overwrite], a file changed on disk since it was opened is left alone, and [saveState]
-     * becomes [SaveState.Conflict] for the editor to ask what to do.
+     * Saves the text as it is now to the file. Unless [overwrite], a file changed on disk since it was opened or last saved is
+     * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Editing carries on while it saves.
      */
     fun save(overwrite: Boolean = false) {
-        if (saveState is SaveState.Saving) return
+        if (saveState is SaveState.Saving || released) return
         saveState = SaveState.Saving(0f)
-        writing = true
-        onEdited(hasSelection)
-        val snapshot = document.tree
         val before = stamp
         val started = SystemClock.elapsedRealtime()
         host.io.execute {
             val now = file.stamp()
             if (!overwrite && before != null && now != null && before.differsFrom(now)) {
-                host.main.post {
-                    writing = false
-                    saveState = SaveState.Conflict
-                    onEdited(hasSelection)
-                }
+                host.main.post { if (!released) saveState = SaveState.Conflict }
                 return@execute
             }
-            dir.mkdirs()
-            val copy = File(dir, "original-${System.nanoTime()}")
-            try {
-                Progress(copy.outputStream(), snapshot.length, 0f) { saveState = SaveState.Saving(it) }.buffered(1 shl 20).use { snapshot.writeTo(it) }
-            } catch (e: IOException) {
-                copy.delete()
-                failSave("Could not save: ${e.message}", e)
-                return@execute
-            }
-            host.main.post { adopt(copy, snapshot.length, started) }
+            host.main.post { if (!released) write(document.beginSave(), started) }
         }
     }
 
@@ -208,52 +296,91 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         if (saveState is SaveState.Conflict || saveState is SaveState.Failed) saveState = SaveState.Idle
     }
 
-    /** Makes [copy], which holds the text as it was saved, the original, and copies it to the file. */
-    private fun adopt(copy: File, length: Long, started: Long) {
-        val oldRaw = raw
-        val oldCopy = privateOriginal
-        indexCancelled = true
-        raw = FileChannelByteSource.open(copy.toPath())
-        privateOriginal = copy
-        pages = pagedSource(raw)
-        original = OriginalBuffer(PageCache(pages, maxPages = CACHE_PAGES))
-        document = Document(Buffers(original))
-        cleanTree = document.tree
-        lineCount = null
-        indexed = 0f
-        writing = false
-        changedOnDisk = false
-        listener?.onReplaced()
+    /** Writes the private copy [save] makes, if there is room for it, on [DocumentHost.io], and then finishes the save. */
+    private fun write(save: Save, started: Long) {
+        host.io.execute {
+            val written =
+                try {
+                    if (!save.hasSpace()) {
+                        abandon(save, "Not enough space to save $name: it needs ${formatSize(save.bytesNeeded)} free")
+                        return@execute
+                    }
+                    val progress = Progress(0f)
+                    // Reads the whole document, so it keeps none of the pages it reads, which would evict those around the screen.
+                    PagedSource.whileScanning { save.write(progress = progress::report, cancelled = { saveCancelled }) }
+                } catch (e: IOException) {
+                    runeLog("save failed: $name: $e")
+                    abandon(save, "Could not save: ${e.message}")
+                    return@execute
+                }
+            if (!written) {
+                abandon(save, "Saving was cancelled")
+                return@execute
+            }
+            host.main.post { if (!released) finish(save, started) }
+        }
+    }
+
+    /** Abandons [save], which did not finish writing, removing what it wrote, and says why. */
+    private fun abandon(save: Save, message: String) {
+        host.main.post {
+            if (released) return@post
+            document.cancelSave(save)
+            saveState = SaveState.Failed(message)
+        }
+    }
+
+    /**
+     * Makes the private copy [save] wrote the original, which the document reads from now on, and then, once the journal records
+     * the save, copies it to the file.
+     */
+    private fun finish(save: Save, started: Long) {
+        document.finishSave(save)
+        (document.buffers.original?.cache?.source as? PagedSource)?.let { pages = it }
+        readsFile = false
         onEdited(hasSelection)
-        oldRaw.close()
-        oldCopy?.delete()
-        startIndex()
+        listener?.onPagesArrived()
+        val journal = document.journal ?: return
         host.io.execute {
             try {
-                Progress(file.openForWriting(), length, 0.5f) { saveState = SaveState.Saving(it) }.use { out ->
-                    copy.inputStream().use { it.copyTo(out, 1 shl 20) }
-                }
+                // Until the journal records the save, replaying it after a crash would read the file as the original.
+                journal.flush()
+                copy(save.file)
             } catch (e: IOException) {
-                host.main.post { cleanTree = null }
-                failSave("Could not write ${file.name}: ${e.message}", e)
+                runeLog("save failed: $name: $e")
+                host.main.post { if (!released) saveState = SaveState.Failed("Could not write ${file.name}: ${e.message}") }
                 return@execute
             }
             val stamp = file.stamp()
-            runeLog("save $name bytes=$length ms=${SystemClock.elapsedRealtime() - started}")
+            runeLog("save $name bytes=${save.version.length} ms=${SystemClock.elapsedRealtime() - started}")
             host.main.post {
+                if (released) return@post
+                document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified ?: -1))
                 this.stamp = stamp
                 saveState = SaveState.Idle
                 onEdited(hasSelection)
+                // So that the journal knows the file holds this version, should the app be killed.
+                flushJournal()
             }
         }
     }
 
-    private fun failSave(message: String, e: IOException) {
-        runeLog("save failed: $name: $e")
-        host.main.post {
-            writing = false
-            saveState = SaveState.Failed(message)
-            onEdited(hasSelection)
+    /** Copies [from] over the file, opened with truncation, reporting progress as the second half of the save. */
+    private fun copy(from: Path) {
+        val total = Files.size(from)
+        val progress = Progress(0.5f)
+        file.openForWriting().use { out ->
+            Files.newInputStream(from).use { input ->
+                val buffer = ByteArray(1 shl 20)
+                var done = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    done += n
+                    progress.report(done, total)
+                }
+            }
         }
     }
 
@@ -278,67 +405,74 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         return paged
     }
 
-    /** Builds the line index on a thread of its own, reading the original directly so as not to evict the pages on screen. */
+    /**
+     * Builds the line index of the document's newest original on a thread of its own. It keeps none of the pages it reads, so as
+     * not to evict those on screen, and reads through whatever holds the original's bytes, so that a save can overtake it.
+     */
     internal fun startIndex() {
+        val original = document.buffers.original ?: return
+        if (original.index?.isComplete == true) return
         indexCancelled = false
-        val source = raw
-        val index = original
-        val size = source.size
+        val size = original.size
         thread(name = "index-$name", priority = Thread.MIN_PRIORITY, isDaemon = true) {
             val started = SystemClock.elapsedRealtime()
             var reported = 0L
             val built =
                 try {
-                    LineIndex.build(source, progress = { done ->
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - reported > 250) {
-                            reported = now
-                            host.main.post { if (original === index) indexed = (done.toDouble() / maxOf(1L, size)).toFloat() }
-                        }
-                    }, cancelled = { indexCancelled })
+                    PagedSource.whileScanning {
+                        original.buildIndex(progress = { done ->
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - reported > 250) {
+                                reported = now
+                                host.main.post { indexed = (done.toDouble() / maxOf(1L, size)).toFloat() }
+                            }
+                        }, cancelled = { indexCancelled })
+                    }
                 } catch (e: IOException) {
-                    host.main.post { if (original === index) onChangedOnDisk("line index read failed: $e") }
-                    null
-                } ?: return@thread
+                    host.main.post { if (!released) onChangedOnDisk("line index read failed: $e") }
+                    false
+                }
+            if (!built) return@thread
             val ms = SystemClock.elapsedRealtime() - started
-            runeLog("line index $name lines=${built.newlineCount + 1} bytes=$size ms=$ms")
+            runeLog("line index $name lines=${original.index!!.newlineCount + 1} bytes=$size ms=$ms")
             host.main.post {
-                if (original !== index) return@post
-                index.index = built
-                val wasClean = document.tree === cleanTree
+                if (released) return@post
                 document.onLineIndexReady()
-                if (wasClean) cleanTree = document.tree
                 indexed = 1f
-                lineCount = document.tree.lineCount
+                onEdited(hasSelection)
                 listener?.onLineIndexReady()
             }
         }
     }
 
-    /** Closes the file and deletes the private copies saving made. */
+    /** Closes the file, abandons a save in progress, and deletes the journal and the private copies saving made. */
     internal fun release() {
+        released = true
         indexCancelled = true
+        saveCancelled = true
         listener = null
+        host.main.removeCallbacks(flushAfterPause)
         reader.shutdownNow()
-        raw.close()
-        dir.deleteRecursively()
+        // On the thread that saves, so that a save in progress has stopped first.
+        host.io.execute {
+            try {
+                document.close()
+            } catch (e: IOException) {
+                runeLog("could not delete the journal of $name: $e")
+            }
+        }
     }
 
-    /** An output stream that reports how far through [total] bytes it is, at most every quarter second, as [from] to [from] + 0.5. */
-    private inner class Progress(out: OutputStream, private val total: Long, private val from: Float, private val report: (Float) -> Unit) :
-        FilterOutputStream(out) {
-        private var written = 0L
+    /** Reports a part of the save, as [from] to [from] + 0.5 of the whole, at most every quarter second. */
+    private inner class Progress(private val from: Float) {
         private var reported = 0L
 
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            out.write(b, off, len)
-            written += len
+        fun report(done: Long, total: Long) {
             val now = SystemClock.elapsedRealtime()
-            if (now - reported > 250) {
-                reported = now
-                val fraction = from + 0.5f * (written.toDouble() / maxOf(1L, total)).toFloat()
-                host.main.post { if (saveState is SaveState.Saving) report(fraction) }
-            }
+            if (now - reported <= 250) return
+            reported = now
+            val fraction = from + 0.5f * (done.toDouble() / maxOf(1L, total)).toFloat()
+            host.main.post { if (saveState is SaveState.Saving) saveState = SaveState.Saving(fraction) }
         }
     }
 
@@ -349,5 +483,15 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         private val MARKDOWN = setOf("md", "mdx", "markdown")
 
         fun isMarkdown(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in MARKDOWN
+
+        /** [bytes] in megabytes or gigabytes, to one decimal place: "1.5 GB". */
+        private fun formatSize(bytes: Long): String = if (bytes >= 1L shl 30) {
+            String.format(Locale.ROOT, "%.1f GB", bytes / (1L shl 30).toDouble())
+        } else {
+            String.format(Locale.ROOT, "%.1f MB", bytes / (1L shl 20).toDouble())
+        }
     }
 }
+
+/** The stamp this identity records, in which a last-modified time recorded as -1 is not known. */
+private fun OriginalIdentity.toStamp() = FileStamp(size, lastModified.takeIf { it >= 0 })

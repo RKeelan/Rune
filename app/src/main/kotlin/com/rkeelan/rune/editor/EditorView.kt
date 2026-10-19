@@ -107,8 +107,8 @@ class EditorView(context: Context) :
     private var open: OpenDocument? = null
     private val document: Document? get() = open?.document
 
-    /** Whether edits are refused, while saving writes its private copy. */
-    val readOnly: Boolean get() = open?.writing ?: true
+    /** Whether edits are refused, as they are while no document is shown. */
+    val readOnly: Boolean get() = open == null
 
     // The blocks on screen, top to bottom, and how far the first is scrolled above the top of the view. They are a cache of what
     // [anchor] names, and are built again from it whenever they may be stale.
@@ -237,14 +237,6 @@ class EditorView(context: Context) :
     override fun onLineIndexReady() {
         changed()
         invalidate()
-    }
-
-    override fun onReplaced() {
-        // The new original holds the same text, so every offset is still good, but the layouts and the window read the old one.
-        layoutCache.evictAll()
-        rebuild()
-        rebase()
-        changed()
     }
 
     override fun onChangedOnDisk() {

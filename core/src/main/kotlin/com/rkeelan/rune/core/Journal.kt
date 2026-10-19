@@ -48,6 +48,8 @@ class Journal private constructor(
     /** The page size and page count of the caches of the originals that saving writes. */
     val pageSize: Int,
     val maxPages: Int,
+    /** Opens each file that saving writes, to read as the document's newest original. */
+    internal val openSaved: (Path) -> ByteSource,
     private val log: FileChannel,
     private var logSize: Long,
     private val addFile: FileChannel,
@@ -168,8 +170,15 @@ class Journal private constructor(
         }
     }
 
-    /** Flushes on the journal's own background thread. */
-    fun flushInBackground(): Future<*> = executor.submit { flush() }
+    /** Flushes on the journal's own background thread, passing a failure to [onFailed] as well as to the future. */
+    fun flushInBackground(onFailed: (IOException) -> Unit = {}): Future<*> = executor.submit {
+        try {
+            flush()
+        } catch (e: IOException) {
+            onFailed(e)
+            throw e
+        }
+    }
 
     /** Flushes and releases the journal's files, leaving them for a later [recover]. */
     override fun close() {
@@ -216,19 +225,29 @@ class Journal private constructor(
         private const val SAVE_END = 6
         private const val SAVED = 7
 
-        /** Whether [directory] holds a journal, which [recover] replays. */
-        fun exists(directory: Path): Boolean = Files.isRegularFile(directory.resolve(LOG))
+        /** Whether [directory] holds a journal, which [recover] replays. A journal never flushed holds nothing, and does not count. */
+        fun exists(directory: Path): Boolean {
+            val log = directory.resolve(LOG)
+            return Files.isRegularFile(log) && Files.size(log) > 0
+        }
 
         /**
          * Starts a journal in [directory], replacing any journal already there, for a document read from the file with
-         * [identity]. Creates the directory if it is missing. Pass it to the [Document] it records.
+         * [identity]. Creates the directory if it is missing. Pass it to the [Document] it records. [openSaved] opens the files
+         * that saving writes, which become the document's originals, so that the app can read them as it reads the file.
          */
-        fun create(directory: Path, identity: OriginalIdentity, pageSize: Int = PageCache.DEFAULT_PAGE_SIZE, maxPages: Int = 64): Journal {
+        fun create(
+            directory: Path,
+            identity: OriginalIdentity,
+            pageSize: Int = PageCache.DEFAULT_PAGE_SIZE,
+            maxPages: Int = 64,
+            openSaved: (Path) -> ByteSource = { FileChannelByteSource.open(it) },
+        ): Journal {
             Files.createDirectories(directory)
             Files.list(directory).use { files -> files.toList() }.forEach { Files.deleteIfExists(it) }
             val journal =
                 Journal(
-                    directory, identity, pageSize, maxPages,
+                    directory, identity, pageSize, maxPages, openSaved,
                     openChannel(directory.resolve(LOG)), 0, openChannel(directory.resolve(ADD)), 0,
                     AppendFile(directory.resolve(ARCHIVE)), 1,
                 )
@@ -244,14 +263,15 @@ class Journal private constructor(
          *
          * Until the document's first save, its original is the file it was opened from, which [openOriginal] opens given the
          * identity the journal recorded. The app should compare that identity with the file's current one first, since the
-         * journal's edits are positions in the file as it was. After a save the original is one of the journal's own files, and
-         * [openOriginal] is not called.
+         * journal's edits are positions in the file as it was. After a save the original is one of the journal's own files, which
+         * [openSaved] opens as [create]'s does, and [openOriginal] is not called.
          */
         fun recover(
             directory: Path,
             pageSize: Int = PageCache.DEFAULT_PAGE_SIZE,
             maxPages: Int = 64,
             clock: () -> Long = ::monotonicMillis,
+            openSaved: (Path) -> ByteSource = { FileChannelByteSource.open(it) },
             openOriginal: (OriginalIdentity) -> ByteSource,
         ): Document {
             val logPath = directory.resolve(LOG)
@@ -272,7 +292,7 @@ class Journal private constructor(
             log.truncate(validEnd)
             val addFile = openChannel(addPath)
             val archive = AppendFile(directory.resolve(ARCHIVE))
-            val journal = Journal(directory, identity, pageSize, maxPages, log, validEnd, addFile, addLength, archive, 1)
+            val journal = Journal(directory, identity, pageSize, maxPages, openSaved, log, validEnd, addFile, addLength, archive, 1)
             try {
                 val source =
                     if (saves > 0) {

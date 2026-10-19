@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.rkeelan.rune.documents.DocumentFile
+import java.io.File
 import java.util.Locale
 
 /**
@@ -15,12 +16,15 @@ import java.util.Locale
  * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd open --es path /sdcard/Download/rune-test/10mb.md
  * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd cursor --el offset 1234
  * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd type --es text "hello world"
+ * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd flush
  * ```
  *
  * - `open`: opens `path` or `uri` at `offset` or `line`, as the launch extras do (see [launchFile]), and shows it once it is open.
  * - `cursor`: puts the cursor at byte `offset`, or at the start of zero-based `line` once the line index is complete.
  * - `type`: types `text` through the keyboard's connection, as a keyboard's commitText does.
- * - `dump`: the open documents, and the editor's version, selection, keyboard window, and the text around the cursor.
+ * - `flush`: writes to storage the journals of the open documents that have been edited, and waits for them.
+ * - `dump`: the open documents, the editor's version, selection, keyboard window, and the text around the cursor, and the
+ *   directories that hold journals, with the size of each.
  *
  * The reply is the broadcast's result data, which `am broadcast` prints, and is also logged with tag `Rune`. A process in the
  * stopped state, after installation or `am force-stop`, receives no broadcasts until the app is launched. The app must be in the
@@ -78,15 +82,23 @@ class DebugReceiver : BroadcastReceiver() {
             editor.describe()
         }
 
+        "flush" -> {
+            val edited = app.documents.open.filter { it.canUndo || it.canRedo }
+            edited.forEach { it.document.journal?.flush() }
+            "flushed ${edited.size} journals"
+        }
+
         "dump" -> buildString {
             for (document in app.documents.open) {
                 append("document ${document.name}: dirty=${document.dirty} changedOnDisk=${document.changedOnDisk} ")
                 append("save=${document.saveState} indexed=${"%.3f".format(Locale.ROOT, document.indexed)} lines=${document.lineCount} ")
                 append("pages=${document.pages.residentPages}\n")
             }
-            append("editor: ${app.editor?.describe() ?: "none"}")
+            append("editor: ${app.editor?.describe() ?: "none"}\n")
+            val journals = app.privateDir.listFiles().orEmpty().sortedBy { it.name }
+            append("journals: ${journals.joinToString { "${it.name} (${it.walk().filter(File::isFile).sumOf(File::length)} bytes)" }}")
         }
 
-        else -> "unknown command \"$command\"; the commands are open, cursor, type, and dump"
+        else -> "unknown command \"$command\"; the commands are open, cursor, type, flush, and dump"
     }
 }

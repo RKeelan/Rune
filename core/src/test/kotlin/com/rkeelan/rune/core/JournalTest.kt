@@ -4,14 +4,18 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.ExecutionException
 import kotlin.random.Random
 
 /**
@@ -334,5 +338,65 @@ class JournalTest {
         assertFalse(recovered.isModified)
         recovered.undo(0)
         assertEquals("", text(recovered.tree))
+    }
+
+    @Test
+    fun savedOriginalsOpenThroughTheAppsOpener() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val opened = ArrayList<Path>()
+        val openSaved = { path: Path ->
+            opened.add(path)
+            openSource(path)
+        }
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages, openSaved)
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes(" one"), 5)
+        val save = document.beginSave()
+        assertTrue(save.write())
+        document.finishSave(save)
+        assertEquals(listOf(save.file), opened)
+        assertSame(sources.last(), document.buffers.original!!.cache.source)
+        journal.close()
+
+        opened.clear()
+        val recovered = Journal.recover(directory, pageSize, maxPages, openSaved = openSaved) { error("Not needed") }
+        documents.add(recovered)
+        assertEquals(listOf(save.file), opened)
+        assertEquals("start one", text(recovered.tree))
+    }
+
+    @Test
+    fun aJournalNeverFlushedHoldsNothingToRecover() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes("!"), 5)
+        assertFalse(Journal.exists(directory))
+        journal.flush()
+        assertTrue(Journal.exists(directory))
+    }
+
+    @Test
+    fun aFailedBackgroundFlushIsReported() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val journal = Journal.create(root.resolve("journal"), identity(file), pageSize, maxPages)
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes("!"), 5)
+        // A log that can no longer be written, as on failing storage.
+        val log = Journal::class.java.getDeclaredField("log")
+        log.isAccessible = true
+        (log.get(journal) as FileChannel).close()
+        val failures = ArrayList<IOException>()
+        val flushed = journal.flushInBackground { failures.add(it) }
+        assertThrows(ExecutionException::class.java) { flushed.get() }
+        assertEquals(1, failures.size)
     }
 }

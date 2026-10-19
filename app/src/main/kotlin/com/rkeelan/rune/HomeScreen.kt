@@ -96,7 +96,8 @@ fun HomeRoute(
     onNew: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    val offer = closing.closed
+    // An offer to undo closing a document that has since been opened again is moot.
+    val offer = closing.closed?.takeIf { it.document !in documents.open }
     if (offer != null) {
         LaunchedEffect(offer) {
             delay(UNDO_MILLIS)

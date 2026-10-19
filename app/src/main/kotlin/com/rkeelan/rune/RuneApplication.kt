@@ -24,14 +24,15 @@ class RuneApplication : Application() {
     /** The editor view on screen, if any, for the debug receiver. */
     var editor: EditorView? = null
 
+    /** Where open documents keep their journals and the private copies saving makes. */
+    val privateDir: File get() = File(filesDir, "documents")
+
     override fun onCreate() {
         super.onCreate()
         val io = Executors.newSingleThreadExecutor { Thread(it, "io").apply { isDaemon = true } }
-        val privateDir = File(filesDir, "documents")
-        // Private copies made by saving in an earlier process, whose documents are no longer open. Queued first, so that it
-        // runs before any save in this process makes a copy.
-        io.execute { privateDir.deleteRecursively() }
         val host = DocumentHost(Handler(Looper.getMainLooper()), io, privateDir)
+        // What an earlier process left without a journal to recover. Queued first, so that it runs before any document opens.
+        io.execute { host.removeUnusedDirectories() }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), io))
         runeLog("application created (+${sinceProcessStart()} ms)")
     }
