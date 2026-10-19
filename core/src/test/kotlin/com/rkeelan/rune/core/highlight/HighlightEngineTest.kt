@@ -135,6 +135,19 @@ class HighlightEngineTest {
     }
 
     @Test
+    fun aRequestWithinTheLastIsExact() {
+        val d = doc("```\n" + document(5000))
+        d.engine.settle(Long.MAX_VALUE)
+        assertTrue(d.engine.highlight(lineStart(d.text, 4000), 50)!!.exact)
+        // The nearest state known before line 4010 is the line kept from the request before, not a checkpoint.
+        val within = lineStart(d.text, 4010)
+        assertTrue(d.engine.canBeExact(within))
+        val again = d.engine.highlight(within, 10)!!
+        assertTrue(again.exact)
+        assertEquals(describe(reference(d.tree, within, 10)), describe(again.lines))
+    }
+
+    @Test
     fun resetForgetsEverything() {
         val d = doc(document(100))
         d.engine.highlight(0, 50)

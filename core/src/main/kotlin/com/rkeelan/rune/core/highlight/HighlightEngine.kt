@@ -115,7 +115,7 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
     fun highlight(start: Long, count: Int, cancelled: () -> Boolean = { false }): HighlightResult? {
         require(start in 0..version.length) { "Line start $start is outside the document" }
         val from = verifiedFloor(start)
-        if (from >= 0 && start - entryOffset(from) <= MAX_GAP_PAGES * pageSize) {
+        if (from != NO_ENTRY && start - entryOffset(from) <= MAX_GAP_PAGES * pageSize) {
             val lines = walk(entryOffset(from), entryState(from), start, count + 1, Long.MAX_VALUE, false, cancelled, cached = true) ?: return null
             window = lines
             return build(start, lines, count, exact = true)
@@ -127,7 +127,7 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
     /** Whether a request at [start] would now be exact. */
     fun canBeExact(start: Long): Boolean {
         val from = verifiedFloor(start)
-        return from >= 0 && start - entryOffset(from) <= MAX_GAP_PAGES * pageSize
+        return from != NO_ENTRY && start - entryOffset(from) <= MAX_GAP_PAGES * pageSize
     }
 
     /** Whether background work remains: edits whose effect is not yet known, or the rest of the document to checkpoint. */
@@ -251,7 +251,7 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
         val near = floorAny(start)
         var state = if (start == 0L) LineState.START else LineState.NONE
         var pos = start
-        if (near >= 0 && start - entryOffset(near) <= MAX_GAP_PAGES * pageSize) {
+        if (near != NO_ENTRY && start - entryOffset(near) <= MAX_GAP_PAGES * pageSize) {
             // A state from before an edit, close by, is a better guess than none.
             pos = entryOffset(near)
             state = entryState(near)
@@ -314,7 +314,8 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
         return sink.toArray()
     }
 
-    // Entries are checkpoints and window lines together: a checkpoint's index, or -2 minus a window line's index.
+    // Entries are checkpoints and window lines together: a checkpoint's index, or -2 minus a window line's index. NO_ENTRY is
+    // neither.
 
     private fun entryOffset(e: Int): Long = if (e >= 0) cpOffset[e] else window[-2 - e].start
 
@@ -411,5 +412,7 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
     private companion object {
         // A request lexes at most this many pages before its first line; further than that, it assumes the state.
         const val MAX_GAP_PAGES = 2
+
+        const val NO_ENTRY = -1
     }
 }
