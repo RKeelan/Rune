@@ -148,6 +148,21 @@ class HighlightEngineTest {
     }
 
     @Test
+    fun anEditAheadOfThePassSettlesPastALineLongerThanTheBudget() {
+        val d = doc(document(200) + "a".repeat(20_000) + "\n" + document(200))
+        d.engine.highlight(0, 10)
+        val end = lineStart(d.text, 388)
+        d.replace(end.toInt() + 3, 0, "x")
+        var slices = 0
+        while (d.engine.hasWork && slices < 1000) {
+            d.engine.advance(4096)
+            slices++
+        }
+        assertFalse("still working after $slices slices", d.engine.hasWork)
+        assertEquals(describe(reference(d.tree, end, 10)), describe(d.engine.highlight(end, 10)!!.lines))
+    }
+
+    @Test
     fun resetForgetsEverything() {
         val d = doc(document(100))
         d.engine.highlight(0, 50)

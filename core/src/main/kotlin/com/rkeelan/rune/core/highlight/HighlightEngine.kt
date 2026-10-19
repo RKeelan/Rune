@@ -170,6 +170,7 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
         var unsettled = false
         var lexed = 0L
         var reachedEnd = false
+        var outOfBudget = false
         var wasCancelled = false
         while (true) {
             while (dirty.isNotEmpty() && dirty[0] < pos) {
@@ -186,7 +187,10 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
                 }
             }
             if (out.size >= collectCount && pos >= collectFrom) break
-            if (lexed >= budget) break
+            if (lexed >= budget) {
+                outOfBudget = true
+                break
+            }
             if (cancelled()) {
                 wasCancelled = true
                 break
@@ -237,9 +241,10 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
             // Everything to the end has been lexed from a correct state.
             dirty.clear()
             complete = true
-        } else if (unsettled || (!stopWhenSettled && collectCount == 0)) {
-            // Keep a checkpoint where lexing stopped, so that the next pass resumes there, and if the effect of an edit is still
-            // unknown, move its dirty point here: the states before are now correct.
+        } else if (unsettled || outOfBudget) {
+            // Keep a checkpoint where lexing stopped, so that the next pass resumes there even if the last line was longer than
+            // the budget, and if the effect of an edit is still unknown, move its dirty point here: the states before are now
+            // correct.
             setCheckpoint(pos, state)
             if (unsettled && (dirty.isEmpty() || dirty[0] != pos)) dirty.add(0, pos)
         }
