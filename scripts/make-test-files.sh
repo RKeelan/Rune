@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Markdown test files on the device under /sdcard/Download/rune-test, without pushing gigabytes over adb: only a ~250 KB
+# Builds Markdown test files on the device under /sdcard/Download/rune-test, without pushing gigabytes over adb: only a ~440 KB
 # seed crosses adb, and the device concatenates copies of it. The files mix short and long lines and non-ASCII text, and each
 # holds a 1 MB line; the 500 MB and larger files also hold a 20 MB line.
 #
@@ -11,7 +11,7 @@ dir=/sdcard/Download/rune-test
 export MSYS_NO_PATHCONV=1
 
 if [[ -z "${ANDROID_SERIAL:-}" ]]; then
-    echo "Set ANDROID_SERIAL to the emulator's serial, so that nothing lands on a phone." >&2
+    echo "Set ANDROID_SERIAL to the serial of the device to use, so that adb never picks one by itself." >&2
     exit 1
 fi
 

@@ -33,10 +33,11 @@ $env:ANDROID_SERIAL = "emulator-5554"
 
 ## Scripts
 
-`scripts/` drives the emulator over adb, and each script's header describes its use.
+`scripts/` drives the emulator or the phone over adb, and each script's header describes its use.
 
 * `make-test-files.sh` builds large Markdown test files on the device.
 * `measure-open.sh` times opening a file, and `measure-scroll.sh` drags the scrollbar through one.
+* `round.sh` runs a round of timings for one build: opening, scrolling, and typing. `summarise.py` pools the rounds by build, and `typing-frames.sh` shows the frame rate and each frame's work while typing. `common.sh` holds what `round.sh` and `typing-frames.sh` share.
 * `gboard.sh` taps Gboard's keys, and `glide.ps1` glide-types through the emulator console.
 
 ## Notes

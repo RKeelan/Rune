@@ -11,7 +11,7 @@ out="$1"
 mkdir -p "$out"
 
 if [[ -z "${ANDROID_SERIAL:-}" ]]; then
-    echo "Set ANDROID_SERIAL to the emulator's serial, so that nothing runs on a phone." >&2
+    echo "Set ANDROID_SERIAL to the serial of the device to use, so that adb never picks one by itself." >&2
     exit 1
 fi
 
