@@ -42,4 +42,4 @@ $env:ANDROID_SERIAL = "emulator-5554"
 
 ## Notes
 
-`state/todo.md` lists known issues and wishes, and `state/investigation.md` records completed investigations.
+`state/todo.md` lists known issues and wishes.

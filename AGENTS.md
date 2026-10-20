@@ -4,7 +4,7 @@ Rune is an Android text editor for Markdown and MDX, built to open very large fi
 
 ## Repository Guidance
 
-- `state/todo.md` lists known issues and wishes, and `state/investigation.md` records completed investigations. Keep them current if your change relies on them.
+- `state/todo.md` lists known issues and wishes. Keep it current if your change relies on it.
 - `:core` holds the storage and keyboard-window code, pure Kotlin. `:app` holds the editor view (`editor/`), the open documents and their files (`documents/`), and the Compose screens.
 - The editor view never reads storage on the main thread while it draws: it lays out inside `PagedSource.whileDrawing`, where a page not yet read throws `PageNotReadyException`, and lays out again when the page arrives. Code that reads the document to draw or move must go through the view's `reading` guard.
 - `README.md` describes the flavours and how to install `dev` and open files by path. Only `dev` reads the launch extras (`LaunchExtras.kt`) and answers the debug receiver (`app/src/dev/.../DebugReceiver.kt`), whose comments list the extras and commands.
