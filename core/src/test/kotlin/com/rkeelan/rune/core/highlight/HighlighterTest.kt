@@ -91,16 +91,20 @@ class HighlighterTest {
     }
 
     @Test
-    fun theBackgroundThreadRunsInsideAround() {
-        val inside = ThreadLocal.withInitial { false }
-        val tree = treeOf("# Title\n")
-        Highlighter(Dialect.MARKDOWN, tree) { run ->
-            inside.set(true)
-            run()
-        }.use { highlighter ->
-            val answeredInside = LinkedBlockingQueue<Boolean>()
-            highlighter.request(tree, 0, 1) { answeredInside.add(inside.get()) }
-            assertEquals(true, answeredInside.poll(10, TimeUnit.SECONDS))
+    fun lexingOnThroughTheDocumentKeepsNoPages() {
+        // Opened in a fence that the background pass must lex through to answer the last line exactly.
+        val text = "```\n" + "plain line of text that is code\n".repeat(80_000)
+        val cache = PageCache(MemorySource(text.toByteArray()), maxPages = 1000)
+        val tree = PieceTree(Buffers(OriginalBuffer(cache)))
+        val last = text.length - 32L
+        Highlighter(Dialect.MARKDOWN, tree).use { highlighter ->
+            val results = LinkedBlockingQueue<HighlightResult>()
+            highlighter.request(tree, last, 1) { results.add(it) }
+            var result = results.next()
+            while (!result.exact) result = results.next()
         }
+        // Only the pages that lexing the line asked for reads, from the start of its page, through the lexer's buffer.
+        val pages = text.length / PageCache.DEFAULT_PAGE_SIZE
+        assertTrue("${cache.pool.residentPages} of $pages pages kept", cache.pool.residentPages <= 6)
     }
 }

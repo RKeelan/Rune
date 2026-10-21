@@ -160,7 +160,7 @@ class EditorHighlightingTest {
     }
 
     @Test
-    fun `the highlighter lexes through the document without keeping the pages it reads`() {
+    fun `the highlighter lexes through the document keeping only the pages around the lines asked for`() {
         val text = "```\n" + (0 until 60_000).joinToString("") { "Line $it of code in a fence.\n" }
         val dir = folder.newFolder()
         val document = openFile(testDocuments(dir), dir, "long.md", text)
@@ -171,7 +171,8 @@ class EditorHighlightingTest {
         // Exact only once the background pass has reached the end, through the fence opened at the start.
         idleUntil("highlighting of the last line") { document.highlights()?.let { it.exact && it.lineAt(last) >= 0 } == true }
         assertTrue("${text.length / 65536} pages lexed", text.length / 65536 > 20)
-        assertEquals(kept, document.pages.residentPages)
+        // Those that lexing the last line reads, from the start of its page, through the lexer's buffer.
+        assertTrue("${document.pages.residentPages} pages kept, from $kept", document.pages.residentPages <= kept + 6)
     }
 
     @Test

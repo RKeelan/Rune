@@ -146,7 +146,8 @@ internal class AppendFile(val path: Path) : ByteSource {
 /**
  * An original that saving has moved out of the file it was read from. Each of [segments] maps a run of the original's bytes to
  * the same bytes in another source: the newer original, which holds those bytes the saved version kept, or the archive, which
- * holds the rest. Reading costs one lookup and one read of the target per run.
+ * holds the rest. Reading costs one lookup and one read of the target per run. It reads its targets around their caches, since
+ * the older original's own cache keeps what it reads, and a scan through it keeps nothing.
  */
 internal class VirtualByteSource(override val size: Long, private val segments: List<Segment>) : ByteSource {
     /** The bytes at [start] until start + length of the original are at [targetOffset] in [target]. */
@@ -164,7 +165,7 @@ internal class VirtualByteSource(override val size: Long, private val segments: 
         val segment = segments[lo]
         val inSegment = position - segment.start
         val n = minOf(length.toLong(), segment.length - inSegment).toInt()
-        segment.target.read(segment.targetOffset + inSegment, dst, offset, n)
+        segment.target.readThrough(segment.targetOffset + inSegment, dst, offset, n)
         return n
     }
 

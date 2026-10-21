@@ -3,10 +3,13 @@ package com.rkeelan.rune.documents
 import android.os.Handler
 import android.os.Looper
 import com.rkeelan.rune.core.Journal
+import com.rkeelan.rune.core.PageCache
+import com.rkeelan.rune.core.PageNotReadyException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -382,8 +385,8 @@ class SavingTest {
         type(large, 0, "edited ")
         large.flushJournal()
         waitFor("the journal to be flushed") { Journal.exists(large.document.journal!!.directory) }
-        // As the editor asks for the pages around the screen.
-        large.pages.request(1)
+        // As the editor asks for a page it draws.
+        assertThrows(PageNotReadyException::class.java) { PageCache.whileDrawing { large.document.buffers.original!!.cache.page(1) } }
         waitFor("the page to be read") { slow.waitingReads.get() == 2 }
 
         documents.close(large)

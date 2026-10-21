@@ -328,7 +328,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     internal fun installSave(base: PieceTree, plan: SavePlan, file: Path?, index: LineIndex?) {
         val journal = journal!!
         val source = if (file != null) journal.openSaved(file) else UnavailableSource(base.length)
-        val saved = OriginalBuffer(PageCache(source, journal.pageSize, journal.maxPages))
+        val saved = OriginalBuffer(PageCache(source, journal.pages))
         saved.index = index
         saved.file = file
         val old = plan.original

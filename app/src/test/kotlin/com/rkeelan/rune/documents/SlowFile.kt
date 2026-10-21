@@ -15,10 +15,10 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * [file] as a slow provider gives it. If [hangOpen], an open waits until [answer]; if [hangReads], so do reads of what it opened,
- * from [hangReadsFrom] on, and so does any read for which [hangRead] is true. A waiting read ignores an interrupt, as a read stuck in
- * a provider can, but [readInterrupted] records it. Closing what it opened waits for reads of it in flight to return, as closing a
- * `FileChannel` does.
+ * [file] as a slow provider gives it. If [hangOpen], an open waits until [answer]; if [hangReads], so do reads of what it opened
+ * that reach [hangReadsFrom], and so does any read for which [hangRead] is true. A waiting read ignores an interrupt, as a read
+ * stuck in a provider can, but [readInterrupted] records it. Closing what it opened waits for reads of it in flight to return, as
+ * closing a `FileChannel` does.
  * Once the file is open, [hangStamps], [hangWriteOpens], and [hangWrites] make asking for its stamp, opening it for writing, and
  * each write wait until [answer] as well. If [honoursCancel], a wait that is cancelled gives up at once, as a provider honouring
  * the cancellation signal does; a write never gives up.
@@ -152,7 +152,7 @@ class SlowFile(
                 reading++
             }
             try {
-                if ((hangReads && position >= hangReadsFrom) || hangRead(position)) {
+                if ((hangReads && position + length > hangReadsFrom) || hangRead(position)) {
                     waitingReads.incrementAndGet()
                     while (true) {
                         try {

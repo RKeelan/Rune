@@ -61,9 +61,8 @@ class JournalStatus(val modified: Boolean, val suspect: Boolean)
 class Journal private constructor(
     val directory: Path,
     identity: OriginalIdentity,
-    /** The page size and page count of the caches of the originals that saving writes. */
-    val pageSize: Int,
-    val maxPages: Int,
+    /** The pool that keeps the pages of the document's originals, those that saving writes among them. */
+    val pages: PagePool,
     /** Opens each file that saving writes, to read as the document's newest original. */
     internal val openSaved: (Path) -> ByteSource,
     private val log: FileChannel,
@@ -404,20 +403,20 @@ class Journal private constructor(
         /**
          * Starts a journal in [directory], replacing any journal already there, for a document read from the file with
          * [identity]. Creates the directory if it is missing. Pass it to the [Document] it records. [openSaved] opens the files
-         * that saving writes, which become the document's originals, so that the app can read them as it reads the file.
+         * that saving writes, which become the document's originals, so that the app can read them as it reads the file, and
+         * [pages] keeps their pages.
          */
         fun create(
             directory: Path,
             identity: OriginalIdentity,
-            pageSize: Int = PageCache.DEFAULT_PAGE_SIZE,
-            maxPages: Int = 64,
+            pages: PagePool = PagePool(),
             openSaved: (Path) -> ByteSource = { FileChannelByteSource.open(it) },
         ): Journal {
             Files.createDirectories(directory)
             Files.list(directory).use { files -> files.toList() }.forEach { Files.deleteIfExists(it) }
             val journal =
                 Journal(
-                    directory, identity, pageSize, maxPages, openSaved,
+                    directory, identity, pages, openSaved,
                     openChannel(directory.resolve(LOG)), 0, openChannel(directory.resolve(ADD)), 0,
                     AppendFile(directory.resolve(ARCHIVE)), 1,
                 )
@@ -441,12 +440,11 @@ class Journal private constructor(
          * A journal that records a copy of the file (see [Document.adoptCopy]) replays against the copy instead, the edits recorded
          * before the copy included, since it holds the same bytes. After a save, or with a copy, the original is one of the
          * journal's own files, which [openSaved] opens as [create]'s does, and [openOriginal] is not called. A copy that is missing
-         * or the wrong size throws [JournalException].
+         * or the wrong size throws [JournalException]. [pages] keeps the pages of every original.
          */
         fun recover(
             directory: Path,
-            pageSize: Int = PageCache.DEFAULT_PAGE_SIZE,
-            maxPages: Int = 64,
+            pages: PagePool = PagePool(),
             clock: () -> Long = ::monotonicMillis,
             openSaved: (Path) -> ByteSource = { FileChannelByteSource.open(it) },
             current: OriginalIdentity? = null,
@@ -489,7 +487,7 @@ class Journal private constructor(
             val archive = AppendFile(directory.resolve(ARCHIVE))
             // Only a journal that still reads the file can be replayed onto it as it now is.
             val onto = current?.takeIf { saves == 0 && copy == null && recorded.differsFrom(it) }
-            val journal = Journal(directory, identity, pageSize, maxPages, openSaved, log, validEnd, addFile, addLength, archive, 1)
+            val journal = Journal(directory, identity, pages, openSaved, log, validEnd, addFile, addLength, archive, 1)
             try {
                 val source =
                     when {
@@ -510,7 +508,7 @@ class Journal private constructor(
                             }
                         }
                     }
-                val buffers = Buffers(OriginalBuffer(PageCache(source, pageSize, maxPages)).also { it.file = copy })
+                val buffers = Buffers(OriginalBuffer(PageCache(source, pages)).also { it.file = copy })
                 readAdd(addPath, addLength, buffers.add)
                 val document = Document(buffers, clock, null)
                 document.attachForReplay(journal)

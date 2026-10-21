@@ -48,7 +48,7 @@ class StuckReadTest {
     /** A document reading [file], with a journal, as the app opens one: through a source closed once reads of it end. */
     private fun open(file: ByteSource): Document {
         val original = OriginalBuffer(PageCache(ClosesWhenIdle(file) { leftOpen += it }, pageSize, maxPages))
-        val journal = Journal.create(directory, OriginalIdentity("file", file.size, -1), pageSize, maxPages)
+        val journal = Journal.create(directory, OriginalIdentity("file", file.size, -1), PagePool(pageSize, maxPages))
         return Document(Buffers(original), { clock }, journal).also(documents::add)
     }
 
@@ -180,7 +180,7 @@ class StuckReadTest {
         val copy = Files.createDirectory(root.resolve("copy"))
         Files.list(directory).use { it.toList() }.forEach { Files.copy(it, copy.resolve(it.fileName)) }
         val recovered =
-            Journal.recover(copy, pageSize, maxPages) {
+            Journal.recover(copy, PagePool(pageSize, maxPages)) {
                 fail("The file was read")
                 error("")
             }.also(documents::add)

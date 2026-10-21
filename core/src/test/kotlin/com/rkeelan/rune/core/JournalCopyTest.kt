@@ -47,7 +47,7 @@ class JournalCopyTest {
     /** Opens [file], holding [initial], with a journal, as the app does. */
     private fun open(initial: String): Document {
         Files.write(file, bytes(initial))
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         return Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal).also(documents::add)
     }
 
@@ -66,7 +66,7 @@ class JournalCopyTest {
     }
 
     /** Recovers the journal in [from], failing if replaying it reads the file. */
-    private fun recoverWithoutFile(from: Path = directory): Document = Journal.recover(from, pageSize, maxPages) {
+    private fun recoverWithoutFile(from: Path = directory): Document = Journal.recover(from, PagePool(pageSize, maxPages)) {
         fail("The file was read")
         error("")
     }.also(documents::add)
@@ -120,7 +120,7 @@ class JournalCopyTest {
             val copy = Files.createTempDirectory(root, "cut")
             Files.list(directory).use { it.toList() }.forEach { Files.copy(it, copy.resolve(it.fileName)) }
             FileChannel.open(copy.resolve("log"), StandardOpenOption.WRITE).use { it.truncate(cut) }
-            val recovered = Journal.recover(copy, pageSize, maxPages) { openSource(file) }.also(documents::add)
+            val recovered = Journal.recover(copy, PagePool(pageSize, maxPages)) { openSource(file) }.also(documents::add)
             assertEquals("cut at $cut", "hello big world\n", text(recovered))
             val left = Files.list(copy).use { files -> files.toList() }.filter { it.fileName.toString().startsWith("original-") }
             assertEquals("the copy no record names is deleted", emptyList<Path>(), left)
@@ -157,7 +157,7 @@ class JournalCopyTest {
         assertThrows(IOException::class.java) { document.adoptCopy(copy) }
         edit(document, 5, 0, " big")
         document.journal!!.flush()
-        val recovered = Journal.recover(directory, pageSize, maxPages) { openSource(file) }.also(documents::add)
+        val recovered = Journal.recover(directory, PagePool(pageSize, maxPages)) { openSource(file) }.also(documents::add)
         assertEquals("hello big world\n", text(recovered))
     }
 

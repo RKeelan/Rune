@@ -96,7 +96,8 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
 
     /**
      * Writes [file] and the archive, reporting the bytes done of [bytesNeeded] to [progress]. Returns false, having removed what
-     * it wrote, if [cancelled] becomes true or the save is stopped first. Call it from a background thread.
+     * it wrote, if [cancelled] becomes true or the save is stopped first. Call it from a background thread. It reads the document
+     * around the page caches, keeping none of the pages it reads, which would evict those around the screen.
      */
     fun write(progress: (Long, Long) -> Unit = { _, _ -> }, cancelled: () -> Boolean = { false }): Boolean {
         check(!isWritten) { "The save is already written" }
@@ -112,13 +113,13 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
             val chunk = ByteArray(1 shl 20)
             var done = 0L
             FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { channel ->
-                val index = LineIndex(journal.pageSize, version.length)
+                val index = LineIndex(journal.pages.pageSize, version.length)
                 val counter = index.Counter()
                 var position = 0L
                 while (position < version.length) {
                     if (cancelled() || stopped) return false
                     val n = minOf(chunk.size.toLong(), version.length - position).toInt()
-                    version.read(position, chunk, 0, n)
+                    version.readThrough(position, chunk, 0, n)
                     counter.accept(chunk, 0, n)
                     val buffer = ByteBuffer.wrap(chunk, 0, n)
                     var at = position
@@ -138,7 +139,7 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                 while (position < run[0] + run[1]) {
                     if (cancelled()) return false
                     val n = minOf(chunk.size.toLong(), run[0] + run[1] - position).toInt()
-                    original!!.read(position, chunk, 0, n)
+                    original!!.readThrough(position, chunk, 0, n)
                     synchronized(archive) {
                         if (stopped) return false
                         archive.append(chunk, 0, n)

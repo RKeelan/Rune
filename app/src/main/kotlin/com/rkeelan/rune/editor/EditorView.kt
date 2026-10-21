@@ -43,6 +43,8 @@ import androidx.core.graphics.withTranslation
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
+import com.rkeelan.rune.core.PageCache
+import com.rkeelan.rune.core.PageNotReadyException
 import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.core.Utf8
 import com.rkeelan.rune.documents.DocumentListener
@@ -181,6 +183,10 @@ class EditorView(context: Context) :
     var windowMovesMade = 0
         private set
 
+    /** How many times laying out stopped at a page not yet read, for the debug receiver. */
+    var pagesNotReady = 0L
+        private set
+
     private var lastToolType = MotionEvent.TOOL_TYPE_FINGER
     private var draggingThumb = false
     private var thumbGrab = 0f
@@ -257,10 +263,11 @@ class EditorView(context: Context) :
      * yet read, or a read that fails, ends the block early and returns [fallback]; the editor draws what it has so far.
      */
     private inline fun <T> reading(fallback: T, crossinline block: () -> T): T {
-        val pages = open?.pages ?: return fallback
+        if (open == null) return fallback
         return try {
-            pages.whileDrawing { block() }
+            PageCache.whileDrawing { block() }
         } catch (_: PageNotReadyException) {
+            pagesNotReady++
             fallback
         } catch (e: IOException) {
             open?.onChangedOnDisk("read failed: $e")
@@ -1423,6 +1430,6 @@ class EditorView(context: Context) :
             }
         return "version=${doc.revision} length=${doc.length} pieces=${tree.pieceCount} cursor=$selectionEnd selection=$selectionStart..$selectionEnd " +
             "anchor=${anchor.start}/${anchor.row}/${anchor.pixel} window=${imeWindow.start}+${imeEditable.length} windowMoves=$windowMovesMade " +
-            "highlights=${open?.highlights() ?: "none"} text=$around"
+            "notReady=$pagesNotReady highlights=${open?.highlights() ?: "none"} text=$around"
     }
 }

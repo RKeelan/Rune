@@ -50,7 +50,7 @@ class ReplayOntoTest {
 
     private fun open(initial: String): Document {
         Files.write(file, bytes(initial))
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         return Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal).also(documents::add)
     }
 
@@ -62,7 +62,7 @@ class ReplayOntoTest {
     /** Recovers the journal as the app does on opening the file, which passes the file's identity now. */
     private fun recover(): Document {
         documents.forEach { runCatching { it.abandon() } }
-        return Journal.recover(directory, pageSize, maxPages, current = identity(file)) { openSource(file) }.also(documents::add)
+        return Journal.recover(directory, PagePool(pageSize, maxPages), current = identity(file)) { openSource(file) }.also(documents::add)
     }
 
     private fun undoAll(document: Document): String {
@@ -180,7 +180,7 @@ class ReplayOntoTest {
         recovered.journal!!.flush()
         change("gone\n")
 
-        val again = Journal.recover(directory, pageSize, maxPages, current = identity(file)) {
+        val again = Journal.recover(directory, PagePool(pageSize, maxPages), current = identity(file)) {
             fail("The file was read")
             error("")
         }

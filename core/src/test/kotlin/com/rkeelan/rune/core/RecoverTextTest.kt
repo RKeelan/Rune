@@ -41,7 +41,7 @@ class RecoverTextTest {
 
     private fun open(initial: String): Document {
         Files.write(file, bytes(initial))
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         val source = FileChannelByteSource.open(file).also(sources::add)
         return Document(Buffers(OriginalBuffer(PageCache(source, pageSize, maxPages))), { clock }, journal).also(documents::add)
     }

@@ -22,15 +22,14 @@ import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.OriginalIdentity
 import com.rkeelan.rune.core.PageCache
+import com.rkeelan.rune.core.PagePool
 import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
 import com.rkeelan.rune.core.highlight.Dialect
 import com.rkeelan.rune.core.highlight.Highlighter
-import com.rkeelan.rune.core.readFully
 import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.editor.Highlights
-import com.rkeelan.rune.editor.PagedSource
 import com.rkeelan.rune.runeLog
 import java.io.File
 import java.io.IOException
@@ -192,10 +191,10 @@ class FoundJournal(val key: String, val directory: File, val recovered: String? 
  * An open document: its file, the text as edited, and what the screens show about it. It lives in the app's [Documents], not in
  * the screen that shows it, so it stays open, with its edits and undo history, when the editor is left for Home.
  *
- * The document reads its original through a [PagedSource], which reads pages on a background thread, under a [PageCache]. Its
- * edits, undos, and saves are recorded in a [Journal], kept in a directory of its own in [DocumentHost.privateDir] and written to
- * storage after each pause in typing and when the app goes to the background, so that opening the file after the app was killed
- * brings them back. Saving writes the text to a private copy, which becomes the original, and then copies it to the file. The
+ * The document reads its originals through [PageCache]s, which keep their pages in the document's [pages], and read the pages
+ * the editor asks for while it draws on a background thread. Its edits, undos, and saves are recorded in a [Journal], kept in a
+ * directory of its own in [DocumentHost.privateDir] and written to storage after each pause in typing and when the app goes to
+ * the background, so that opening the file after the app was killed brings them back. Saving writes the text to a private copy, which becomes the original, and then copies it to the file. The
  * document, its undo history, and its journal last until it is closed.
  */
 @Stable
@@ -222,8 +221,29 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     private var fileThread: ExecutorService = host.fileThread(name)
     private val journalDir = host.journalDirectory(key)
 
-    var pages: PagedSource = pagedSource(raw)
-        private set
+    /** Coalesces arrivals, so that many pages read together lay the editor out once. */
+    private val arrivalPosted = AtomicBoolean(false)
+
+    /**
+     * The pages of the document's originals kept in memory. The pages the editor asks for while it draws are read on [reader], and
+     * a read of the newest original that fails is taken for the file having changed on disk.
+     */
+    val pages =
+        PagePool(
+            reader = reader,
+            onArrived = {
+                if (arrivalPosted.compareAndSet(false, true)) {
+                    host.main.post {
+                        arrivalPosted.set(false)
+                        if (!released) listener?.onPagesArrived()
+                    }
+                }
+            },
+            onFailed = { cache, e -> host.main.post { if (!released && cache === document.buffers.original?.cache) onChangedOnDisk("read failed: $e") } },
+        )
+
+    /** The file the document was opened from, read until a copy of it or a save makes a file of Rune's own its original. */
+    private val fileSource: ByteSource = closesWhenIdle(raw)
 
     /**
      * Whether the document reads the file it was opened from, as it does until a copy made on opening (see [startCopy]) or a save
@@ -260,10 +280,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     private val dialect: Dialect? = Dialect.forFileName(file.typeName)
 
     /**
-     * Highlights the document on a thread of its own until [release]. Its reads keep none of the pages they read, since lexing
-     * on through the document while idle would otherwise evict those around the screen.
+     * Highlights the document on a thread of its own until [release]. Lexing the lines around the screen keeps the pages it reads,
+     * and lexing on through the document while idle keeps none, since it would otherwise evict those around the screen.
      */
-    private val highlighter: Highlighter? = dialect?.let { Highlighter(it, document.tree) { run -> PagedSource.whileScanning(run) } }
+    private val highlighter: Highlighter? = dialect?.let { Highlighter(it, document.tree) }
 
     /** The highlighting known for the current version, around where the editor last asked for it. */
     private var highlights: Highlights? = null
@@ -323,8 +343,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val directory = journalDir.toPath()
         if (Journal.exists(directory)) recover(raw, directory)?.let { return it }
         val identity = OriginalIdentity(key, raw.size, stamp?.lastModified ?: -1)
-        val journal = Journal.create(directory, identity, maxPages = CACHE_PAGES, openSaved = ::openSaved)
-        return Document(Buffers(OriginalBuffer(PageCache(pages, maxPages = CACHE_PAGES))), journal = journal)
+        val journal = Journal.create(directory, identity, pages, openSaved = ::openSaved)
+        return Document(Buffers(OriginalBuffer(PageCache(fileSource, pages))), journal = journal)
     }
 
     /**
@@ -335,11 +355,15 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     private fun recover(raw: ByteSource, directory: Path): Document? {
         val started = SystemClock.elapsedRealtime()
         val opened = ArrayList<ByteSource>()
+        var readsTheFile = false
         val document =
             try {
                 // A file changed since the journal last read it has the journal replayed onto it as it now is.
                 val current = OriginalIdentity(key, raw.size, stamp?.lastModified ?: -1)
-                Journal.recover(directory, maxPages = CACHE_PAGES, openSaved = { openSaved(it).also(opened::add) }, current = current) { pages }
+                Journal.recover(directory, pages, openSaved = { openSaved(it).also(opened::add) }, current = current) {
+                    readsTheFile = true
+                    fileSource
+                }
             } catch (e: Exception) {
                 opened.forEach { runCatching { it.close() } }
                 val kept = File(journalDir.parentFile, "${journalDir.name}${DocumentHost.KEPT}${System.currentTimeMillis()}")
@@ -359,10 +383,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val now = stamp
         stamp = document.journal!!.identity.toStamp()
         // After a save, or once the file has been copied, the original is a file in the journal's directory, and the file is not read.
-        val current = document.buffers.original?.cache?.source
-        if (current is PagedSource && current !== pages) {
-            pages.close()
-            pages = current
+        if (!readsTheFile) {
+            fileSource.close()
             readsFile = false
             if (now != null && stamp?.differsFrom(now) == true) fileChanged = true
         }
@@ -374,8 +396,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         return document
     }
 
-    /** Opens a file that saving wrote, which becomes the original, to read through a [PagedSource] as the file itself is read. */
-    private fun openSaved(path: Path): ByteSource = pagedSource(FileChannelByteSource.open(path))
+    /** Opens a file that saving wrote, which becomes the original, to read as the file itself is read. */
+    private fun openSaved(path: Path): ByteSource = closesWhenIdle(FileChannelByteSource.open(path))
 
     /** Reads, on the calling thread, the pages the editor needs to show [position]'s first screen. Called before it is shown. */
     internal fun loadFirstScreen() {
@@ -495,7 +517,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     fun onChangedOnDisk(why: String) {
         if (changedOnDisk) return
         runeLog("file changed on disk: $name: $why")
-        pages.stop()
+        document.buffers.original?.cache?.stop()
         indexCancelled = true
         changedOnDisk = true
         listener?.onChangedOnDisk()
@@ -536,19 +558,19 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      */
     internal fun startCopy() {
         if (!readsFile || released || changedOnDisk || copying != null) return
-        val source = pages
-        if (source.size > host.copyLimit) return
+        val file = document.buffers.original?.cache ?: return
+        if (file.size > host.copyLimit) return
         val journal = document.journal ?: return
         val attempt = CopyAttempt(journal.newCopyFile(), stamp)
         copying = attempt
-        host.opens.execute { copy(attempt, source, journal) }
+        host.opens.execute { copy(attempt, file, journal) }
     }
 
     /**
-     * Writes [attempt]'s copy of [source], the file, into [journal]'s directory, and checks the file's stamp afterwards. Runs on a
-     * thread of its own.
+     * Writes [attempt]'s copy of the file, which [source] reads, into [journal]'s directory, and checks the file's stamp
+     * afterwards. Runs on a thread of its own.
      */
-    private fun copy(attempt: CopyAttempt, source: PagedSource, journal: Journal) {
+    private fun copy(attempt: CopyAttempt, source: PageCache, journal: Journal) {
         if (attempt.isCancelled) return
         val size = source.size
         val free = journal.usableSpace
@@ -560,10 +582,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val started = SystemClock.elapsedRealtime()
         val written =
             try {
-                // Reads the whole file, so it keeps none of the pages it reads, which would evict those around the screen.
-                PagedSource.whileScanning { writeCopy(attempt, source) }
+                writeCopy(attempt, source)
             } catch (e: IOException) {
-                // A read of the file that failed also reports the file as changed, through the source.
+                // A read of the file that failed also reports the file as changed, through the cache.
                 runeLog("copy of $name failed: $e")
                 false
             }
@@ -581,8 +602,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         host.main.post { adoptCopy(attempt, now, millis) }
     }
 
-    /** Writes the copy, forced to storage. Returns false once [attempt] is cancelled. */
-    private fun writeCopy(attempt: CopyAttempt, source: PagedSource): Boolean {
+    /**
+     * Writes the copy, forced to storage. Returns false once [attempt] is cancelled. It reads the whole file, so it keeps none of
+     * the pages it reads, which would evict those around the screen.
+     */
+    private fun writeCopy(attempt: CopyAttempt, source: PageCache): Boolean {
         if (attempt.isCancelled) return false
         FileChannel.open(attempt.target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { channel ->
             val chunk = ByteArray(1 shl 20)
@@ -590,7 +614,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             while (position < source.size) {
                 if (attempt.isCancelled) return false
                 val n = minOf(chunk.size.toLong(), source.size - position).toInt()
-                readFully(source, position, chunk, 0, n)
+                source.readThrough(position, chunk, 0, n)
                 val buffer = ByteBuffer.wrap(chunk, 0, n)
                 var at = position
                 while (buffer.hasRemaining()) at += channel.write(buffer, at)
@@ -619,7 +643,6 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             if (changed) onChangedOnDisk("stamp $before is now $now, after copying")
             return
         }
-        val old = pages
         try {
             document.adoptCopy(attempt.target)
         } catch (e: IOException) {
@@ -627,15 +650,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             discardCopy(attempt)
             return
         }
-        (document.buffers.original?.cache?.source as? PagedSource)?.let {
-            it.takePages(old)
-            pages = it
-        }
         readsFile = false
-        // Pages the editor asked the file for and has yet to receive are asked of the copy instead.
+        // Pages the editor asked for and has yet to receive are read from the copy, if the file's reader has not begun them.
         listener?.onPagesArrived()
         val from = if (key.startsWith("content:")) key.toUri().authority else "path"
-        runeLog("copy name=$name bytes=${old.size} ms=$millis from=$from")
+        runeLog("copy name=$name bytes=${document.buffers.original?.size} ms=$millis from=$from")
         // So that the journal records the copy, once it has edits to keep.
         flushJournal()
     }
@@ -739,8 +758,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                         return@execute
                     }
                     val progress = Progress(attempt, 0f)
-                    // Reads the whole document, so it keeps none of the pages it reads, which would evict those around the screen.
-                    PagedSource.whileScanning { save.write(progress = progress::report, cancelled = { attempt.isCancelled }) }
+                    save.write(progress = progress::report, cancelled = { attempt.isCancelled })
                 } catch (e: IOException) {
                     runeLog("save failed: $name: $e")
                     failed(attempt, "Could not save: ${e.message}")
@@ -779,7 +797,6 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         document.finishSave(save)
         attempt.begun = null
         attempt.finished = save
-        (document.buffers.original?.cache?.source as? PagedSource)?.let { pages = it }
         readsFile = false
         onEdited(hasSelection)
         listener?.onPagesArrived()
@@ -896,28 +913,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         fileThread = host.fileThread(name)
     }
 
-    private fun pagedSource(source: ByteSource): PagedSource {
-        lateinit var paged: PagedSource
-        // Coalesces arrivals, so that many pages read together lay the editor out once.
-        val arrivalPosted = AtomicBoolean(false)
-        // Closing a file whose provider has stopped answering a read would wait for that read, so it is closed once reads end.
-        val closing = ClosesWhenIdle(source) { reads -> runeLog("source of $name left open, to close when its reads in flight return: reads=$reads") }
-        paged =
-            PagedSource(
-                closing,
-                reader,
-                onArrived = {
-                    if (arrivalPosted.compareAndSet(false, true)) {
-                        host.main.post {
-                            arrivalPosted.set(false)
-                            if (paged === pages) listener?.onPagesArrived()
-                        }
-                    }
-                },
-                onFailed = { e -> host.main.post { if (paged === pages) onChangedOnDisk("read failed: $e") } },
-            )
-        return paged
-    }
+    /** [source], closed once no read of it is in flight, since closing a file whose provider has stopped answering a read waits for it. */
+    private fun closesWhenIdle(source: ByteSource): ByteSource =
+        ClosesWhenIdle(source) { reads -> runeLog("source of $name left open, to close when its reads in flight return: reads=$reads") }
 
     /**
      * Builds the line index of the document's newest original on a thread of its own. It keeps none of the pages it reads, so as
@@ -933,15 +931,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             var reported = 0L
             val built =
                 try {
-                    PagedSource.whileScanning {
-                        original.buildIndex(progress = { done ->
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - reported > 250) {
-                                reported = now
-                                host.main.post { indexed = (done.toDouble() / maxOf(1L, size)).toFloat() }
-                            }
-                        }, cancelled = { indexCancelled })
-                    }
+                    original.buildIndex(progress = { done ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - reported > 250) {
+                            reported = now
+                            host.main.post { indexed = (done.toDouble() / maxOf(1L, size)).toFloat() }
+                        }
+                    }, cancelled = { indexCancelled })
                 } catch (e: IOException) {
                     host.main.post { if (!released) onChangedOnDisk("line index read failed: $e") }
                     false
@@ -1012,7 +1008,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         highlighter?.close()
         // Pages asked for are not read. The reader is not interrupted, which would close the file's channel on this thread, and so
         // wait for any read of it stuck in its provider.
-        pages.stop()
+        pages.close()
         reader.shutdown()
     }
 
@@ -1030,9 +1026,6 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     companion object {
-        /** Pages held by the document's [PageCache], above the [PagedSource]'s 64. */
-        const val CACHE_PAGES = 16
-
         private val MARKDOWN = setOf("md", "mdx", "markdown")
 
         fun isMarkdown(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in MARKDOWN

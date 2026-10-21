@@ -173,6 +173,16 @@ def main(results):
             if m:
                 for ms, n in re.findall(r"(\d+)ms=(\d+)", m.group(1)):
                     scroll_hist[label][int(ms)] += int(n)
+            counts = []
+            for name in ("scroll-dump-before.txt", "scroll-dump-after.txt"):
+                f = d / name
+                m = f.exists() and re.search(r"notReady=(\d+)", f.read_text(errors="replace"))
+                counts.append(int(m.group(1)) if m else None)
+            if None not in counts:
+                stats["not ready"] = counts[1] - counts[0]
+            m = d / "scroll-meminfo.txt"
+            if m.exists():
+                stats["memory"] = meminfo(m.read_text(errors="replace"))
             scroll_rounds[label].append((d.name, stats))
             issues += problems(
                 (d / "scroll-logcat.txt").read_text(errors="replace"),
@@ -253,7 +263,9 @@ def main(results):
                 f"missed vsync {s.get('Number Missed Vsync')} slow UI {s.get('Number Slow UI thread')} "
                 f"deadline missed {s.get('Number Frame deadline missed')}/"
                 f"{s.get('Number Frame deadline missed (legacy)')} "
-                f"high input latency {s.get('Number High input latency')}"
+                f"high input latency {s.get('Number High input latency')} "
+                f"not ready {s.get('not ready')} "
+                + " ".join(f"{k} {v:.1f} MB" for k, v in s.get("memory", {}).items())
             )
 
     print()

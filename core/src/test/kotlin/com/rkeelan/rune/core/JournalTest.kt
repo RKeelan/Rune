@@ -120,7 +120,7 @@ class JournalTest {
         val copy = Files.createTempDirectory(root, "copy")
         Files.list(directory).use { it.toList() }.forEach { Files.copy(it, copy.resolve(it.fileName)) }
         val document =
-            Journal.recover(copy, pageSize, maxPages) {
+            Journal.recover(copy, PagePool(pageSize, maxPages)) {
                 assertTrue("The original was read after a save", expectOriginalRead)
                 openSource(file)
             }
@@ -136,7 +136,7 @@ class JournalTest {
         Files.write(file, bytes(initial))
         val original = OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         var clock = 0L
         val document = Document(Buffers(original), { clock }, journal)
         documents.add(document)
@@ -213,7 +213,7 @@ class JournalTest {
         Files.write(file, bytes(initial))
         val original = OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         var clock = 0L
         val document = Document(Buffers(original), { clock }, journal)
         documents.add(document)
@@ -236,7 +236,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes(initial))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         var clock = 0L
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
         documents.add(document)
@@ -270,7 +270,7 @@ class JournalTest {
             val expected = flushed.last { it.first <= cut }.second
             assertEquals(identity(file), Journal.peek(copy))
             val modified = Journal.isModified(copy)
-            val cutDocument = Journal.recover(copy, pageSize, maxPages) { openSource(file) }
+            val cutDocument = Journal.recover(copy, PagePool(pageSize, maxPages)) { openSource(file) }
             documents.add(cutDocument)
             assertEquals("cut at $cut", expected, text(cutDocument.tree))
             assertEquals("cut at $cut", cutDocument.isModified, modified)
@@ -278,7 +278,7 @@ class JournalTest {
             cutDocument.replace(0, 0, bytes("x"), 0)
             cutDocument.journal!!.flush()
             cutDocument.journal!!.close()
-            val again = Journal.recover(copy, pageSize, maxPages) { openSource(file) }
+            val again = Journal.recover(copy, PagePool(pageSize, maxPages)) { openSource(file) }
             documents.add(again)
             assertEquals("x$expected", text(again.tree))
         }
@@ -289,7 +289,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         var clock = 0L
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
         documents.add(document)
@@ -298,7 +298,7 @@ class JournalTest {
         document.replace(9, 0, bytes(" two"), 9)
         journal.flush()
         FileChannel.open(directory.resolve("add"), StandardOpenOption.WRITE).use { it.truncate(6) }
-        val recovered = Journal.recover(directory, pageSize, maxPages) { openSource(file) }
+        val recovered = Journal.recover(directory, PagePool(pageSize, maxPages)) { openSource(file) }
         documents.add(recovered)
         assertEquals("start one", text(recovered.tree))
     }
@@ -308,7 +308,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
         documents.add(document)
         document.replace(5, 0, bytes("!"), 5)
@@ -317,7 +317,7 @@ class JournalTest {
         Files.write(file, bytes("longer start"))
         assertFalse(journal.identity.matches(identity(file)))
         try {
-            Journal.recover(directory, pageSize, maxPages) { openSource(file) }
+            Journal.recover(directory, PagePool(pageSize, maxPages)) { openSource(file) }
             fail("Expected a SourceChangedException")
         } catch (e: SourceChangedException) {
             assertEquals(12L, e.source!!.size)
@@ -327,7 +327,7 @@ class JournalTest {
     @Test
     fun aNewDocumentSaves() {
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, OriginalIdentity("content://new", 0, 0), pageSize, maxPages)
+        val journal = Journal.create(directory, OriginalIdentity("content://new", 0, 0), PagePool(pageSize, maxPages))
         val document = Document(Buffers(null), journal = journal)
         documents.add(document)
         document.replace(0, 0, bytes("hello\nworld"), 0)
@@ -341,7 +341,7 @@ class JournalTest {
         document.markSaved(save, OriginalIdentity("content://new", 11, 1))
         assertFalse(document.isModified)
         journal.close()
-        val recovered = Journal.recover(directory, pageSize, maxPages) { error("Not needed") }
+        val recovered = Journal.recover(directory, PagePool(pageSize, maxPages)) { error("Not needed") }
         documents.add(recovered)
         assertEquals("hello\nworld", text(recovered.tree))
         assertFalse(recovered.isModified)
@@ -359,7 +359,7 @@ class JournalTest {
             opened.add(path)
             openSource(path)
         }
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages, openSaved)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages), openSaved)
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
         documents.add(document)
         document.replace(5, 0, bytes(" one"), 5)
@@ -371,7 +371,7 @@ class JournalTest {
         journal.close()
 
         opened.clear()
-        val recovered = Journal.recover(directory, pageSize, maxPages, openSaved = openSaved) { error("Not needed") }
+        val recovered = Journal.recover(directory, PagePool(pageSize, maxPages), openSaved = openSaved) { error("Not needed") }
         documents.add(recovered)
         assertEquals(listOf(save.file), opened)
         assertEquals("start one", text(recovered.tree))
@@ -382,7 +382,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         var clock = 0L
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
         documents.add(document)
@@ -449,7 +449,7 @@ class JournalTest {
                 override fun close() = source.close()
             }
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         val document = Document(Buffers(OriginalBuffer(PageCache(stalling, pageSize, maxPages))), journal = journal)
         documents.add(document)
         // A replacement, unlike a short deletion, reads none of the bytes it replaces.
@@ -485,7 +485,7 @@ class JournalTest {
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
         val started = OriginalIdentity("content://docs/Log.md", 5, 1)
-        val journal = Journal.create(directory, started, pageSize, maxPages)
+        val journal = Journal.create(directory, started, PagePool(pageSize, maxPages))
         journal.flush()
         val head = Files.readAllBytes(directory.resolve("log"))
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
@@ -519,7 +519,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         var clock = 0L
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
         documents.add(document)
@@ -567,7 +567,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
         documents.add(document)
         document.replace(5, 0, bytes("!"), 5)
@@ -581,7 +581,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         val source = FileChannelByteSource.open(file)
         val document = Document(Buffers(OriginalBuffer(PageCache(source, pageSize, maxPages))), journal = journal)
         documents.add(document)
@@ -590,7 +590,7 @@ class JournalTest {
         document.replace(9, 0, bytes(" two"), 9)
         document.abandon()
         assertThrows(IOException::class.java) { source.read(0, ByteArray(1), 0, 1) }
-        val recovered = Journal.recover(directory, pageSize, maxPages) { openSource(file) }
+        val recovered = Journal.recover(directory, PagePool(pageSize, maxPages)) { openSource(file) }
         documents.add(recovered)
         assertEquals("start one", text(recovered.tree))
     }
@@ -600,7 +600,7 @@ class JournalTest {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
         val directory = root.resolve("journal")
-        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
         documents.add(document)
         document.replace(5, 0, bytes("!"), 5)
@@ -612,7 +612,7 @@ class JournalTest {
     fun aFailedBackgroundFlushIsReported() {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))
-        val journal = Journal.create(root.resolve("journal"), identity(file), pageSize, maxPages)
+        val journal = Journal.create(root.resolve("journal"), identity(file), PagePool(pageSize, maxPages))
         val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
         documents.add(document)
         document.replace(5, 0, bytes("!"), 5)

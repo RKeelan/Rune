@@ -52,6 +52,8 @@ open_file() {
 
 scroll() {
     open_at_1_5gb scroll
+    # The editor's state before and after, whose notReady counts the layouts cut short by a page not yet read.
+    $adb shell am broadcast -p $pkg -a com.rkeelan.rune.dev.DEBUG --es cmd dump > "$out/scroll-dump-before.txt"
     $adb shell dumpsys gfxinfo $pkg reset > /dev/null
     $adb shell '
         for i in 1 2 3 4; do input swipe 540 1900 540 700 1500; sleep 1; done
@@ -59,6 +61,7 @@ scroll() {
         for i in 1 2 3 4; do input swipe 540 500 540 1900 100; sleep 3; done
         for i in 1 2; do input swipe 540 700 540 1900 1500; sleep 1; done'
     $adb shell dumpsys gfxinfo $pkg > "$out/scroll-gfxinfo.txt"
+    $adb shell am broadcast -p $pkg -a com.rkeelan.rune.dev.DEBUG --es cmd dump > "$out/scroll-dump-after.txt"
     $adb shell dumpsys meminfo $pkg > "$out/scroll-meminfo.txt"
     $adb logcat -d > "$out/scroll-logcat.txt"
     $adb exec-out screencap -p > "$out/scroll-end.png"

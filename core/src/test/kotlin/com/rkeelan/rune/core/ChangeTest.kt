@@ -75,7 +75,7 @@ class ChangeTest {
         Files.write(file, bytes((0 until 400).joinToString("") { "line $it\n" }))
         val pageSize = 64
         val original = OriginalBuffer(PageCache(FileChannelByteSource.open(file), pageSize, 4))
-        val journal = Journal.create(root.resolve("journal"), identity(file), pageSize, 4)
+        val journal = Journal.create(root.resolve("journal"), identity(file), PagePool(pageSize, 4))
         var clock = 0L
         val document = Document(Buffers(original), { clock }, journal)
         documents.add(document)
