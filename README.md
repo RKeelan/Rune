@@ -9,7 +9,7 @@ A text editor for Android focused on Markdown and MDX files. It opens text files
 * `:core` is pure Kotlin on the JVM and never depends on Android. It holds the file reading and page cache, the piece tree, the line index, the journal, saving, and the Markdown and MDX highlighter.
 * `:app` is the Android app: the editor view, which draws Markdown and MDX with the highlighter's spans, the open documents and their files, and the Compose screens.
 
-The `prod` flavour is `com.rkeelan.rune`. The `dev` flavour, `com.rkeelan.rune.dev` ("Rune dev"), installs alongside it. Only `dev` reads launch extras and answers debug commands over adb; the comments in `LaunchExtras.kt` and `app/src/dev/.../DebugReceiver.kt` list them. Only `dev` has `SlowProvider`, a document provider that is slow to open its files or never opens them, whose comment says how to open one.
+The `prod` flavour is `com.rkeelan.rune`. The `dev` flavour, `com.rkeelan.rune.dev` ("Rune dev"), installs alongside it. Only `dev` reads launch extras and answers debug commands over adb; the comments in `LaunchExtras.kt` and `app/src/dev/.../DebugReceiver.kt` list them. Only `dev` has `SlowProvider`, a document provider that is slow to open or write its files, or never does, whose comment says how to use it.
 
 ## Building
 

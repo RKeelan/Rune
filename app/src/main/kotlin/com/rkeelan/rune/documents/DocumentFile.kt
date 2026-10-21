@@ -52,7 +52,7 @@ interface DocumentFile {
     fun stamp(cancel: CancellationSignal? = null): FileStamp?
 
     /** Opens the file for writing from its start, truncated, as saving needs. */
-    fun openForWriting(): OutputStream
+    fun openForWriting(cancel: CancellationSignal? = null): Writing
 
     companion object {
         /** The file that [key], a content URI or a path, names. */
@@ -101,9 +101,11 @@ class SafFile(context: Context, val uri: Uri) : DocumentFile {
         null
     }
 
-    override fun openForWriting(): OutputStream =
+    override fun openForWriting(cancel: CancellationSignal?): Writing {
         // "wt" rather than "w": on some providers "w" does not truncate, leaving the end of a longer old file in place.
-        resolver.openOutputStream(uri, "wt") ?: throw FileNotFoundException("No output stream for $uri")
+        val descriptor = resolver.openFileDescriptor(uri, "wt", cancel) ?: throw FileNotFoundException("No file descriptor for $uri")
+        return Writing(ParcelFileDescriptor.AutoCloseOutputStream(descriptor)) { why -> descriptor.closeWithError(why) }
+    }
 
     private fun query(column: String, cancel: CancellationSignal?): String? = try {
         resolver.query(uri, arrayOf(column), null, null, null, cancel)?.use { cursor ->
@@ -146,7 +148,36 @@ class PathFile(private val file: File) : DocumentFile {
 
     override fun stamp(cancel: CancellationSignal?): FileStamp? = if (file.exists()) FileStamp(file.length(), file.lastModified()) else null
 
-    override fun openForWriting(): OutputStream = file.outputStream()
+    override fun openForWriting(cancel: CancellationSignal?): Writing = Writing(file.outputStream())
+}
+
+/**
+ * A file open for writing, from [DocumentFile.openForWriting]. Closing it keeps what was written; [abandon] closes it with an
+ * error instead, which tells a provider that gave a reliable pipe that the write did not finish, so that it need not keep what
+ * arrived. Other files are simply closed.
+ */
+class Writing(private val out: OutputStream, private val closeWithError: (String) -> Unit = {}) : OutputStream() {
+    private var closed = false
+
+    override fun write(b: Int) = out.write(b)
+
+    override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+
+    override fun flush() = out.flush()
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        out.close()
+    }
+
+    /** Closes the file, saying why the write did not finish. */
+    fun abandon(why: String) {
+        if (closed) return
+        closed = true
+        runCatching { closeWithError(why) }
+        runCatching { out.close() }
+    }
 }
 
 /**

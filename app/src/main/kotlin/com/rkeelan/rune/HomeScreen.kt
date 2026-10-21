@@ -1,6 +1,5 @@
 package com.rkeelan.rune
 
-import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,9 +52,6 @@ import kotlinx.coroutines.delay
 
 /** How long Undo is offered after closing a document, as Material's short snackbars show. */
 internal const val UNDO_MILLIS = 4_000L
-
-/** How long a file takes to open before Home offers to cancel it, which a file opening as usual never reaches. */
-internal const val CANCEL_OPENING_MILLIS = 1_000L
 
 /**
  * The document closed last by a swipe on Home, which Undo can bring back until the offer expires or another is closed. Only then is
@@ -113,7 +108,7 @@ fun HomeRoute(
     val open = documents.open.toList()
     val openKeys = open.mapTo(HashSet()) { it.key }
     val waited = waitedFor(documents.openingSince)
-    val cancellable = waited != null && waited >= CANCEL_OPENING_MILLIS
+    val cancellable = waited != null && waited >= OFFER_CANCEL_MILLIS
     // Not the file's name, which a provider is asked for off the main thread as the file opens.
     val status =
         when {
@@ -136,21 +131,6 @@ fun HomeRoute(
         onCancelOpening = documents::cancelOpening,
         onSettings = onSettings,
     )
-}
-
-/** The milliseconds since [since], a [SystemClock.elapsedRealtime], counted on each second; null while [since] is. */
-@Composable
-private fun waitedFor(since: Long?): Long? {
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    if (since != null) {
-        LaunchedEffect(since) {
-            while (true) {
-                now = SystemClock.elapsedRealtime()
-                delay(1_000 - (now - since).mod(1_000L))
-            }
-        }
-    }
-    return since?.let { (now - it).coerceAtLeast(0) }
 }
 
 /**

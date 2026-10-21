@@ -1,0 +1,281 @@
+package com.rkeelan.rune.documents
+
+import android.os.Handler
+import android.os.Looper
+import com.rkeelan.rune.core.Journal
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.io.File
+import java.util.Collections
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
+
+/**
+ * Saving a file whose provider is slow, or never answers: Cancel at each step of a save, what it leaves the file and the document
+ * as, and the saves and closes that a save stuck on its provider must not hold up. Each document works on its file on threads of
+ * its own, as in the app.
+ */
+@RunWith(RobolectricTestRunner::class)
+class SavingTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private lateinit var dir: File
+    private lateinit var notes: File
+    private val main get() = shadowOf(Looper.getMainLooper())
+    private val pools = ArrayList<ExecutorService>()
+    private val slowFiles = ArrayList<SlowFile>()
+    private val uncaught: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
+
+    /** The threads documents have worked on their files with, in the order they were made. */
+    private val fileThreads: MutableList<ExecutorService> = Collections.synchronizedList(ArrayList())
+
+    /** Daemon threads, whose uncaught exceptions fail the test. */
+    private val threads = ThreadFactory { task ->
+        Thread(task).apply {
+            isDaemon = true
+            setUncaughtExceptionHandler { _, e -> uncaught += e }
+        }
+    }
+
+    @Before
+    fun setUp() {
+        dir = folder.newFolder()
+        notes = File(dir, "notes.md").apply { writeText("hello\n") }
+    }
+
+    @After
+    fun tearDown() {
+        slowFiles.forEach { it.answer() }
+        pools.forEach { it.shutdownNow() }
+        assertEquals(emptyList<Throwable>(), uncaught.toList())
+    }
+
+    private fun singleThread(): ExecutorService = Executors.newSingleThreadExecutor(threads).also { pools += it }
+
+    /** Documents whose files are in [root], each opened on a thread of its own, and each document's work on its file on another. */
+    private fun documents(root: File = dir): Documents {
+        val host =
+            DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), Executors.newCachedThreadPool(threads).also { pools += it }) {
+                singleThread().also { fileThreads += it }
+            }
+        return Documents(host, Recents(File(root, "recents.json"), singleThread()))
+    }
+
+    /** [notes] as a slow provider gives it, which opens at once. */
+    private fun slow(honoursCancel: Boolean = false) = SlowFile(notes, hangOpen = false, honoursCancel = honoursCancel).also { slowFiles += it }
+
+    /** Waits for [condition], which a background thread makes true, running the main thread meanwhile. */
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
+            main.idle()
+            Thread.sleep(5)
+        }
+        main.idle()
+    }
+
+    private fun openAndWait(documents: Documents, file: DocumentFile): OpenDocument {
+        var opened: OpenDocument? = null
+        documents.open(file) { opened = it }
+        waitFor("${file.name} to open") { opened != null }
+        return opened!!
+    }
+
+    private fun text(document: OpenDocument) = String(document.document.tree.bytes(0, document.document.length.toInt()))
+
+    private fun type(document: OpenDocument, offset: Long, text: String) {
+        document.document.replace(offset, 0, text.toByteArray(), offset)
+        document.onEdited(hasSelection = false)
+    }
+
+    private fun undo(document: OpenDocument) {
+        document.document.undo(0)
+        document.onEdited(hasSelection = false)
+    }
+
+    private fun saveAndWait(document: OpenDocument) {
+        document.save()
+        waitFor("the save") { document.saveState == SaveState.Idle }
+    }
+
+    /** Waits for the thread a cancelled save was stuck on, once its provider has answered, to finish what it was doing. */
+    private fun waitForAbandonedThread() {
+        assertTrue("the abandoned thread finishes", fileThreads.first().awaitTermination(5, TimeUnit.SECONDS))
+        main.idle()
+    }
+
+    private fun assertCancelled(document: OpenDocument, outcome: String) {
+        val message = (document.saveState as SaveState.Failed).message
+        assertTrue(message, message.startsWith("Save cancelled after ") && message.endsWith("; $outcome"))
+    }
+
+    private fun journalDirectory(file: DocumentFile) =
+        DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), singleThread()) { singleThread() }.journalDirectory(file.key)
+
+    @Test
+    fun `a save whose stamp check never answers can be cancelled, leaving the file as it was, and the next save goes ahead`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        slow.hangStamps = true
+        notesDocument.save()
+        waitFor("the stamp check") { slow.waitingStamps.get() == 1 }
+        assertTrue(notesDocument.saveState is SaveState.Saving)
+
+        notesDocument.cancelSave()
+        assertCancelled(notesDocument, "notes.md is unchanged")
+        assertEquals("hello\n", notes.readText())
+        assertTrue(notesDocument.dirty)
+
+        // The old thread still waits on the provider, but the next save has a thread of its own.
+        slow.hangStamps = false
+        saveAndWait(notesDocument)
+        assertEquals("hello world\n", notes.readText())
+        assertFalse(notesDocument.dirty)
+    }
+
+    @Test
+    fun `a save cancelled while it copies leaves the document unsaved, even undone to the version last saved, until a save finishes`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        saveAndWait(notesDocument)
+        type(notesDocument, 12, "!")
+        slow.hangWriteOpens = true
+        notesDocument.save()
+        waitFor("the open for writing") { slow.waitingWriteOpens.get() == 1 }
+
+        notesDocument.cancelSave()
+        assertCancelled(notesDocument, "notes.md may be incomplete")
+        assertEquals("the provider truncated the file before it stopped answering", "", notes.readText())
+        undo(notesDocument)
+        assertEquals("hello world\n", text(notesDocument))
+        assertTrue("the version last saved is no longer in the file", notesDocument.dirty)
+
+        // As the app being killed now would leave its storage.
+        notesDocument.flushJournal()
+        notesDocument.document.journal!!.flushInBackground().get()
+        val root = folder.newFolder()
+        File(dir, "private").copyRecursively(File(root, "private"))
+        val recovered = openAndWait(documents(root), SlowFile(notes, hangOpen = false))
+        assertEquals("hello world\n", text(recovered))
+        assertTrue("the journal remembers that the file is incomplete", recovered.dirty)
+
+        // The file changed under Rune's own write, which is no conflict to ask about.
+        slow.hangWriteOpens = false
+        saveAndWait(notesDocument)
+        assertEquals("hello world\n", notes.readText())
+        assertFalse(notesDocument.dirty)
+    }
+
+    @Test
+    fun `a provider that gives up when the save is cancelled leaves it cancelled`() {
+        val documents = documents()
+        val slow = slow(honoursCancel = true)
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        slow.hangWriteOpens = true
+        notesDocument.save()
+        waitFor("the open for writing") { slow.waitingWriteOpens.get() == 1 }
+
+        notesDocument.cancelSave()
+        waitFor("the provider to give up") { slow.gaveUp }
+        waitForAbandonedThread()
+        assertCancelled(notesDocument, "notes.md may be incomplete")
+        assertTrue(notesDocument.dirty)
+    }
+
+    @Test
+    fun `a save stuck on its provider writes nothing once Cancel has moved on, even when the provider answers`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        slow.hangWriteOpens = true
+        notesDocument.save()
+        waitFor("the open for writing") { slow.waitingWriteOpens.get() == 1 }
+        notesDocument.cancelSave()
+        slow.hangWriteOpens = false
+        type(notesDocument, 12, "!")
+        saveAndWait(notesDocument)
+        assertEquals("hello world\n!", notes.readText())
+
+        slow.answer()
+        waitForAbandonedThread()
+        assertEquals("hello world\n!", notes.readText())
+        assertEquals(SaveState.Idle, notesDocument.saveState)
+        assertFalse(notesDocument.dirty)
+    }
+
+    @Test
+    fun `Cancel once the copy is done counts the save as saved`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        slow.hangStampsAfterWriting = true
+        notesDocument.save()
+        waitFor("the stamp after the copy") { slow.waitingStamps.get() == 1 }
+
+        notesDocument.cancelSave()
+        assertEquals(SaveState.Idle, notesDocument.saveState)
+        assertFalse(notesDocument.dirty)
+        assertEquals("hello world\n", notes.readText())
+    }
+
+    @Test
+    fun `closing a document whose save is stuck before the copy deletes its journal at once, and the file opens again`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        notesDocument.flushJournal()
+        waitFor("the journal to be flushed") { Journal.exists(notesDocument.document.journal!!.directory) }
+        slow.hangStamps = true
+        notesDocument.save()
+        waitFor("the stamp check") { slow.waitingStamps.get() == 1 }
+
+        documents.close(notesDocument)
+        documents.finishClose(notesDocument)
+        val directory = journalDirectory(slow)
+        waitFor("the journal to be deleted") { !directory.exists() }
+        val again = openAndWait(documents, SlowFile(notes, hangOpen = false))
+        assertEquals("hello\n", text(again))
+        assertFalse(again.dirty)
+    }
+
+    @Test
+    fun `closing a document while its save copies lets the copy finish before the journal is deleted`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        slow.hangWrites = true
+        notesDocument.save()
+        waitFor("the copy") { slow.waitingWrites.get() == 1 }
+
+        documents.close(notesDocument)
+        documents.finishClose(notesDocument)
+        val directory = journalDirectory(slow)
+        Thread.sleep(100)
+        assertTrue("the journal waits for the copy", directory.exists())
+        slow.answer()
+        waitFor("the journal to be deleted") { !directory.exists() }
+        assertEquals("hello world\n", notes.readText())
+    }
+}

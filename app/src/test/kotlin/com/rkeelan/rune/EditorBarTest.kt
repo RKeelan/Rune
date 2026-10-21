@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -49,25 +50,30 @@ class EditorBarTest {
     private val tapped = ArrayList<String>()
     private lateinit var editor: EditorView
 
-    private fun show(canUndo: Boolean = true, canCopy: Boolean = true) {
+    private fun show(canUndo: Boolean = true, canCopy: Boolean = true) = show {
+        EditorBar(
+            canUndo = canUndo,
+            canRedo = true,
+            canCopy = canCopy,
+            canSave = true,
+            onUndo = { tapped += "undo" },
+            onRedo = { tapped += "redo" },
+            onCopy = { tapped += "copy" },
+            onPaste = { tapped += "paste" },
+            onSave = { tapped += "save" },
+            onSelectAll = { tapped += "select-all" },
+            onGoToStart = { tapped += "start" },
+            onGoToEnd = { tapped += "end" },
+        )
+    }
+
+    /** Shows an editor with [bar] below it, and gives the editor focus. */
+    private fun show(bar: @Composable () -> Unit) {
         compose.setContent {
             MaterialTheme {
                 Column {
                     AndroidView(factory = { EditorView(it).also { view -> editor = view } }, modifier = Modifier.fillMaxWidth().height(300.dp))
-                    EditorBar(
-                        canUndo = canUndo,
-                        canRedo = true,
-                        canCopy = canCopy,
-                        canSave = true,
-                        onUndo = { tapped += "undo" },
-                        onRedo = { tapped += "redo" },
-                        onCopy = { tapped += "copy" },
-                        onPaste = { tapped += "paste" },
-                        onSave = { tapped += "save" },
-                        onSelectAll = { tapped += "select-all" },
-                        onGoToStart = { tapped += "start" },
-                        onGoToEnd = { tapped += "end" },
-                    )
+                    bar()
                 }
             }
         }
@@ -97,6 +103,15 @@ class EditorBarTest {
         compose.waitForIdle()
         assertTrue(editor.hasFocus())
         assertEquals(listOf("end"), tapped)
+    }
+
+    @Test
+    fun `Cancel in place of the bar while a save is slow leaves focus in the editor`() {
+        show { SavingBar(fraction = 0.5f, waited = 14_000, onCancel = { tapped += "cancel" }) }
+        compose.onNodeWithTag("cancel-save").performClick()
+        compose.waitForIdle()
+        assertTrue("Cancel took focus", editor.hasFocus())
+        assertEquals(listOf("cancel"), tapped)
     }
 
     @Test

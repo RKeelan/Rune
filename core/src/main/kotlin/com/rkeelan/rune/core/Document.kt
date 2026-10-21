@@ -266,6 +266,15 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     }
 
     /**
+     * Records that the destination holds no version, as when the app's copy of a save to it stopped part way, so that every
+     * version, the one last saved included, is modified until a save is marked saved.
+     */
+    fun markUnsaved() {
+        savedVersion = NO_VERSION
+        journal?.recordUnsaved()
+    }
+
+    /**
      * Swaps in the original that a save wrote to [file], shared by finishing a save and replaying one. Replaying a save that a
      * later one followed passes no file, since the later save deleted it, and nothing reads it before replaying that save moves
      * its bytes.
@@ -328,7 +337,14 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         savedVersion = saveVersions[id] ?: throw JournalException("Save $id was marked saved without beginning")
     }
 
+    internal fun replayUnsaved() {
+        savedVersion = NO_VERSION
+    }
+
     companion object {
+        // A version no state has, which [savedVersion] holds once the destination holds none.
+        private const val NO_VERSION = -1L
+
         /** A pause in typing at least this long ends an undo step. */
         const val PAUSE_MILLIS = 1000L
 

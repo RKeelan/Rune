@@ -61,7 +61,8 @@ internal class SavePlan(val version: PieceTree, val archiveStart: Long) {
  *   archive, so that older versions read them from there. If [write] failed or was cancelled, call [Document.cancelSave].
  * - On a background thread, [Journal.flush] records the save, and only then does the app copy [file] to the destination. Until
  *   the journal records the save, replaying it after a crash reads the destination as the original.
- * - On the editing thread, [Document.markSaved] records the destination's new identity.
+ * - On the editing thread, [Document.markSaved] records the destination's new identity, or, if the copy stopped part way,
+ *   [Document.markUnsaved] records that the destination holds no version at all.
  */
 class Save internal constructor(internal val id: Long, internal val plan: SavePlan, private val journal: Journal) {
     val version: PieceTree get() = plan.version
@@ -82,12 +83,16 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
     @Volatile
     internal var index: LineIndex? = null
 
+    // Set by [discard], after which [write] never touches the archive again, guarded by this. A write waiting on a read of the
+    // original can outlast its discarding, by which time a later save may be appending to the archive.
+    private var discarded = false
+
     /** Whether the journal's directory has room for [bytesNeeded]. Asks through [java.io.File], since Android refuses [Files.getFileStore]. */
     fun hasSpace(): Boolean = journal.directory.toFile().usableSpace >= bytesNeeded
 
     /**
      * Writes [file] and the archive, reporting the bytes done of [bytesNeeded] to [progress]. Returns false, having removed what
-     * it wrote, if [cancelled] becomes true first. Call it from a background thread.
+     * it wrote, if [cancelled] becomes true or the save is discarded first. Call it from a background thread.
      */
     fun write(progress: (Long, Long) -> Unit = { _, _ -> }, cancelled: () -> Boolean = { false }): Boolean {
         check(!isWritten) { "The save is already written" }
@@ -102,7 +107,7 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                 val counter = index.Counter()
                 var position = 0L
                 while (position < version.length) {
-                    if (cancelled()) return false
+                    if (cancelled() || synchronized(this) { discarded }) return false
                     val n = minOf(chunk.size.toLong(), version.length - position).toInt()
                     version.read(position, chunk, 0, n)
                     counter.accept(chunk, 0, n)
@@ -125,14 +130,20 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                     if (cancelled()) return false
                     val n = minOf(chunk.size.toLong(), run[0] + run[1] - position).toInt()
                     original!!.read(position, chunk, 0, n)
-                    archive.append(chunk, 0, n)
+                    synchronized(this) {
+                        if (discarded) return false
+                        archive.append(chunk, 0, n)
+                    }
                     position += n
                     done += n
                     progress(done, bytesNeeded)
                 }
             }
             archive.force()
-            isWritten = true
+            synchronized(this) {
+                if (discarded) return false
+                isWritten = true
+            }
             completed = true
             return true
         } finally {
@@ -140,8 +151,14 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
         }
     }
 
+    /** Removes what [write] wrote. A write still running stops at its next step, and never touches the archive again. */
     internal fun discard() {
+        synchronized(this) {
+            if (!discarded) {
+                discarded = true
+                journal.archive.truncate(plan.archiveStart)
+            }
+        }
         Files.deleteIfExists(file)
-        journal.archive.truncate(plan.archiveStart)
     }
 }

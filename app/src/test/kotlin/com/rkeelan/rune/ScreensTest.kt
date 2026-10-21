@@ -5,6 +5,8 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -231,6 +233,36 @@ class ScreensTest {
         compose.onNodeWithTag("status").assertTextEquals("Opening cancelled after 14 s")
         compose.onNodeWithTag("opening").assertDoesNotExist()
         compose.onNodeWithTag("open").assertExists()
+    }
+
+    @Test
+    fun `a slow save shows how long it has taken, with Cancel in place of the bar, and Cancel says what became of the file`() {
+        // Each document's work on its file is never run, as if its provider never answered.
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { QueuedExecutor() }
+        documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        closing = Closing(documents)
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("save").performClick()
+        compose.onNodeWithTag("subtitle").assertTextContains("Saving…", substring = true)
+        compose.onNodeWithTag("bar").assertExists()
+        compose.onNodeWithTag("save").assertIsNotEnabled()
+
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(14))
+        compose.mainClock.advanceTimeBy(14_000)
+        compose.onNodeWithTag("saving").assertTextEquals("Saving… 14 s")
+        compose.onNodeWithTag("bar").assertDoesNotExist()
+
+        compose.onNodeWithTag("cancel-save").performClick()
+        compose.onNodeWithTag("bar").assertExists()
+        compose.onNodeWithTag("saving").assertDoesNotExist()
+        compose.onNodeWithTag("subtitle").assertTextContains("Save cancelled after 14 s; Log.md is unchanged", substring = true)
+        compose.onNodeWithTag("save").assertIsEnabled()
     }
 
     @Test

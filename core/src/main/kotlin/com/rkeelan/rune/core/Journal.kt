@@ -112,6 +112,8 @@ class Journal private constructor(
         }
     }
 
+    internal fun recordUnsaved() = record(UNSAVED) {}
+
     internal fun deleteAfterFlush(file: Path) = synchronized(this) { deleteAfterFlush.add(file) }
 
     private fun record(type: Int, payload: DataOutputStream.() -> Unit) {
@@ -230,6 +232,9 @@ class Journal private constructor(
         private const val SAVE_BEGIN = 5
         private const val SAVE_END = 6
         private const val SAVED = 7
+
+        // The destination holds no version, after a copy to it stopped part way.
+        private const val UNSAVED = 8
 
         /** Whether [directory] holds a journal, which [recover] replays. A journal never flushed holds nothing, and does not count. */
         fun exists(directory: Path): Boolean {
@@ -359,6 +364,8 @@ class Journal private constructor(
                             identity = readIdentity(d)
                             document.replaySaved(id)
                         }
+
+                        UNSAVED -> document.replayUnsaved()
                     }
                 }
                 journal.identity = identity

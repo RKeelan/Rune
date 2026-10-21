@@ -38,6 +38,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.SaveState
+import com.rkeelan.rune.documents.formatWait
 import com.rkeelan.rune.editor.EditorColours
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.editor.HighlightColours
@@ -89,16 +90,19 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
                     view.show(document)
                 },
             )
-            when (val save = document.saveState) {
-                SaveState.Conflict -> ConflictBar(onCancel = document::cancelSave, onOverwrite = { document.save(overwrite = true) })
+            val save = document.saveState
+            // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home.
+            val waited = waitedFor((save as? SaveState.Saving)?.since)
+            when {
+                save == SaveState.Conflict -> ConflictBar(onCancel = document::cancelSave, onOverwrite = { document.save(overwrite = true) })
 
-                is SaveState.Saving -> SavingBar(save.fraction)
+                save is SaveState.Saving && waited != null && waited >= OFFER_CANCEL_MILLIS -> SavingBar(save.fraction, waited, onCancel = document::cancelSave)
 
                 else -> EditorBar(
                     canUndo = document.canUndo,
                     canRedo = document.canRedo,
                     canCopy = document.hasSelection,
-                    canSave = document.dirty || save is SaveState.Failed,
+                    canSave = save !is SaveState.Saving && (document.dirty || save is SaveState.Failed),
                     onUndo = {
                         interactions.start("undo")
                         editor?.undo()
@@ -122,12 +126,16 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
     }
 }
 
-/** What the line under the name says: whether the file has changed on disk or failed to save, unsaved edits, and its lines. */
+/**
+ * What the line under the name says: whether the file has changed on disk, is being saved, or what became of it when a save failed
+ * or was cancelled; unsaved edits; and its lines.
+ */
 private fun editorStatus(document: OpenDocument): String {
     val save = document.saveState
     val state =
         when {
             document.changedOnDisk -> "Changed on disk; Rune has stopped reading it"
+            save is SaveState.Saving -> "Saving…"
             save is SaveState.Failed -> save.message
             document.dirty -> "Unsaved edits"
             else -> document.file.location
@@ -223,11 +231,19 @@ private fun ConflictBar(onCancel: () -> Unit, onOverwrite: () -> Unit) {
     }
 }
 
-/** In place of the bar while saving, with how far it has got. */
+/**
+ * In place of the bar while a save is slow: how long it has [waited], how far it has got, and Cancel, which never takes focus, so
+ * that tapping it never closes the keyboard.
+ */
 @Composable
-private fun SavingBar(fraction: Float) {
-    Column(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center) {
-        Text("Saving…", Modifier.testTag("saving"), style = MaterialTheme.typography.bodyMedium)
-        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+internal fun SavingBar(fraction: Float, waited: Long, onCancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Saving… ${formatWait(waited)}", Modifier.testTag("saving"), style = MaterialTheme.typography.bodyMedium)
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        }
+        TextButton(onClick = onCancel, modifier = Modifier.padding(start = 8.dp).focusProperties { canFocus = false }.testTag("cancel-save")) {
+            Text("Cancel")
+        }
     }
 }

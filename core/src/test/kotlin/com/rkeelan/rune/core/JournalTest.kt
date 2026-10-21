@@ -15,7 +15,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.random.Random
 
 /**
@@ -366,6 +370,108 @@ class JournalTest {
         documents.add(recovered)
         assertEquals(listOf(save.file), opened)
         assertEquals("start one", text(recovered.tree))
+    }
+
+    @Test
+    fun aCopyThatStoppedPartWayLeavesEveryVersionModifiedThroughReplay() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        var clock = 0L
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
+        documents.add(document)
+        fun write(document: Document): Save {
+            val save = document.beginSave()
+            assertTrue(save.write())
+            document.finishSave(save)
+            document.journal!!.flush()
+            return save
+        }
+        document.replace(5, 0, bytes(" one"), 5)
+        val first = write(document)
+        Files.copy(first.file, file, StandardCopyOption.REPLACE_EXISTING)
+        document.markSaved(first, identity(file))
+        clock += 5000
+        document.replace(9, 0, bytes(" two"), 9)
+        write(document)
+        // The app's copy to the file stops part way.
+        Files.write(file, bytes("sta"))
+        document.markUnsaved()
+        assertTrue(document.isModified)
+        document.undo(0)
+        assertEquals("start one", text(document.tree))
+        assertTrue("the version last saved is no longer in the file", document.isModified)
+        journal.flush()
+
+        val recovered = recoverCopy(directory, file, expectOriginalRead = false)
+        assertEquals("start one", text(recovered.tree))
+        assertTrue(recovered.isModified)
+        recovered.redo(0)
+        assertTrue(recovered.isModified)
+        // A save that reaches the file makes its version the saved one again.
+        val again = write(recovered)
+        Files.copy(again.file, file, StandardCopyOption.REPLACE_EXISTING)
+        recovered.markSaved(again, identity(file))
+        assertFalse(recovered.isModified)
+        recovered.undo(0)
+        assertTrue(recovered.isModified)
+    }
+
+    @Test
+    fun aDiscardedWriteStillReadingTheOriginalLeavesALaterSavesArchiveAlone() {
+        // Four pages, of which the third is replaced, so that only writing the archive reads it.
+        val initial = "abcd".map { it.toString().repeat(pageSize) }.joinToString("")
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes(initial))
+        val source = openSource(file)
+        val stalled = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        val firstRead = AtomicBoolean(true)
+        // Its first read of the replaced page waits, as a read from a provider that has stopped answering does.
+        val stalling =
+            object : ByteSource {
+                override val size = source.size
+
+                override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
+                    if (position == 2L * pageSize && firstRead.getAndSet(false)) {
+                        stalled.countDown()
+                        answered.await()
+                    }
+                    return source.read(position, dst, offset, length)
+                }
+
+                override fun close() = source.close()
+            }
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val document = Document(Buffers(OriginalBuffer(PageCache(stalling, pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        // A replacement, unlike a short deletion, reads none of the bytes it replaces.
+        document.replace(2L * pageSize, pageSize.toLong(), bytes("x"), 2L * pageSize)
+
+        val abandoned = document.beginSave()
+        var abandonedWrote: Boolean? = null
+        val writer = thread(isDaemon = true) { abandonedWrote = abandoned.write() }
+        val later =
+            try {
+                assertTrue(stalled.await(5, TimeUnit.SECONDS))
+                document.cancelSave(abandoned)
+                document.beginSave().also { assertTrue(it.write()) }
+            } finally {
+                // The abandoned write's read returns only once the later save has written the archive.
+                answered.countDown()
+            }
+        writer.join(5_000)
+        assertEquals(false, abandonedWrote)
+        assertEquals("the archive holds the later save's bytes and nothing else", pageSize.toLong(), journal.archive.size)
+        document.finishSave(later)
+        journal.flush()
+
+        // Replaying reads the replaced page from the archive, where no page cache holds it.
+        val recovered = recoverCopy(directory, file, expectOriginalRead = false)
+        recovered.undo(0)
+        assertEquals(initial, text(recovered.tree))
     }
 
     @Test

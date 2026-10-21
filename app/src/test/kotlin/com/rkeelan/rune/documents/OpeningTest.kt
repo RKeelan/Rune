@@ -1,11 +1,8 @@
 package com.rkeelan.rune.documents
 
-import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
-import android.os.OperationCanceledException
 import com.rkeelan.rune.QueuedExecutor
-import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.Journal
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -21,16 +18,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.io.File
-import java.io.OutputStream
 import java.time.Duration
 import java.util.Collections
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Opening a file whose provider is slow, or never answers: Cancel, what happens to what the provider gives afterwards, and the
@@ -268,71 +261,5 @@ class OpeningTest {
         waitFor("the open") { reopened != null }
         assertEquals("hello\n", text(reopened!!))
         assertFalse(reopened.dirty)
-    }
-}
-
-/**
- * [file] as a slow provider gives it. If [hangOpen], an open waits until [answer]; if [hangReads], so do reads of what it opened.
- * If [honoursCancel], an open that is cancelled gives up at once, as a provider honouring the cancellation signal does.
- */
-private class SlowFile(private val file: File, private val hangOpen: Boolean, private val hangReads: Boolean, private val honoursCancel: Boolean) :
-    DocumentFile {
-    override val key = "content://slow/${file.name}"
-    override val name: String = file.name
-    override val location = "Slow"
-
-    private val answered = CountDownLatch(1)
-
-    /** What each open gave, in order. */
-    val sources: MutableList<Source> = Collections.synchronizedList(ArrayList())
-
-    /** How many reads are waiting for [answer]. */
-    val waitingReads = AtomicInteger()
-
-    @Volatile
-    var gaveUp = false
-        private set
-
-    fun answer() = answered.countDown()
-
-    override fun describe(cancel: CancellationSignal?) = Unit
-
-    override fun open(cancel: CancellationSignal?): ByteSource {
-        if (hangOpen) {
-            while (!answered.await(5, TimeUnit.MILLISECONDS)) {
-                if (honoursCancel && cancel?.isCanceled == true) {
-                    gaveUp = true
-                    throw OperationCanceledException()
-                }
-            }
-        }
-        return Source(file.readBytes()).also { sources += it }
-    }
-
-    override fun stamp(cancel: CancellationSignal?) = FileStamp(file.length(), file.lastModified())
-
-    override fun openForWriting(): OutputStream = file.outputStream()
-
-    inner class Source(private val bytes: ByteArray) : ByteSource {
-        @Volatile
-        var closed = false
-            private set
-
-        override val size: Long = bytes.size.toLong()
-
-        override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
-            if (hangReads) {
-                waitingReads.incrementAndGet()
-                answered.await()
-            }
-            if (position >= size) return -1
-            val n = minOf(length.toLong(), size - position).toInt()
-            System.arraycopy(bytes, position.toInt(), dst, offset, n)
-            return n
-        }
-
-        override fun close() {
-            closed = true
-        }
     }
 }

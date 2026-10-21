@@ -1,5 +1,6 @@
 package com.rkeelan.rune
 
+import android.os.SystemClock
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,12 +18,39 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+/**
+ * How long opening or saving a file takes before the screen offers to cancel it, in place of the controls the thumb is on. An
+ * ordinary open or save is over by then, so the offer never flashes in place of the controls.
+ */
+internal const val OFFER_CANCEL_MILLIS = 1_000L
+
+/** The milliseconds since [since], a [SystemClock.elapsedRealtime], counted on each second; null while [since] is. */
+@Composable
+internal fun waitedFor(since: Long?): Long? {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    if (since != null) {
+        LaunchedEffect(since) {
+            while (true) {
+                now = SystemClock.elapsedRealtime()
+                delay(1_000 - (now - since).mod(1_000L))
+            }
+        }
+    }
+    return since?.let { (now - it).coerceAtLeast(0) }
+}
 
 /** Material 3 in the wallpaper's colours, light or dark to follow the system. */
 @Composable

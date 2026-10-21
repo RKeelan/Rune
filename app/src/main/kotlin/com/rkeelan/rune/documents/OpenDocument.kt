@@ -1,6 +1,8 @@
 package com.rkeelan.rune.documents
 
+import android.os.CancellationSignal
 import android.os.Handler
+import android.os.OperationCanceledException
 import android.os.SystemClock
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -44,9 +46,10 @@ sealed interface SaveState {
     /** The file has changed on disk since it was opened; saving waits for Overwrite or Cancel. */
     data object Conflict : SaveState
 
-    /** Saving, [fraction] of the way through. */
-    data class Saving(val fraction: Float) : SaveState
+    /** Saving, [fraction] of the way through, since [since], in [SystemClock.elapsedRealtime] milliseconds. */
+    data class Saving(val fraction: Float, val since: Long) : SaveState
 
+    /** Saving failed or was cancelled, and [message] says what became of the file. */
     data class Failed(val message: String) : SaveState
 }
 
@@ -120,9 +123,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Checks the file's stamp, saves, and finally closes the document, in order. A provider that stops answering holds up only
-     * this document's own work on its file.
+     * this document's own work on its file, and cancelling a save replaces the thread, in case the provider never answers it.
      */
-    private val fileThread: ExecutorService = host.fileThread(name)
+    private var fileThread: ExecutorService = host.fileThread(name)
     private val journalDir = host.journalDirectory(key)
 
     var pages: PagedSource = pagedSource(raw)
@@ -180,8 +183,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     @Volatile
     private var indexCancelled = false
 
-    @Volatile
-    private var saveCancelled = false
+    /** The save in progress, if one is. */
+    private var saving: SaveAttempt? = null
 
     /** Whether the document has been closed, after which nothing it started finishes. */
     private var released = false
@@ -341,7 +344,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * document has been saved, it no longer reads the file, and a change matters only to the next save, which checks for itself.
      */
     internal fun checkForChanges() {
-        if (!readsFile || saveState is SaveState.Saving || changedOnDisk) return
+        if (!readsFile || saving != null || changedOnDisk) return
         val before = stamp ?: return
         fileThread.execute {
             val now = file.stamp() ?: return@execute
@@ -351,114 +354,222 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Saves the text as it is now to the file. Unless [overwrite], a file changed on disk since it was opened or last saved is
-     * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Editing carries on while it saves.
+     * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Editing carries on while it
+     * saves, and [cancelSave] stops it.
      */
     fun save(overwrite: Boolean = false) {
-        if (saveState is SaveState.Saving || released) return
-        saveState = SaveState.Saving(0f)
+        if (saving != null || released) return
+        val attempt = SaveAttempt(SystemClock.elapsedRealtime())
+        saving = attempt
+        saveState = SaveState.Saving(0f, attempt.started)
+        // Null when not known, as after a copy to the file stopped part way, whose partial write is no change to ask about.
         val before = stamp
-        val started = SystemClock.elapsedRealtime()
         fileThread.execute {
-            val now = file.stamp()
-            if (!overwrite && before != null && now != null && before.differsFrom(now)) {
-                host.main.post { if (!released) saveState = SaveState.Conflict }
-                return@execute
+            val now =
+                try {
+                    file.stamp(attempt.signal)
+                } catch (_: OperationCanceledException) {
+                    // Cancel has said what became of the file.
+                    return@execute
+                }
+            val changed = !overwrite && before != null && now != null && before.differsFrom(now)
+            host.main.post {
+                if (saving !== attempt) return@post
+                if (changed) {
+                    saving = null
+                    saveState = SaveState.Conflict
+                } else {
+                    write(attempt)
+                }
             }
-            host.main.post { if (!released) write(document.beginSave(), started) }
         }
     }
 
-    /** Leaves the conflict that [save] found without saving. */
+    /**
+     * Leaves the conflict that [save] found without saving, or stops the save in progress without waiting for the file's provider.
+     * [saveState] then says what became of the file: unchanged if the save had not yet asked to open it for writing, and perhaps
+     * incomplete if it had, after which the document counts as unsaved until a save finishes.
+     */
     fun cancelSave() {
-        if (saveState is SaveState.Conflict || saveState is SaveState.Failed) saveState = SaveState.Idle
+        val attempt = saving
+        if (attempt == null) {
+            if (saveState is SaveState.Conflict || saveState is SaveState.Failed) saveState = SaveState.Idle
+            return
+        }
+        val reached = attempt.cancel()
+        saving = null
+        replaceFileThread()
+        val waited = formatWait(SystemClock.elapsedRealtime() - attempt.started)
+        runeLog("cancelled saving $name after $waited at ${reached.name.lowercase()}")
+        when (reached) {
+            Stage.COPYING -> leftIncomplete("Save cancelled after $waited; ${file.name} may be incomplete")
+
+            // The file is complete; only its new stamp is not known.
+            Stage.COPIED -> saved(checkNotNull(attempt.finished), stamp = null)
+
+            else -> {
+                attempt.begun?.let(document::cancelSave)
+                saveState = SaveState.Failed("Save cancelled after $waited; ${file.name} is unchanged")
+            }
+        }
     }
 
-    /** Writes the private copy [save] makes, if there is room for it, on [fileThread], and then finishes the save. */
-    private fun write(save: Save, started: Long) {
+    /** Writes the private copy of the text that the file is to hold, if there is room for it, on [fileThread], and then finishes the save. */
+    private fun write(attempt: SaveAttempt) {
+        val save = document.beginSave()
+        attempt.begun = save
+        attempt.enter(Stage.WRITING)
         fileThread.execute {
             val written =
                 try {
                     if (!save.hasSpace()) {
-                        abandon(save, "Not enough space to save $name: it needs ${formatSize(save.bytesNeeded)} free")
+                        failed(attempt, "Not enough space to save $name: it needs ${formatSize(save.bytesNeeded)} free")
                         return@execute
                     }
-                    val progress = Progress(0f)
+                    val progress = Progress(attempt, 0f)
                     // Reads the whole document, so it keeps none of the pages it reads, which would evict those around the screen.
-                    PagedSource.whileScanning { save.write(progress = progress::report, cancelled = { saveCancelled }) }
+                    PagedSource.whileScanning { save.write(progress = progress::report, cancelled = { attempt.isCancelled }) }
                 } catch (e: IOException) {
                     runeLog("save failed: $name: $e")
-                    abandon(save, "Could not save: ${e.message}")
+                    failed(attempt, "Could not save: ${e.message}")
                     return@execute
                 }
-            if (!written) {
-                abandon(save, "Saving was cancelled")
-                return@execute
-            }
-            host.main.post { if (!released) finish(save, started) }
+            // Not written only once cancelled, and Cancel has said what became of the file.
+            if (written) host.main.post { if (saving === attempt) finish(attempt) }
         }
     }
 
-    /** Abandons [save], which did not finish writing, removing what it wrote, and says why. */
-    private fun abandon(save: Save, message: String) {
+    /** Ends [attempt], which failed before it asked to open the file for writing, removing any private copy it began, and says why. */
+    private fun failed(attempt: SaveAttempt, message: String) {
         host.main.post {
-            if (released) return@post
-            document.cancelSave(save)
+            if (saving !== attempt) return@post
+            saving = null
+            attempt.begun?.let(document::cancelSave)
             saveState = SaveState.Failed(message)
         }
     }
 
     /**
-     * Makes the private copy [save] wrote the original, which the document reads from now on, and then, once the journal records
-     * the save, copies it to the file.
+     * Makes the private copy [attempt] wrote the original, which the document reads from now on, and then, once the journal
+     * records the save, copies it to the file.
      */
-    private fun finish(save: Save, started: Long) {
+    private fun finish(attempt: SaveAttempt) {
+        val save = checkNotNull(attempt.begun)
         document.finishSave(save)
+        attempt.begun = null
+        attempt.finished = save
         (document.buffers.original?.cache?.source as? PagedSource)?.let { pages = it }
         readsFile = false
         onEdited(hasSelection)
         listener?.onPagesArrived()
-        val journal = document.journal ?: return
-        fileThread.execute {
-            try {
-                // Until the journal records the save, replaying it after a crash would read the file as the original.
-                journal.flush()
-                copy(save.file)
-            } catch (e: IOException) {
-                runeLog("save failed: $name: $e")
-                host.main.post { if (!released) saveState = SaveState.Failed("Could not write ${file.name}: ${e.message}") }
-                return@execute
-            }
-            val stamp = file.stamp()
-            runeLog("save $name bytes=${save.version.length} ms=${SystemClock.elapsedRealtime() - started}")
-            host.main.post {
-                if (released) return@post
-                document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified ?: -1))
-                this.stamp = stamp
-                saveState = SaveState.Idle
-                onEdited(hasSelection)
-                // So that the journal knows the file holds this version, should the app be killed.
-                flushJournal()
-            }
-        }
+        val journal = checkNotNull(document.journal)
+        attempt.enter(Stage.RECORDING)
+        fileThread.execute { copyToFile(attempt, journal, save) }
     }
 
-    /** Copies [from] over the file, opened with truncation, reporting progress as the second half of the save. */
-    private fun copy(from: Path) {
+    /**
+     * Copies the private copy [save] wrote over the file, once the journal records the save, and then asks for the file's new
+     * stamp. Runs on [fileThread], and once [attempt] is cancelled, makes no further call to the provider and no further write.
+     */
+    private fun copyToFile(attempt: SaveAttempt, journal: Journal, save: Save) {
+        try {
+            // Until the journal records the save, replaying it after a crash would read the file as the original.
+            journal.flush()
+        } catch (e: IOException) {
+            runeLog("save failed: $name: $e")
+            failed(attempt, "Could not save: ${e.message}")
+            return
+        }
+        if (!attempt.enter(Stage.COPYING)) return
+        val copied =
+            try {
+                copy(save.file, attempt)
+            } catch (e: Exception) {
+                // An IOException, the SecurityException of a grant that has lapsed, or the OperationCanceledException of a provider
+                // that gave up when the save was cancelled, which Cancel has already reported.
+                runeLog("save failed: $name: $e")
+                host.main.post { if (saving === attempt) leftIncomplete("Could not write ${file.name}, which may be incomplete: ${e.message}") }
+                return
+            }
+        if (!copied || !attempt.enter(Stage.COPIED)) return
+        val stamp =
+            try {
+                file.stamp(attempt.signal)
+            } catch (_: OperationCanceledException) {
+                // Cancel has counted the save as saved.
+                return
+            }
+        runeLog("save $name bytes=${save.version.length} ms=${SystemClock.elapsedRealtime() - attempt.started}")
+        host.main.post { if (saving === attempt) saved(save, stamp) }
+    }
+
+    /**
+     * Copies [from] over the file, opened with truncation, reporting progress as the second half of the save. Returns false, closing
+     * the file with an error, if [attempt] is cancelled first.
+     */
+    private fun copy(from: Path, attempt: SaveAttempt): Boolean {
         val total = Files.size(from)
-        val progress = Progress(0.5f)
-        file.openForWriting().use { out ->
-            Files.newInputStream(from).use { input ->
-                val buffer = ByteArray(1 shl 20)
-                var done = 0L
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    out.write(buffer, 0, n)
-                    done += n
-                    progress.report(done, total)
+        val progress = Progress(attempt, 0.5f)
+        file.openForWriting(attempt.signal).use { out ->
+            try {
+                Files.newInputStream(from).use { input ->
+                    val buffer = ByteArray(1 shl 20)
+                    var done = 0L
+                    while (true) {
+                        if (attempt.isCancelled) {
+                            out.abandon("Saving was cancelled")
+                            return false
+                        }
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        done += n
+                        progress.report(done, total)
+                    }
                 }
+            } catch (e: IOException) {
+                out.abandon("Saving failed: $e")
+                throw e
             }
         }
+        return true
+    }
+
+    /** Records that the file holds the version [save] saved, with its [stamp] if that is known. */
+    private fun saved(save: Save, stamp: FileStamp?) {
+        saving = null
+        document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified ?: -1))
+        this.stamp = stamp
+        saveState = SaveState.Idle
+        onEdited(hasSelection)
+        // So that the journal knows the file holds this version, should the app be killed.
+        flushJournal()
+    }
+
+    /**
+     * Says, with [message], that the file may hold only part of what saving wrote to it. The document counts as unsaved in every
+     * version until a save finishes, so that undoing to the version last saved cannot make it look saved and let closing it
+     * discard the only complete copy. The next save overwrites the file without asking, since its stamp now reflects Rune's own
+     * partial write.
+     */
+    private fun leftIncomplete(message: String) {
+        saving = null
+        document.markUnsaved()
+        stamp = null
+        saveState = SaveState.Failed(message)
+        onEdited(hasSelection)
+        // So that the journal knows the file holds no version, should the app be killed.
+        document.journal?.flushInBackground { e -> runeLog("journal flush failed: $name: $e") }
+    }
+
+    /**
+     * Gives the document a new thread for its work on the file, since the old one may be waiting on a provider that never answers.
+     * The old one is shut down without an interrupt, which would close any FileChannel it is using, such as the original's or the
+     * journal's. Whatever it was doing for a cancelled save stops before its next call to the provider and its next write.
+     */
+    private fun replaceFileThread() {
+        fileThread.shutdown()
+        fileThread = host.fileThread(name)
     }
 
     private fun pagedSource(source: ByteSource): PagedSource {
@@ -523,15 +634,22 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Closes the file, abandons a save in progress, and deletes the journal and the private copies saving made. Returns what
-     * completes once they are deleted, which the file's next open waits for before it looks for a journal.
+     * Closes the file, stops a save in progress, and deletes the journal and the private copies saving made. A save copying to the
+     * file finishes first, since stopping it part way would leave the file incomplete, with nothing left to save it from. Returns
+     * what completes once they are deleted, which the file's next open waits for before it looks for a journal.
      */
     internal fun release(): CompletableFuture<Unit> {
+        val attempt = saving
+        saving = null
         stop()
-        saveCancelled = true
         host.main.removeCallbacks(flushAfterPause)
+        if (attempt != null && attempt.cancelUnlessCopying()) {
+            attempt.begun?.let(document::cancelSave)
+            // The deletion need not wait with a thread that may be waiting on a provider that never answers.
+            replaceFileThread()
+        }
         val closed = CompletableFuture<Unit>()
-        // On the thread that saves, so that a save in progress has stopped first.
+        // On the thread that saves, after a copy to the file in progress.
         fileThread.execute {
             try {
                 document.close()
@@ -567,8 +685,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         reader.shutdownNow()
     }
 
-    /** Reports a part of the save, as [from] to [from] + 0.5 of the whole, at most every quarter second. */
-    private inner class Progress(private val from: Float) {
+    /** Reports a part of [attempt], as [from] to [from] + 0.5 of the whole, at most every quarter second. */
+    private inner class Progress(private val attempt: SaveAttempt, private val from: Float) {
         private var reported = 0L
 
         fun report(done: Long, total: Long) {
@@ -576,7 +694,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             if (now - reported <= 250) return
             reported = now
             val fraction = from + 0.5f * (done.toDouble() / maxOf(1L, total)).toFloat()
-            host.main.post { if (saveState is SaveState.Saving) saveState = SaveState.Saving(fraction) }
+            host.main.post { if (saving === attempt) saveState = SaveState.Saving(fraction, attempt.started) }
         }
     }
 
@@ -599,3 +717,78 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
 /** The stamp this identity records, in which a last-modified time recorded as -1 is not known. */
 private fun OriginalIdentity.toStamp() = FileStamp(size, lastModified.takeIf { it >= 0 })
+
+/** How far a save has got, in order. */
+private enum class Stage {
+    /** Asking for the file's stamp, to compare it with the one recorded. */
+    CHECKING,
+
+    /** Writing the private copy that becomes the original. */
+    WRITING,
+
+    /** Recording the save in the journal, before the file is touched. */
+    RECORDING,
+
+    /** Copying to the file, from asking to open it for writing until it is closed. */
+    COPYING,
+
+    /** Asking for the file's stamp after the copy. */
+    COPIED,
+}
+
+/**
+ * A save in progress, from checking the file's stamp to learning the stamp it left the file with. Its [Stage] advances on the
+ * document's file thread and is read by Cancel on the main thread, under the attempt's lock, so that Cancel knows whether the file
+ * has been asked to open for writing, and the file thread never asks once Cancel has run.
+ */
+private class SaveAttempt(
+    /** When the save was asked for, in [SystemClock.elapsedRealtime] milliseconds. */
+    val started: Long,
+) {
+    /** Asks the provider to give up, which it may ignore. */
+    val signal = CancellationSignal()
+
+    /** The core save while its private copy is written, from beginning it until it is finished or discarded. Main thread only. */
+    var begun: Save? = null
+
+    /** The core save once its private copy is the document's original. Main thread only. */
+    var finished: Save? = null
+
+    // Guarded by this.
+    private var stage = Stage.CHECKING
+    private var cancelled = false
+
+    /** Set when the document closes during the copy, which then finishes, and nothing after it runs. */
+    private var closing = false
+
+    val isCancelled: Boolean get() = synchronized(this) { cancelled }
+
+    /** Moves on to [next], and returns true, unless the save has been cancelled or its document closed. */
+    fun enter(next: Stage): Boolean = synchronized(this) {
+        val goOn = !cancelled && !closing
+        if (goOn) stage = next
+        goOn
+    }
+
+    /** Stops the save, and returns how far it had got. */
+    fun cancel(): Stage {
+        val reached =
+            synchronized(this) {
+                cancelled = true
+                stage
+            }
+        signal.cancel()
+        return reached
+    }
+
+    /** As the document closes: lets a copy to the file finish, and stops the save there; otherwise cancels it. Returns whether it cancelled. */
+    fun cancelUnlessCopying(): Boolean {
+        val copying =
+            synchronized(this) {
+                if (stage == Stage.COPYING) closing = true else cancelled = true
+                stage == Stage.COPYING
+            }
+        if (!copying) signal.cancel()
+        return !copying
+    }
+}
