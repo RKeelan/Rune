@@ -8,6 +8,12 @@ internal class Piece(val buffer: TextBuffer, val start: Long, val length: Long, 
     val end: Long get() = start + length
 }
 
+/**
+ * A place where a version of a document differs from its original (see [PieceTree.differencesFrom]): [length] bytes inserted at
+ * [offset], with or without bytes of the original deleted beside them, or, with a [length] of 0, bytes deleted there alone.
+ */
+data class Difference(val offset: Long, val length: Long)
+
 /** A node of an AVL tree of pieces in document order, caching its subtree's length and newline count. Nodes are never changed. */
 internal class Node(val left: Node?, val piece: Piece, val right: Node?) {
     val height: Int = maxOf(left.height, right.height) + 1
@@ -275,6 +281,42 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
         val p = node.piece
         val piece = if (p.newlines == UNKNOWN) p.withNewlines(p.buffer.countNewlines(p.start, p.end)) else p
         return if (left === node.left && right === node.right && piece === p) node else Node(left, piece, right)
+    }
+
+    /**
+     * Where this version differs from [original], in order: each run of inserted text, and each place where bytes of [original]
+     * were deleted, a deletion beside inserted text being one difference with it. Walks the pieces alone, reading no bytes, so it
+     * takes time in proportion to the pieces, which grow in number with the edits, not with the size of the document. Each byte of
+     * an original appears at most once in a version, and in order, so a piece of [original] that starts beyond where the one
+     * before it ended follows a deletion.
+     */
+    fun differencesFrom(original: OriginalBuffer): List<Difference> {
+        val found = ArrayList<Difference>()
+        // Where the next piece of the original starts if nothing before it was deleted.
+        var expected = 0L
+        // The run of inserted text that the pieces so far end with, if they end with one.
+        var inserted: Difference? = null
+        forEachPiece { piece, offset ->
+            val run = inserted
+            if (piece.buffer === original) {
+                when {
+                    run != null -> found += run
+
+                    // Bytes of the original deleted just before this piece, with nothing inserted in their place.
+                    piece.start > expected -> found += Difference(offset, 0)
+                }
+                inserted = null
+                expected = piece.end
+            } else {
+                inserted = if (run == null) Difference(offset, piece.length) else Difference(run.offset, run.length + piece.length)
+            }
+        }
+        val run = inserted
+        when {
+            run != null -> found += run
+            expected < original.size -> found += Difference(length, 0)
+        }
+        return found
     }
 
     /** Calls [action] with each piece in document order and the document offset at which it starts. */

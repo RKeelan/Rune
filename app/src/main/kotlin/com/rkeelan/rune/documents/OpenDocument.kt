@@ -7,17 +7,21 @@ import android.os.SystemClock
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import com.rkeelan.rune.core.Buffers
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.Difference
 import com.rkeelan.rune.core.Document
+import com.rkeelan.rune.core.EditsDoNotFitException
 import com.rkeelan.rune.core.FileChannelByteSource
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.OriginalIdentity
 import com.rkeelan.rune.core.PageCache
+import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
 import com.rkeelan.rune.core.highlight.Dialect
@@ -50,6 +54,9 @@ sealed interface SaveState {
 
     /** The file has changed on disk since it was opened; saving waits for Overwrite or Cancel. */
     data object Conflict : SaveState
+
+    /** The document's edits were put back on a changed file and have not been checked; saving waits for Save anyway or Cancel. */
+    data object Unchecked : SaveState
 
     /** Saving, [fraction] of the way through, since [since], in [SystemClock.elapsedRealtime] milliseconds. */
     data class Saving(val fraction: Float, val since: Long) : SaveState
@@ -231,6 +238,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var fileChanged by mutableStateOf(false)
         private set
 
+    /**
+     * Whether the document's edits were put back on a file that another device changed while Rune was killed, so that they may
+     * not be where they were meant to be, and have been neither checked ([markReviewed]) nor saved (see [Document.suspect]).
+     */
+    override var suspect by mutableStateOf(false)
+        private set
+
     /** Why the unsaved edits kept for the file could not be restored, if they could not; the file opens without them. */
     var recoveryFailure: String? = null
         private set
@@ -322,20 +336,21 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val opened = ArrayList<ByteSource>()
         val document =
             try {
-                Journal.recover(directory, maxPages = CACHE_PAGES, openSaved = { openSaved(it).also(opened::add) }) { identity ->
-                    // The journal's edits are positions in the file as it was when the journal was made.
-                    val recorded = identity.toStamp()
-                    val now = FileStamp(raw.size, stamp?.lastModified)
-                    if (recorded.differsFrom(now)) throw SourceChangedException("$name has changed since its journal was made: $recorded is now $now")
-                    pages
-                }
+                // A file changed since the journal last read it has the journal replayed onto it as it now is.
+                val current = OriginalIdentity(key, raw.size, stamp?.lastModified ?: -1)
+                Journal.recover(directory, maxPages = CACHE_PAGES, openSaved = { openSaved(it).also(opened::add) }, current = current) { pages }
             } catch (e: Exception) {
                 opened.forEach { runCatching { it.close() } }
                 val kept = File(journalDir.parentFile, "${journalDir.name}${DocumentHost.KEPT}${System.currentTimeMillis()}")
                 Files.move(directory, kept.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 keptDirectory = kept
                 runeLog("journal of $name could not be replayed, and is kept in $kept: $e")
-                val why = if (e is SourceChangedException) "it has changed since" else e.message ?: e::class.java.simpleName
+                val why =
+                    when (e) {
+                        is SourceChangedException -> "it has changed since"
+                        is EditsDoNotFitException -> "it has changed since, too much for them to be put back"
+                        else -> e.message ?: e::class.java.simpleName
+                    }
                 recoveryFailure = "Could not restore the unsaved edits to $name: $why"
                 return null
             }
@@ -350,7 +365,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             readsFile = false
             if (now != null && stamp?.differsFrom(now) == true) fileChanged = true
         }
-        runeLog("journal of $name replayed length=${document.length} modified=${document.isModified} ms=${SystemClock.elapsedRealtime() - started}")
+        suspect = document.suspect
+        runeLog(
+            "journal of $name replayed length=${document.length} modified=${document.isModified} suspect=$suspect " +
+                "ms=${SystemClock.elapsedRealtime() - started}",
+        )
         return document
     }
 
@@ -377,6 +396,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         canUndo = document.canUndo
         canRedo = document.canRedo
         lineCount = document.tree.lineCount
+        revision = document.revision
         this.hasSelection = hasSelection
         if (document.revision != editedRevision) {
             editedRevision = document.revision
@@ -387,6 +407,37 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /** Whether the document is highlighted, as Markdown and MDX are. */
     val highlighted: Boolean get() = dialect != null
+
+    /** The document's revision as the screens last heard of it, which changes with every edit, undo, and redo. */
+    var revision by mutableLongStateOf(document.revision)
+        private set
+
+    // The version [changes] were last found in, and what they were.
+    private var changesOf: PieceTree? = null
+    private var changesFound: List<Difference> = emptyList()
+
+    /**
+     * Where the current version differs from the original, in order, for checking edits put back on a changed file: each run of
+     * inserted text, and each place where bytes of the original were deleted (see [PieceTree.differencesFrom]). Found from the
+     * pieces alone, without reading the document, and kept until the version changes.
+     */
+    fun changes(): List<Difference> {
+        val tree = document.tree
+        if (tree !== changesOf) {
+            changesFound = document.buffers.original?.let(tree::differencesFrom).orEmpty()
+            changesOf = tree
+        }
+        return changesFound
+    }
+
+    /** Records that the edits put back on a changed file have been checked, which the journal keeps. */
+    fun markReviewed() {
+        if (!suspect) return
+        document.markReviewed()
+        suspect = false
+        runeLog("edits to $name checked")
+        flushJournal()
+    }
 
     /**
      * Reports the change to the document since the last report to the highlighter, and moves [highlights] with it: the
@@ -607,11 +658,16 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Saves the text as it is now to the file. Unless [overwrite], a file changed on disk since it was opened or last saved is
-     * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Editing carries on while it
-     * saves, and [cancelSave] stops it.
+     * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Unless [checked], a [suspect]
+     * document is not saved either, and [saveState] becomes [SaveState.Unchecked]; overwriting a conflict, which only a save
+     * already asked about reaches, counts as checked. Editing carries on while it saves, and [cancelSave] stops it.
      */
-    fun save(overwrite: Boolean = false) {
+    fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
         if (saving != null || released) return
+        if (suspect && !checked) {
+            saveState = SaveState.Unchecked
+            return
+        }
         // The save's own file becomes the original, which the copy would have been.
         cancelCopy()
         val attempt = SaveAttempt(SystemClock.elapsedRealtime())
@@ -648,7 +704,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     fun cancelSave() {
         val attempt = saving
         if (attempt == null) {
-            if (saveState is SaveState.Conflict || saveState is SaveState.Failed) saveState = SaveState.Idle
+            if (saveState is SaveState.Conflict || saveState is SaveState.Unchecked || saveState is SaveState.Failed) saveState = SaveState.Idle
             return
         }
         val reached = attempt.cancel()
@@ -796,6 +852,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified ?: -1))
         this.stamp = stamp
         fileChanged = false
+        suspect = document.suspect
         saveState = SaveState.Idle
         onEdited(hasSelection)
         // So that the journal knows the file holds this version, should the app be killed.

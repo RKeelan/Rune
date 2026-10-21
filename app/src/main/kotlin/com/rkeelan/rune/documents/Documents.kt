@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.Journal
+import com.rkeelan.rune.core.JournalStatus
 import com.rkeelan.rune.core.readFully
 import com.rkeelan.rune.runeLog
 import com.rkeelan.rune.sinceProcessStart
@@ -120,16 +121,19 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             found.complete(Found(journals, kept))
             host.main.post(::listRestored)
             for (journal in journals) {
-                val modified =
+                val status =
                     try {
-                        Journal.isModified(journal.directory.toPath())
+                        Journal.status(journal.directory.toPath())
                     } catch (e: IOException) {
                         runeLog("could not read the journal of ${journal.key}: $e")
-                        true
+                        JournalStatus(modified = true, suspect = false)
                     }
                 host.main.post {
-                    restoredFor(journal.key)?.dirty = modified
-                    keptFor(journal.key)?.journalled = modified
+                    restoredFor(journal.key)?.let {
+                        it.dirty = status.modified
+                        it.suspect = status.suspect
+                    }
+                    keptFor(journal.key)?.journalled = status.modified
                 }
             }
         }, host.opens)

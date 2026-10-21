@@ -2,6 +2,7 @@ package com.rkeelan.rune
 
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +54,10 @@ import java.text.NumberFormat
 fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, onReleased: (EditorView) -> Unit, onBack: () -> Unit) {
     val interactions = LocalInteractions.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
+    // Whether the changes to a document whose edits were put back on a changed file are being stepped through, and which.
+    var reviewing by remember { mutableStateOf(false) }
+    var change by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = reviewing) { reviewing = false }
     val colours = MaterialTheme.colorScheme
     val highlightColours =
         HighlightColours(
@@ -96,7 +102,29 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
             when {
                 save == SaveState.Conflict -> ConflictBar(onCancel = document::cancelSave, onOverwrite = { document.save(overwrite = true) })
 
+                save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
+
                 save is SaveState.Saving && waited != null && waited >= OFFER_CANCEL_MILLIS -> SavingBar(save.fraction, waited, onCancel = document::cancelSave)
+
+                reviewing -> {
+                    // Found again only when the version changes, as editing while reviewing can.
+                    val changes = remember(document.revision) { document.changes() }
+                    val shown = change.coerceIn(0, maxOf(0, changes.lastIndex))
+                    fun show(index: Int) {
+                        change = index
+                        changes.getOrNull(index)?.let { editor?.showSelected(it.offset, it.offset + it.length) }
+                    }
+                    ReviewBar(
+                        change = shown,
+                        count = changes.size,
+                        onPrevious = { show(shown - 1) },
+                        onNext = { show(shown + 1) },
+                        onDone = {
+                            document.markReviewed()
+                            reviewing = false
+                        },
+                    )
+                }
 
                 else -> EditorBar(
                     canUndo = document.canUndo,
@@ -120,6 +148,12 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
                     onSelectAll = { editor?.selectAll() },
                     onGoToStart = { editor?.goToStart() },
                     onGoToEnd = { editor?.goToEnd() },
+                    canCheckEdits = document.suspect,
+                    onCheckEdits = {
+                        reviewing = true
+                        change = 0
+                        document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
+                    },
                 )
             }
         }
@@ -128,7 +162,8 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
 
 /**
  * What the line under the name says: whether the file has changed on disk, is being saved, or what became of it when a save failed
- * or was cancelled; whether it has changed on disk while the editor shows a copy of Rune's own; unsaved edits; and its lines.
+ * or was cancelled; whether the edits were put back on a file changed since they were made; whether it has changed on disk while
+ * the editor shows a copy of Rune's own; unsaved edits; and its lines.
  */
 private fun editorStatus(document: OpenDocument): String {
     val save = document.saveState
@@ -137,6 +172,7 @@ private fun editorStatus(document: OpenDocument): String {
             document.changedOnDisk -> "Changed on disk; Rune has stopped reading it"
             save is SaveState.Saving -> "Saving…"
             save is SaveState.Failed -> save.message
+            document.suspect -> "Edits put back on a changed file"
             document.fileChanged -> "Changed on disk since opened"
             document.dirty -> "Unsaved edits"
             else -> document.file.location
@@ -166,6 +202,8 @@ fun EditorBar(
     onSelectAll: () -> Unit,
     onGoToStart: () -> Unit,
     onGoToEnd: () -> Unit,
+    canCheckEdits: Boolean = false,
+    onCheckEdits: () -> Unit = {},
 ) {
     Row(
         Modifier.fillMaxWidth().height(BAR_HEIGHT).testTag("bar"),
@@ -178,7 +216,7 @@ fun EditorBar(
         BarButton(Icons.Paste, "Paste", "paste", enabled = true, onClick = onPaste)
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
-        BarMenu(onSelectAll, onGoToStart, onGoToEnd)
+        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits)
     }
 }
 
@@ -190,7 +228,7 @@ private fun BarButton(icon: ImageVector, description: String, tag: String, enabl
 }
 
 @Composable
-private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd: () -> Unit) {
+private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd: () -> Unit, canCheckEdits: Boolean, onCheckEdits: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         BarButton(Icons.More, "More", "menu", enabled = true) { open = true }
@@ -213,6 +251,13 @@ private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd:
                 open = false
                 onGoToEnd()
             }
+            // Only for a document whose edits were put back on a changed file.
+            if (canCheckEdits) {
+                MenuItem("Check edits", "menu-check-edits") {
+                    open = false
+                    onCheckEdits()
+                }
+            }
         }
     }
 }
@@ -220,6 +265,38 @@ private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd:
 @Composable
 private fun MenuItem(text: String, tag: String, onClick: () -> Unit) {
     DropdownMenuItem(text = { Text(text) }, onClick = onClick, modifier = Modifier.focusProperties { canFocus = false }.testTag(tag))
+}
+
+/**
+ * In place of the bar when Save is pressed for a document whose edits were put back on a changed file and not checked: Cancel, or
+ * Save anyway.
+ */
+@Composable
+private fun UncheckedBar(onCancel: () -> Unit, onSave: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Edits put back on a changed file", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = onCancel, modifier = Modifier.focusProperties { canFocus = false }.testTag("cancel-unchecked")) { Text("Cancel") }
+        TextButton(onClick = onSave, modifier = Modifier.focusProperties { canFocus = false }.testTag("save-anyway")) { Text("Save anyway") }
+    }
+}
+
+/**
+ * In place of the bar while the changes to a document whose edits were put back on a changed file are checked: which [change] of
+ * [count] is shown, previous and next, which never wrap, and Done, which counts the edits as checked. None takes focus.
+ */
+@Composable
+internal fun ReviewBar(change: Int, count: Int, onPrevious: () -> Unit, onNext: () -> Unit, onDone: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val format = NumberFormat.getIntegerInstance()
+        Text(
+            if (count == 0) "No changes" else "Change ${format.format(change + 1)} of ${format.format(count)}",
+            Modifier.weight(1f).testTag("review"),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        BarButton(Icons.Previous, "Previous change", "previous-change", enabled = change > 0, onClick = onPrevious)
+        BarButton(Icons.Next, "Next change", "next-change", enabled = change < count - 1, onClick = onNext)
+        TextButton(onClick = onDone, modifier = Modifier.focusProperties { canFocus = false }.testTag("review-done")) { Text("Done") }
+    }
 }
 
 /** In place of the bar when saving found the file changed on disk: Cancel, or Overwrite it. */

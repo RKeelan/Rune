@@ -11,11 +11,11 @@ import java.util.Locale
 
 /**
  * The text typed into a document that the last version its journal holds still has, from [Journal.recoverText], for a journal
- * that cannot be replayed against its original. The rest of that version is the file as it was when the journal began, whose
+ * that cannot be replayed against its original. The rest of that version is the file as the journal last read it, whose
  * bytes are not needed and are not read.
  */
 class RecoveredText internal constructor(
-    /** The file the journal was made for, as it was when the journal began. */
+    /** The file the journal was made for, as the journal last read it: when it began, or when its edits were last put back on it. */
     val identity: OriginalIdentity,
     private val tree: PieceTree,
     /** Whether every record in the log fitted the version before it, as only damage that its checksum missed could stop. */
@@ -95,7 +95,7 @@ class RecoveredText internal constructor(
     /** The paragraphs that say what the text is, where its runs were, and whether any of it is missing. */
     private fun preamble(name: String, runs: String): String = buildString {
         append("Rune could not put back the edits made to $name, so this is the text typed into it that its document still held when ")
-        append("Rune last wrote the edits down. $runs The rest of the document was $name as it was when the edits began, which held ")
+        append("Rune last wrote the edits down. $runs The rest of the document was $name as Rune had last read it, which held ")
         append("${count(identity.size)} bytes.\n")
         if (!complete) append("\nPart of the record of the edits was damaged, so the edits made after it are missing.\n")
         if (insertions.isEmpty()) append("\nThe document held no typed text.\n")

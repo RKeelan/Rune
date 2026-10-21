@@ -470,6 +470,18 @@ class EditorView(context: Context) :
 
     fun goToStart() = jumpToOffset(0)
 
+    /** Shows byte [start] at the top and selects up to [end], or puts the cursor at [start] if they are the same. */
+    fun showSelected(start: Long, end: Long) {
+        val doc = document ?: return
+        val from = start.coerceIn(0, doc.length)
+        jump = from
+        rebuild()
+        selectionStart = from
+        selectionEnd = end.coerceIn(from, doc.length)
+        BaseInputConnection.removeComposingSpans(imeEditable)
+        afterChange(setEditableSelection())
+    }
+
     fun goToEnd() {
         val doc = document ?: return
         jump = doc.length

@@ -201,13 +201,13 @@ class OpenDocumentTest {
         type(notes, 5, " world")
         documents.flushJournals()
         waitForFlush(notes)
-        // The file changes before the edits are saved, so they no longer fit it.
-        file.writeText("hello there\n")
+        // The file becomes too short for the edits before they are saved, so they no longer fit it.
+        file.writeText("hi\n")
 
         val root = afterKill()
         val after = testDocuments(root)
         val again = open(after)
-        assertEquals("hello there\n", text(again))
+        assertEquals("hi\n", text(again))
         assertFalse(again.dirty)
         assertFalse(again.canUndo)
         assertTrue(after.error.orEmpty(), after.error.orEmpty().startsWith("Could not restore the unsaved edits to notes.md"))

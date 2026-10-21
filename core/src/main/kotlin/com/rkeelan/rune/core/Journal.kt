@@ -24,10 +24,23 @@ import java.util.zip.CRC32
 data class OriginalIdentity(val uri: String, val size: Long, val lastModified: Long) {
     /** Whether [current], read from the file now, shows the file unchanged since this identity was recorded. */
     fun matches(current: OriginalIdentity): Boolean = this == current
+
+    /**
+     * Whether [current], read from the file now, shows the file changed since this identity was recorded: its size differs, or its
+     * last-modified time does where both are known. A last-modified time recorded as -1 is not known.
+     */
+    fun differsFrom(current: OriginalIdentity): Boolean =
+        size != current.size || (lastModified >= 0 && current.lastModified >= 0 && lastModified != current.lastModified)
 }
 
 /** A journal that cannot be replayed: its log is not a journal, or names a file that is missing or the wrong size. */
-class JournalException(message: String) : IOException(message)
+open class JournalException(message: String) : IOException(message)
+
+/** A journal whose edits do not fit the file they are replayed onto, as when another device has made the file shorter. */
+class EditsDoNotFitException(message: String) : JournalException(message)
+
+/** What a journal's log says of its document (see [Journal.status]). */
+class JournalStatus(val modified: Boolean, val suspect: Boolean)
 
 /**
  * A document's unsaved work, kept in a directory of its own in the app's private storage so that it survives the app being
@@ -116,6 +129,13 @@ class Journal private constructor(
     }
 
     internal fun recordUnsaved() = record(UNSAVED) {}
+
+    internal fun recordOnto(identity: OriginalIdentity) {
+        this.identity = identity
+        record(ONTO) { writeIdentity(identity) }
+    }
+
+    internal fun recordReviewed() = record(REVIEWED) {}
 
     internal fun recordCopy(file: Path, identity: OriginalIdentity) = record(COPY) {
         writeUTF(file.fileName.toString())
@@ -264,6 +284,12 @@ class Journal private constructor(
         // A copy of the original, wherever it falls in the log, holds the original's bytes from the start.
         private const val COPY = 9
 
+        // The journal was replayed onto the file as it was then, with this identity, after another device changed it.
+        private const val ONTO = 10
+
+        // The edits put back on a changed file have been checked.
+        private const val REVIEWED = 11
+
         /** Whether [directory] holds a journal, which [recover] replays. A journal never flushed holds nothing, and does not count. */
         fun exists(directory: Path): Boolean {
             val log = directory.resolve(LOG)
@@ -292,16 +318,39 @@ class Journal private constructor(
         }
 
         /**
-         * Whether the version the journal in [directory] ends at differs from the one last saved, as [Document.isModified] says of
-         * the document [recover] rebuilds from it. Works from the log alone, read as [recover] reads it, without the add buffer or
-         * any original, by numbering versions as [Document] does: each edit makes a new one, and undo and redo step to the one on
-         * top of their stack.
+         * What the log in [directory] says of the document [recover] rebuilds from it, as [Document.isModified] and
+         * [Document.suspect] would. Works from the log alone, read as [recover] reads it, without the add buffer or any original.
+         * Says nothing of a change to the file since the journal was last written, which only replaying it against the file finds.
          */
-        fun isModified(directory: Path): Boolean {
+        fun status(directory: Path): JournalStatus {
+            val records = readRecords(directory)
+            var suspect = false
+            for (record in records) {
+                when (record.type) {
+                    ONTO -> suspect = true
+                    REVIEWED, SAVED -> suspect = false
+                }
+            }
+            return JournalStatus(isModified(records), suspect)
+        }
+
+        /** Whether the version the journal in [directory] ends at differs from the one last saved (see [status]). */
+        fun isModified(directory: Path): Boolean = isModified(readRecords(directory))
+
+        private fun readRecords(directory: Path): List<Record> {
             val logPath = directory.resolve(LOG)
             val addPath = directory.resolve(ADD)
             val (records, _) = readLog(logPath, if (Files.exists(addPath)) Files.size(addPath) else 0)
             if (records.firstOrNull()?.type != IDENTITY) throw JournalException("$logPath is not a journal")
+            return records
+        }
+
+        /**
+         * Whether the version [records] end at differs from the one last saved, worked out by numbering versions as [Document] does:
+         * each edit makes a new one, and undo and redo step to the one on top of their stack. Reads each record's data, so the
+         * records are good for one reading.
+         */
+        private fun isModified(records: List<Record>): Boolean {
             var version = 0L
             var nextVersion = 1L
             var savedVersion = 0L
@@ -374,11 +423,16 @@ class Journal private constructor(
          * after it, is discarded.
          *
          * Until the document's first save, its original is the file it was opened from, which [openOriginal] opens given the
-         * identity the journal recorded. The app should compare that identity with the file's current one first, since the
-         * journal's edits are positions in the file as it was. A journal that records a copy of the file (see
-         * [Document.adoptCopy]) replays against the copy instead, the edits recorded before the copy included, since it holds the
-         * same bytes. After a save, or with a copy, the original is one of the journal's own files, which [openSaved] opens as
-         * [create]'s does, and [openOriginal] is not called. A copy that is missing or the wrong size throws [JournalException].
+         * identity the journal last recorded for it. The journal's edits are positions in the file as it was then. If [current],
+         * the file's identity now, differs from that one, as when another device has changed the file, the journal is replayed
+         * onto the file as it now is, an ONTO record notes the identity it was replayed onto, which later recoveries compare
+         * with, and the document is [Document.suspect] until [Document.markReviewed] or a save. An edit that does not fit the file
+         * as it now is throws [EditsDoNotFitException]. Without [current], the file is taken to be unchanged.
+         *
+         * A journal that records a copy of the file (see [Document.adoptCopy]) replays against the copy instead, the edits recorded
+         * before the copy included, since it holds the same bytes. After a save, or with a copy, the original is one of the
+         * journal's own files, which [openSaved] opens as [create]'s does, and [openOriginal] is not called. A copy that is missing
+         * or the wrong size throws [JournalException].
          */
         fun recover(
             directory: Path,
@@ -386,6 +440,7 @@ class Journal private constructor(
             maxPages: Int = 64,
             clock: () -> Long = ::monotonicMillis,
             openSaved: (Path) -> ByteSource = { FileChannelByteSource.open(it) },
+            current: OriginalIdentity? = null,
             openOriginal: (OriginalIdentity) -> ByteSource,
         ): Document {
             val logPath = directory.resolve(LOG)
@@ -401,6 +456,8 @@ class Journal private constructor(
                     it.mark(8)
                     it.readLong().also { _ -> it.reset() }
                 } ?: -1L
+            // The file as the journal last replayed onto it, whose bytes the first original holds.
+            val recorded = lastOnto(records) ?: identity
             // A save makes its own file the original, so a copy matters only before the first.
             val copy =
                 if (saves > 0) {
@@ -412,7 +469,7 @@ class Journal private constructor(
                         val copied = readIdentity(it)
                         it.reset()
                         if (!name.startsWith(COPY_PREFIX) || '/' in name || '\\' in name) throw JournalException("$name in $logPath is not a copy")
-                        if (copied.size != identity.size) throw JournalException("$name is a copy of ${copied.size} bytes, not ${identity.size}")
+                        if (copied.size != recorded.size) throw JournalException("$name is a copy of ${copied.size} bytes, not ${recorded.size}")
                         directory.resolve(name)
                     }
                 }
@@ -421,23 +478,26 @@ class Journal private constructor(
             log.truncate(validEnd)
             val addFile = openChannel(addPath)
             val archive = AppendFile(directory.resolve(ARCHIVE))
+            // Only a journal that still reads the file can be replayed onto it as it now is.
+            val onto = current?.takeIf { saves == 0 && copy == null && recorded.differsFrom(it) }
             val journal = Journal(directory, identity, pageSize, maxPages, openSaved, log, validEnd, addFile, addLength, archive, 1)
             try {
                 val source =
                     when {
-                        saves > 0 -> UnavailableSource(identity.size)
+                        saves > 0 -> UnavailableSource(recorded.size)
 
                         copy != null -> {
-                            if (!Files.isRegularFile(copy) || Files.size(copy) != identity.size) {
-                                throw JournalException("$copy is missing or not ${identity.size} bytes")
+                            if (!Files.isRegularFile(copy) || Files.size(copy) != recorded.size) {
+                                throw JournalException("$copy is missing or not ${recorded.size} bytes")
                             }
                             openSaved(copy)
                         }
 
-                        else -> openOriginal(identity).also {
-                            if (it.size != identity.size) {
+                        else -> openOriginal(recorded).also {
+                            val expected = (onto ?: recorded).size
+                            if (it.size != expected) {
                                 it.close()
-                                throw SourceChangedException("The original is ${it.size} bytes, not the ${identity.size} the journal recorded", it)
+                                throw SourceChangedException("The original is ${it.size} bytes, not the $expected expected", it)
                             }
                         }
                     }
@@ -451,7 +511,14 @@ class Journal private constructor(
                 for (record in records.drop(1)) {
                     val d = record.data
                     when (record.type) {
-                        EDIT -> document.replay(d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readBoolean())
+                        EDIT -> {
+                            val offset = d.readLong()
+                            val length = d.readLong()
+                            if (offset + length > document.length) {
+                                throw EditsDoNotFitException("An edit at $offset of $length bytes is past the end of ${document.length}")
+                            }
+                            document.replay(offset, length, d.readLong(), d.readLong(), d.readLong(), d.readBoolean())
+                        }
 
                         UNDO -> document.undo(d.readLong())
 
@@ -494,7 +561,19 @@ class Journal private constructor(
 
                         // Read before replaying, since the copy holds the original's bytes from the start.
                         COPY -> Unit
+
+                        ONTO -> {
+                            identity = readIdentity(d)
+                            document.suspect = true
+                        }
+
+                        REVIEWED -> document.suspect = false
                     }
+                }
+                if (onto != null) {
+                    journal.recordOnto(onto)
+                    identity = onto
+                    document.suspect = true
                 }
                 journal.identity = identity
                 // Remove what a save that never finished left behind, and originals no longer read whose deletion was lost.
@@ -516,8 +595,8 @@ class Journal private constructor(
         /**
          * The text typed into the document whose journal is in [directory] that its last version still holds, for a journal that
          * [recover] cannot replay, as when the file has changed since the journal began, or a copy or a file a save wrote is
-         * missing. Replays the edits, undos, and redos in the log over a stand-in for the original of the size the journal first
-         * recorded, which is never read, so neither the file nor any of the journal's own originals is needed. Saves are left out:
+         * missing. Replays the edits, undos, and redos in the log over a stand-in for the original of the size the journal last
+         * recorded for the file, which is never read, so neither the file nor any of the journal's own originals is needed. Saves are left out:
          * each makes the file it wrote the original, which would move what was typed before it out of the add buffer and into a
          * file that may be gone, and a save changes no offset.
          *
@@ -532,7 +611,7 @@ class Journal private constructor(
             val (records, _) = readLog(logPath, addLength)
             val first = records.firstOrNull()
             if (first == null || first.type != IDENTITY) throw JournalException("$logPath is not a journal")
-            val identity = readIdentity(first.data)
+            val identity = lastOnto(records) ?: readIdentity(first.data)
             val buffers = Buffers(OriginalBuffer(PageCache(UnavailableSource(identity.size))))
             readAdd(addPath, addLength, buffers.add)
             // Without a journal, nothing replayed is recorded again.
@@ -553,6 +632,12 @@ class Journal private constructor(
                 }
             }
             return RecoveredText(identity, document.tree, complete)
+        }
+
+        /** The identity in the last ONTO record of [records], if there is one, which a journal's later edits were made against. */
+        private fun lastOnto(records: List<Record>): OriginalIdentity? = records.lastOrNull { it.type == ONTO }?.data?.let {
+            it.mark(MAX_RECORD)
+            readIdentity(it).also { _ -> it.reset() }
         }
 
         private fun openChannel(path: Path): FileChannel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE)

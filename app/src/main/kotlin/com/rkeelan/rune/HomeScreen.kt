@@ -213,6 +213,7 @@ fun HomeScreen(
                         val state =
                             when {
                                 document.isSaving -> "Saving…"
+                                document.suspect -> "Edits to check"
                                 document.dirty -> "Unsaved edits"
                                 else -> null
                             }

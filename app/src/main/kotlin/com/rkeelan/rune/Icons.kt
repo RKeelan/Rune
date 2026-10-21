@@ -71,5 +71,9 @@ object Icons {
         )
     }
 
+    val Previous: ImageVector by lazy { icon("Previous", "M7.41,15.41L12,10.83l4.59,4.58L18,14l-6,-6 -6,6z") }
+
+    val Next: ImageVector by lazy { icon("Next", "M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6 -6,-6 1.41,-1.41z") }
+
     val Back: ImageVector by lazy { icon("Back", "M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z") }
 }

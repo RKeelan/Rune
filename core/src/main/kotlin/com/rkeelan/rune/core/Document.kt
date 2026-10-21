@@ -99,6 +99,20 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     val isModified: Boolean get() = version != savedVersion
 
     /**
+     * Whether the document's edits were put back on a file that had changed since they were made, so that they may not be where
+     * they were meant to be (see [Journal.recover]), and have not been checked since with [markReviewed] or saved.
+     */
+    var suspect = false
+        internal set
+
+    /** Records that the edits put back on a changed file have been checked, so that the document is no longer [suspect]. */
+    fun markReviewed() {
+        if (!suspect) return
+        suspect = false
+        journal?.recordReviewed()
+    }
+
+    /**
      * Replaces [length] bytes at [offset] with [bytes]. Typing is undone a word at a time: an edit extends the current undo step
      * when it comes less than [PAUSE_MILLIS] after the previous one and
      *
@@ -258,11 +272,12 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
 
     /**
      * Records that the app has copied [save]'s file to the destination, whose identity is now [identity]. The version [save]
-     * saved becomes the one [isModified] compares with.
+     * saved becomes the one [isModified] compares with, and the document is no longer [suspect].
      */
     fun markSaved(save: Save, identity: OriginalIdentity) {
         check(save.isFinished) { "The save is not finished" }
         savedVersion = saveVersions.getValue(save.id)
+        suspect = false
         journal!!.recordSaved(save.id, identity)
     }
 
@@ -360,6 +375,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
 
     internal fun replaySaved(id: Long) {
         savedVersion = saveVersions[id] ?: throw JournalException("Save $id was marked saved without beginning")
+        suspect = false
     }
 
     internal fun replayUnsaved() {

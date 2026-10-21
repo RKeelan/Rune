@@ -46,6 +46,9 @@ class KeptJournal internal constructor(
     /** Whether the recovered text is being saved, which keeps the journal from being discarded, since that would delete the text. */
     override val isSaving: Boolean get() = document?.isSaving == true
 
+    /** Whether its recovered text, should it have been put back on a changed file in its turn, is unchecked. */
+    override val suspect: Boolean get() = document?.suspect == true
+
     companion object {
         /** What the name of the recovered text starts with, followed by its extension. */
         const val RECOVERED = "recovered."

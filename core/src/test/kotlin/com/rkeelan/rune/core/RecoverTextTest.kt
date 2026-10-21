@@ -249,7 +249,7 @@ class RecoverTextTest {
             "Edits to app.log that could not be put back\n\n" +
                 "Rune could not put back the edits made to app.log, so this is the text typed into it that its document still held when " +
                 "Rune last wrote the edits down. Each run of text follows a line giving its byte offset in that document, which held 21 " +
-                "bytes. The rest of the document was app.log as it was when the edits began, which held 12 bytes.\n\n" +
+                "bytes. The rest of the document was app.log as Rune had last read it, which held 12 bytes.\n\n" +
                 "------ At byte 0 of 21 ------\nAB\n" +
                 "------ At byte 14 of 21 ------\nx-----y\n",
             String(Files.readAllBytes(plain), Charsets.UTF_8),

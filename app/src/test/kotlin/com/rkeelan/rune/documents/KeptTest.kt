@@ -65,13 +65,14 @@ class KeptTest {
         DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), InlineExecutor()) { InlineExecutor() }.journalDirectory(key)
 
     /**
-     * Storage in which notes.md's journal has been kept, because the file changed before the edits in it were saved, and the
-     * documents a process made from it, which kept the journal as it opened the file.
+     * Storage in which notes.md's journal has been kept, because the file became too short for its edits before they were saved,
+     * and the documents a process made from it, which kept the journal as it opened the file.
      */
     private fun keptStorage(): Pair<Documents, File> {
         // Not copied on opening, so that the journal depends on the file.
         type(open(testDocuments(dir, copyLimit = 0), PathFile(notes)), 5, " world")
-        notes.writeText("hello there\n")
+        // Too short now for the edit to be put back.
+        notes.writeText("hi\n")
         val root = killed(dir)
         val documents = testDocuments(root)
         open(documents, PathFile(notes))
@@ -176,7 +177,7 @@ class KeptTest {
     fun `text recovered for a file that is not Markdown is laid out plainly, and shown as its own type`() {
         val log = File(dir, "app.log").apply { writeText("started\n") }
         type(open(testDocuments(dir, copyLimit = 0), PathFile(log)), 8, "typed\n")
-        log.writeText("restarted\n")
+        log.writeText("x\n")
         val documents = testDocuments(killed(dir))
         open(documents, PathFile(log))
         val kept = documents.kept.single()

@@ -22,6 +22,9 @@ sealed interface ListedDocument {
      * copies that hold the edits the save is writing.
      */
     val isSaving: Boolean
+
+    /** Whether its edits were put back on a file changed since they were made, and have been neither checked nor saved since. */
+    val suspect: Boolean
 }
 
 /**
@@ -37,4 +40,8 @@ class RestoredDocument internal constructor(override val key: String, override v
 
     /** Never, since it holds no file. */
     override val isSaving: Boolean get() = false
+
+    /** As its journal last recorded; a change to the file since is found only when it is opened. */
+    override var suspect by mutableStateOf(false)
+        internal set
 }

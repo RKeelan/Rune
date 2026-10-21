@@ -91,7 +91,7 @@ class DebugReceiver : BroadcastReceiver() {
         "dump" -> buildString {
             for (document in app.documents.open) {
                 append("document ${document.name}: dirty=${document.dirty} changedOnDisk=${document.changedOnDisk} ")
-                append("readsFile=${document.readsFile} fileChanged=${document.fileChanged} ")
+                append("readsFile=${document.readsFile} fileChanged=${document.fileChanged} suspect=${document.suspect} ")
                 append("save=${document.saveState} indexed=${"%.3f".format(Locale.ROOT, document.indexed)} lines=${document.lineCount} ")
                 append("pages=${document.pages.residentPages}\n")
             }
