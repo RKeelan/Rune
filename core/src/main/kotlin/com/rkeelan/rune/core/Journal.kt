@@ -513,6 +513,48 @@ class Journal private constructor(
             }
         }
 
+        /**
+         * The text typed into the document whose journal is in [directory] that its last version still holds, for a journal that
+         * [recover] cannot replay, as when the file has changed since the journal began, or a copy or a file a save wrote is
+         * missing. Replays the edits, undos, and redos in the log over a stand-in for the original of the size the journal first
+         * recorded, which is never read, so neither the file nor any of the journal's own originals is needed. Saves are left out:
+         * each makes the file it wrote the original, which would move what was typed before it out of the add buffer and into a
+         * file that may be gone, and a save changes no offset.
+         *
+         * Reads the log as [recover] does, so a record cut short by a crash, and anything after it, is discarded, as are edits that
+         * name add-buffer bytes that are missing. Changes nothing in [directory]. Throws [JournalException] if the log does not
+         * start with a journal's first record, whole.
+         */
+        fun recoverText(directory: Path): RecoveredText {
+            val logPath = directory.resolve(LOG)
+            val addPath = directory.resolve(ADD)
+            val addLength = if (Files.exists(addPath)) Files.size(addPath) else 0
+            val (records, _) = readLog(logPath, addLength)
+            val first = records.firstOrNull()
+            if (first == null || first.type != IDENTITY) throw JournalException("$logPath is not a journal")
+            val identity = readIdentity(first.data)
+            val buffers = Buffers(OriginalBuffer(PageCache(UnavailableSource(identity.size))))
+            readAdd(addPath, addLength, buffers.add)
+            // Without a journal, nothing replayed is recorded again.
+            val document = Document(buffers)
+            var complete = true
+            for (record in records.drop(1)) {
+                val d = record.data
+                try {
+                    when (record.type) {
+                        EDIT -> document.replay(d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readBoolean())
+                        UNDO -> document.undo(d.readLong())
+                        REDO -> document.redo(d.readLong())
+                    }
+                } catch (_: IllegalArgumentException) {
+                    // An edit beyond the end of the version before it.
+                    complete = false
+                    break
+                }
+            }
+            return RecoveredText(identity, document.tree, complete)
+        }
+
         private fun openChannel(path: Path): FileChannel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE)
 
         /** [length] bytes of [channel] from [position], or null if it ends first. */

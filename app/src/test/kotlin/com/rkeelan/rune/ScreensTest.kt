@@ -19,8 +19,10 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.Recents
+import com.rkeelan.rune.documents.RecoveredFile
 import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.editor.EditorView
 import org.junit.Assert.assertEquals
@@ -89,6 +91,26 @@ class ScreensTest {
         return testDocuments(storage).also { shadowOf(Looper.getMainLooper()).idle() }
     }
 
+    /**
+     * Documents as a new process makes them, with [make], when an earlier one kept the journal of [name], which could not be
+     * replayed.
+     */
+    private fun keeping(name: String, make: (File) -> Documents = { testDocuments(it) }): Documents {
+        val storage = folder.newFolder()
+        // Not copied on opening, as a journal that depends on its file is the kind that cannot be replayed.
+        val edited = openFile(testDocuments(storage, copyLimit = 0), dir, name)
+        compose.runOnUiThread {
+            edited.document.replace(0, 0, "x".toByteArray(), 0)
+            edited.onEdited(hasSelection = false)
+        }
+        edited.document.journal!!.flush()
+        val journal = edited.document.journal!!.directory.toFile()
+        edited.abandon()
+        // Set aside, as a journal that cannot be replayed is.
+        assertTrue(journal.renameTo(File(journal.parentFile, journal.name + DocumentHost.KEPT + "1")))
+        return make(storage).also { shadowOf(Looper.getMainLooper()).idle() }
+    }
+
     private fun back() {
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
@@ -144,6 +166,29 @@ class ScreensTest {
         compose.onNodeWithTag("undo").performClick()
         compose.onAllNodesWithTag("document").assertCountEquals(1)
         compose.onAllNodesWithTag("recent").assertCountEquals(0)
+    }
+
+    @Test
+    fun `a kept journal is listed after the documents open, opens its recovered text, and swiping it away discards it, with Undo`() {
+        documents = keeping("notes.md")
+        closing = Closing(documents)
+        openFile(documents, dir, "Log.md")
+        show()
+
+        val rows = compose.onAllNodesWithTag("document")
+        rows.assertCountEquals(2)
+        rows[0].assertTextContains("Log.md", substring = true)
+        rows[1].assertTextContains("notes.md", substring = true)
+        rows[1].assertTextContains("Edits not put back", substring = true)
+        rows[1].performClick()
+        assertEquals(listOf(documents.kept.single().key), opened)
+
+        rows[1].performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        compose.onNodeWithTag("snackbar").assertTextEquals("Discarded the edits to notes.md")
+        compose.onNodeWithTag("undo").performClick()
+        compose.onAllNodesWithTag("document").assertCountEquals(2)
     }
 
     @Test
@@ -364,6 +409,36 @@ class ScreensTest {
         compose.waitForIdle()
         compose.onAllNodesWithTag("document").assertCountEquals(0)
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+    }
+
+    @Test
+    fun `a kept journal whose recovered text is being saved says so, and a swipe leaves it and names the text`() {
+        // The recovered text's work on its file waits for the test to run it.
+        val fileThread = QueuedExecutor()
+        documents =
+            keeping("notes.md") { storage ->
+                val host = DocumentHost(Handler(Looper.getMainLooper()), File(storage, "private"), InlineExecutor()) { fileThread }
+                Documents(host, Recents(File(storage, "recents.json"), InlineExecutor()))
+            }
+        closing = Closing(documents)
+        val kept = documents.kept.single()
+        var recovered: OpenDocument? = null
+        compose.runOnUiThread { documents.open(RecoveredFile(kept)) { recovered = it } }
+        shadowOf(Looper.getMainLooper()).idle()
+        val text = checkNotNull(recovered) { "the recovered text did not open" }
+        compose.runOnUiThread {
+            text.document.replace(0, 0, "x".toByteArray(), 0)
+            text.onEdited(hasSelection = false)
+            text.save()
+        }
+        show()
+        compose.onNodeWithTag("document").assertTextContains("Edits not put back · Saving…", substring = true)
+
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        assertEquals(listOf(kept), documents.kept.toList())
+        compose.onNodeWithTag("status").assertTextEquals("Edits to notes.md are saving; open them to cancel the save")
     }
 
     @Test

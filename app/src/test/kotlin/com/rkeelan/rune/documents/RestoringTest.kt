@@ -216,7 +216,7 @@ class RestoringTest {
     }
 
     @Test
-    fun `kept journals and journals that name no file are left where they are, and not listed`() {
+    fun `kept journals are listed apart from restored documents, and journals that name no file are left where they are, unlisted`() {
         edit(testDocuments(dir), notes)
         val private = File(dir, "private")
         val journal = private.listFiles()!!.single()
@@ -225,6 +225,7 @@ class RestoringTest {
 
         val (documents, root) = afterKill()
         assertEquals(listOf(notes.path), documents.restored.map { it.key })
+        assertEquals(listOf("${journal.name}${DocumentHost.KEPT}1"), documents.kept.map { it.directory.name })
         val restored = documents.restored.single()
         documents.close(restored)
         documents.finishClose(restored)

@@ -42,6 +42,9 @@ interface DocumentFile {
     /** Where the file is, such as "Download/rune-test" or "OneDrive", which never needs the provider. */
     val location: String
 
+    /** The name whose extension gives the file's type, which its highlighting and font follow: its [name], unless it goes by another. */
+    val typeName: String get() = name
+
     /** Asks for the file's [name], so that it gives the name from then on. */
     fun describe(cancel: CancellationSignal? = null)
 

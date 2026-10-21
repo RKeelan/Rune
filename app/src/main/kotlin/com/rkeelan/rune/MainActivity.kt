@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 new = { createFile.launch("Untitled.md") },
                 reopen = { key ->
                     opening = interactions.startPending("open-file")
-                    open(DocumentFile.of(this, key), OpenAt.Start, fromHome = true)
+                    open(fileFor(key), OpenAt.Start, fromHome = true)
                 },
                 createEditor = { context ->
                     EditorView(context).apply {
@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) handle(intent)
         // The editor on top when Android killed the process comes back once its file has opened again, if Home is still on top.
-        recreated?.reopen?.let { open(DocumentFile.of(this, it), OpenAt.Start, fromHome = true) }
+        recreated?.reopen?.let { open(fileFor(it), OpenAt.Start, fromHome = true) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -103,6 +103,9 @@ class MainActivity : ComponentActivity() {
         val launch = launchFile(intent) ?: return
         open(DocumentFile.of(this, launch.key), launch.at, fromHome = false)
     }
+
+    /** The file [key] names, or the text recovered from the kept journal whose key it is. */
+    private fun fileFor(key: String): DocumentFile = app.documents.recoveredFile(key) ?: DocumentFile.of(this, key)
 
     /** Opens a file from the system's pickers, keeping access to it so that it reopens from Home after a restart. */
     private fun openPicked(uri: Uri) {

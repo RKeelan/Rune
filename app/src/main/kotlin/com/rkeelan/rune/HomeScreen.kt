@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.KeptJournal
 import com.rkeelan.rune.documents.ListedDocument
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.RecentFile
@@ -92,8 +93,8 @@ class Closing(private val documents: Documents) {
 }
 
 /**
- * Home as [documents] and [closing] have it. Tapping an open document shows it with [onOpenDocument]; tapping a restored document
- * or a recent file opens it with [onReopen], given its key.
+ * Home as [documents] and [closing] have it. Tapping an open document shows it with [onOpenDocument]; tapping a restored document,
+ * a kept journal, or a recent file opens it with [onReopen], given its key.
  */
 @Composable
 fun HomeRoute(
@@ -113,8 +114,11 @@ fun HomeRoute(
             closing.expire(offer)
         }
     }
-    // Those this process opened, most recent first, and then those an earlier process had open.
-    val open: List<ListedDocument> = documents.open.toList() + documents.restored.toList()
+    // Those this process opened, most recent first, then those an earlier process had open, then the journals that could not be
+    // replayed. The text recovered from a kept journal is listed as the journal, whose key its document has while it is open.
+    val kept = documents.kept.toList()
+    val keptKeys = kept.mapTo(HashSet()) { it.key }
+    val open: List<ListedDocument> = documents.open.filter { it.key !in keptKeys } + documents.restored.toList() + kept
     val openKeys = open.mapTo(HashSet()) { it.key }
     // A document not swiped away because it is saving, which the line under the title explains until the save ends, or until
     // something newer is said there.
@@ -124,7 +128,7 @@ fun HomeRoute(
     // Not the file's name, which a provider is asked for off the main thread as the file opens.
     val status =
         when {
-            waited == null -> refused?.takeIf { it.isSaving }?.let { "${it.name} is saving; open it to cancel the save" } ?: documents.error.orEmpty()
+            waited == null -> refused?.takeIf { it.isSaving }?.let(::savingRefusal) ?: documents.error.orEmpty()
             cancellable -> ""
             else -> "Opening…"
         }
@@ -133,11 +137,12 @@ fun HomeRoute(
         recents = documents.recents.files.filter { it.key !in openKeys },
         status = status,
         opening = if (cancellable) "Opening… ${formatWait(waited)}" else null,
-        closed = offer?.document?.name,
+        closed = offer?.document?.let { if (it is KeptJournal) "Discarded the edits to ${it.name}" else "Closed ${it.name}" },
         onOpenDocument = { document ->
             when (document) {
                 is OpenDocument -> onOpenDocument(document)
                 is RestoredDocument -> onReopen(document.key)
+                is KeptJournal -> onReopen(document.key)
             }
         },
         onOpenRecent = { onReopen(it.key) },
@@ -152,10 +157,20 @@ fun HomeRoute(
 }
 
 /**
+ * What the line under the title says when [document] is swiped while it is saving. A kept journal is named, as its row is, for the
+ * file it was made for, though what is saving is the text recovered from it.
+ */
+private fun savingRefusal(document: ListedDocument): String = if (document is KeptJournal) {
+    "Edits to ${document.name} are saving; open them to cancel the save"
+} else {
+    "${document.name} is saving; open it to cancel the save"
+}
+
+/**
  * The first screen: the documents open, each with whether it has unsaved edits or is being saved, above the files opened recently,
  * most recent first, with Open and New below them, within reach of the thumb. Swiping an open document away closes it, and a
- * snackbar offers to undo that. A document being saved stays where it is when swiped, and [onCloseRefused] is called instead.
- * While a file is slow to open, [opening] says how long it has taken, with Cancel, in place of Open and New.
+ * snackbar saying so, [closed], offers to undo that. A document being saved stays where it is when swiped, and [onCloseRefused]
+ * is called instead. While a file is slow to open, [opening] says how long it has taken, with Cancel, in place of Open and New.
  */
 @Composable
 fun HomeScreen(
@@ -242,7 +257,7 @@ fun HomeScreen(
                         }
                     },
                 ) {
-                    Text("Closed $closed", Modifier.testTag("snackbar"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(closed, Modifier.testTag("snackbar"), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             Row(

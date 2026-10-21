@@ -137,8 +137,36 @@ class DocumentHost(
         if (!directory.deleteRecursively()) runeLog("could not delete all of $directory")
     }
 
+    /**
+     * The journals set aside as kept, newest first, each with the key of the file its log's first record names, and the name of
+     * the text recovered from it, if that has been written. One whose first record is damaged names no file, and is left where it
+     * is. [Documents] runs it when the app starts, after [findJournals].
+     */
+    fun findKept(): List<FoundJournal> = privateDir.listFiles().orEmpty()
+        .filter { KEPT in it.name }
+        .mapNotNull { directory ->
+            try {
+                if (!Journal.exists(directory.toPath())) return@mapNotNull null
+                FoundJournal(Journal.peek(directory.toPath()).uri, directory, KeptJournal.findRecovered(directory))
+            } catch (e: IOException) {
+                runeLog("the kept journal in $directory names no file, and is left there: $e")
+                null
+            }
+        }.sortedByDescending { it.directory.name.substringAfterLast(KEPT).toLongOrNull() ?: 0L }
+
+    /** Deletes the kept journal in [directory], with the text recovered from it. */
+    fun deleteKept(directory: File) {
+        if (!directory.deleteRecursively()) runeLog("could not delete all of $directory")
+    }
+
+    /** Whether [key] names a file in [privateDir], as the text recovered from a kept journal is. */
+    fun isPrivate(key: String): Boolean = key.startsWith(privateDir.path + File.separator)
+
     companion object {
-        /** In the name of a journal's directory once it has been set aside, unreplayed, under a name nothing deletes. */
+        /**
+         * In the name of a journal's directory once it has been set aside, unreplayed, under a name nothing deletes but discarding
+         * it on Home, followed by when it was set aside, in milliseconds since the epoch.
+         */
         const val KEPT = "-kept-"
 
         /** [copyLimit] unless changed: 64 MB, until copying has been timed on the phone. */
@@ -146,8 +174,11 @@ class DocumentHost(
     }
 }
 
-/** A journal an earlier process left in [directory], for the file [key] names. */
-class FoundJournal(val key: String, val directory: File)
+/**
+ * A journal an earlier process left in [directory], for the file [key] names, and for a kept journal, the name of the text
+ * recovered from it, if that has been written.
+ */
+class FoundJournal(val key: String, val directory: File, val recovered: String? = null)
 
 /**
  * An open document: its file, the text as edited, and what the screens show about it. It lives in the app's [Documents], not in
@@ -167,7 +198,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     override val location: String get() = file.location
 
     /** Markdown and MDX are set in a proportional font, which suits prose; everything else in a monospaced one. */
-    val monospace: Boolean = !isMarkdown(file.name)
+    val monospace: Boolean = !isMarkdown(file.typeName)
 
     // Declared before [document], since opening it can set them.
 
@@ -204,10 +235,14 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var recoveryFailure: String? = null
         private set
 
+    /** Where the journal that could not be replayed was set aside, if one was. */
+    var keptDirectory: File? = null
+        private set
+
     val document: Document = openDocument(raw)
 
     /** The flavour of Markdown the file is highlighted as, or null for a file that is not highlighted. */
-    private val dialect: Dialect? = Dialect.forFileName(file.name)
+    private val dialect: Dialect? = Dialect.forFileName(file.typeName)
 
     /**
      * Highlights the document on a thread of its own until [release]. Its reads keep none of the pages they read, since lexing
@@ -298,6 +333,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 opened.forEach { runCatching { it.close() } }
                 val kept = File(journalDir.parentFile, "${journalDir.name}${DocumentHost.KEPT}${System.currentTimeMillis()}")
                 Files.move(directory, kept.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                keptDirectory = kept
                 runeLog("journal of $name could not be replayed, and is kept in $kept: $e")
                 val why = if (e is SourceChangedException) "it has changed since" else e.message ?: e::class.java.simpleName
                 recoveryFailure = "Could not restore the unsaved edits to $name: $why"

@@ -31,7 +31,8 @@ sealed interface OpenAt {
  * The documents open, most recently opened first, and the files opened before ([recents]). Opening reads the file's first screen
  * before the document is listed, so that the editor shows text in its first frame, and restores the unsaved edits an earlier
  * process kept for the file in its journal. The documents an earlier process had open with a journal are listed as [restored]
- * from the start, and each is opened only when asked for. Called on the main thread.
+ * from the start, and each is opened only when asked for. Journals that could not be replayed are listed as [kept], and each
+ * opens as the text recovered from it. Called on the main thread.
  *
  * Each open runs on a thread of its own, because a provider can take any time to answer, or never answer at all. Nothing waits
  * for an open, and none is timed out, since a provider still downloading a large file from the cloud is slow but not stuck;
@@ -52,6 +53,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      */
     val restored = mutableStateListOf<RestoredDocument>()
 
+    /**
+     * The journals that could not be replayed, newest first, each set aside where nothing deletes it but [finishClose]. Home lists
+     * them after [restored]. Each opens as its [RecoveredFile], whose document is in [open] while it is open.
+     */
+    val kept = mutableStateListOf<KeptJournal>()
+
     /** When the oldest open still waited for was asked for, in [SystemClock.elapsedRealtime] milliseconds, or null if none is. */
     var openingSince: Long? by mutableStateOf(null)
         private set
@@ -69,14 +76,17 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /** Restored documents taken off the list by [close], whose journals stay until [finishClose]. */
     private val closingRestored = ArrayList<RestoredDocument>()
 
+    /** Kept journals taken off the list by [close], which stay, with their recovered text, until [finishClose]. */
+    private val closingKept = ArrayList<KeptJournal>()
+
     /** The opens still waited for, by the key of the file each opens. */
     private val opening = HashMap<String, Opening>()
 
     /** By file key, the last work asked for on the file's journal directory, which the next waits for. Work done is dropped. */
     private val journalWork = HashMap<String, CompletableFuture<*>>()
 
-    /** The journals earlier processes left, found as the app starts, for [restored]. */
-    private val found = CompletableFuture<List<FoundJournal>>()
+    /** The journals earlier processes left, and those they kept, found as the app starts, for [restored] and [kept]. */
+    private val found = CompletableFuture<Found>()
 
     /** Whether [restored] has been filled from [found]. */
     private var listedRestored = false
@@ -100,7 +110,14 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                     runeLog("could not find the journals earlier processes left: $e")
                     emptyList()
                 }
-            found.complete(journals)
+            val kept =
+                try {
+                    host.findKept()
+                } catch (e: IOException) {
+                    runeLog("could not find the journals earlier processes kept: $e")
+                    emptyList()
+                }
+            found.complete(Found(journals, kept))
             host.main.post(::listRestored)
             for (journal in journals) {
                 val modified =
@@ -110,13 +127,21 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                         runeLog("could not read the journal of ${journal.key}: $e")
                         true
                     }
-                host.main.post { restoredFor(journal.key)?.dirty = modified }
+                host.main.post {
+                    restoredFor(journal.key)?.dirty = modified
+                    keptFor(journal.key)?.journalled = modified
+                }
             }
         }, host.opens)
 
     fun find(key: String): OpenDocument? = open.firstOrNull { it.key == key }
 
     private fun restoredFor(key: String): RestoredDocument? = restored.firstOrNull { it.key == key } ?: closingRestored.firstOrNull { it.key == key }
+
+    private fun keptFor(key: String): KeptJournal? = kept.firstOrNull { it.key == key } ?: closingKept.firstOrNull { it.key == key }
+
+    /** The text recovered from the kept journal whose key is [key], if one is, to open in place of the file the key names. */
+    fun recoveredFile(key: String): DocumentFile? = keptFor(key)?.let(::RecoveredFile)
 
     /**
      * Lists the documents whose journals earlier processes left, waiting at most [millis] for them to be found. The activity calls
@@ -135,15 +160,20 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     private fun listRestored() {
         if (listedRestored) return
-        val journals = found.getNow(null) ?: return
+        val found = found.getNow(null) ?: return
         listedRestored = true
         val recent = recents.files.withIndex().associate { (index, file) -> file.key to index }
-        // Those not among the recent files come last, as they were found.
-        journals.filter { find(it.key) == null }.sortedBy { recent[it.key] ?: Int.MAX_VALUE }.mapTo(restored) { journal ->
+        // Those not among the recent files come last, as they were found. Text recovered from a kept journal, edited before the
+        // process was killed, is listed as its kept journal, which opens it.
+        found.journals.filter { find(it.key) == null && !host.isPrivate(it.key) }.sortedBy { recent[it.key] ?: Int.MAX_VALUE }.mapTo(restored) { journal ->
             val file = recent[journal.key]?.let(recents.files::get)
             RestoredDocument(journal.key, file?.name ?: DocumentFile.nameOf(journal.key), file?.location.orEmpty())
         }
-        runeLog("restored ${restored.size} documents (+${sinceProcessStart()} ms)")
+        found.kept.mapTo(kept) { journal ->
+            val file = recent[journal.key]?.let(recents.files::get)
+            KeptJournal(journal.directory, file?.name ?: DocumentFile.nameOf(journal.key), journal.recovered)
+        }
+        runeLog("restored ${restored.size} documents and ${kept.size} kept journals (+${sinceProcessStart()} ms)")
     }
 
     /**
@@ -152,12 +182,17 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * that [finishClose] leaves it open. A file already being opened is not opened again, unless that open was cancelled.
      */
     fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onOpened: (OpenDocument) -> Unit) {
-        // A restored document closed while Undo is offered keeps its journal, for this open to replay.
+        // A restored document closed while Undo is offered keeps its journal, for this open to replay, and a kept journal keeps the
+        // text recovered from it.
         closingRestored.removeAll { it.key == file.key }
+        closingKept.firstOrNull { it.key == file.key }?.let { journal ->
+            closingKept.remove(journal)
+            kept.add(0, journal)
+        }
         closing.firstOrNull { it.key == file.key }?.let { document ->
             closing.remove(document)
             open.add(0, document)
-            recents.opened(document.file)
+            if (!host.isPrivate(document.key)) recents.opened(document.file)
         }
         find(file.key)?.let { document ->
             if (at is OpenAt.Offset) document.position = document.position.jumpingTo(at.offset)
@@ -253,7 +288,10 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             openingChanged()
             open.add(0, document)
             restored.removeAll { it.key == file.key }
-            recents.opened(file)
+            // Text recovered from a kept journal is reached through the journal, not among the recent files.
+            if (!host.isPrivate(file.key)) recents.opened(file)
+            keptFor(file.key)?.document = document
+            document.keptDirectory?.let { kept.add(0, KeptJournal(it, file.name)) }
             document.startIndex()
             // After the document is listed, so that the editor's first frame never waits for the copy.
             document.startCopy()
@@ -324,6 +362,17 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 }
                 index
             }
+
+            // With the document of its recovered text, if that is open, so that Undo brings both back.
+            is KeptJournal -> {
+                val index = kept.indexOf(document)
+                if (index >= 0) {
+                    kept.removeAt(index)
+                    closingKept.add(document)
+                    document.document?.let { if (open.remove(it)) closing.add(it) }
+                }
+                index
+            }
         }
     }
 
@@ -336,18 +385,25 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             }
 
             is RestoredDocument -> if (closingRestored.remove(document)) restored.add(index.coerceIn(0, restored.size), document)
+
+            is KeptJournal -> if (closingKept.remove(document)) {
+                kept.add(index.coerceIn(0, kept.size), document)
+                document.document?.let { if (closing.remove(it)) open.add(0, it) }
+            }
         }
     }
 
     /** Whether [document] has been closed with [close], and neither brought back, opened again, nor closed for good. */
-    fun isClosing(document: ListedDocument): Boolean = document in closing || document in closingRestored
+    fun isClosing(document: ListedDocument): Boolean = document in closing || document in closingRestored || document in closingKept
 
     /**
      * Closes [document] for good, unless it has been brought back or opened again: closes its file, if it has one open, and
      * deletes its journal and private copies. An open document's own open finished with the journal directory before it was
      * listed, so the deletion waits only for the document's own work on its file. An open document being saved, as it can be if
      * the save began after [close], goes back to the top of the list instead, since [close] would have refused it. A restored
-     * document's deletion waits for the journals to have been found, and for any open of its file still waited for.
+     * document's deletion waits for the journals to have been found, and for any open of its file still waited for. A kept journal
+     * is deleted with the text recovered from it and that text's own journal, unless that text is being saved, when the two go
+     * back on their lists instead.
      */
     fun finishClose(document: ListedDocument) {
         when (document) {
@@ -369,6 +425,29 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 val key = document.key
                 val after = journalWork[key] ?: cleaned
                 followJournalWork(key, after.handle { _, _ -> }.thenRunAsync({ host.deleteJournal(key) }, host.opens))
+            }
+
+            // Its recovered text's document, if open, closes first, deleting the journal of its own edits, so that nothing still
+            // reads the recovered text when the kept journal's directory, which holds it, is deleted.
+            is KeptJournal -> {
+                if (!closingKept.remove(document)) return
+                if (document.isSaving) {
+                    runeLog("the journal of ${document.name} kept in ${document.directory.name} was not discarded, since its text is saving")
+                    kept.add(0, document)
+                    document.document?.let { if (closing.remove(it)) open.add(0, it) }
+                    return
+                }
+                runeLog("discarded the journal of ${document.name} kept in ${document.directory.name}")
+                val key = document.key
+                val recovered = document.document?.takeIf { closing.remove(it) }
+                document.document = null
+                val after = recovered?.release() ?: journalWork[key] ?: cleaned
+                val deleted =
+                    after.handle { _, _ -> }.thenRunAsync({
+                        host.deleteJournal(key)
+                        host.deleteKept(document.directory)
+                    }, host.opens)
+                followJournalWork(key, deleted)
             }
         }
     }
@@ -426,6 +505,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
         fun waitedMillis(): Long = (SystemClock.elapsedRealtimeNanos() - requested) / 1_000_000
     }
+
+    /** The journals earlier processes left, and those they kept. */
+    private class Found(val journals: List<FoundJournal>, val kept: List<FoundJournal>)
 
     private companion object {
         /**
