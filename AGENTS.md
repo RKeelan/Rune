@@ -10,7 +10,7 @@ Rune is an Android text editor for Markdown and MDX, built to open very large fi
 - `README.md` describes the flavours and how to install `dev` and open files by path. Only `dev` reads the launch extras (`LaunchExtras.kt`) and answers the debug receiver (`app/src/dev/.../DebugReceiver.kt`), whose comments list the extras and commands.
 - The app logs to logcat with tag `Rune`, each line prefixed `RUNE`. `adb shell setprop log.tag.RuneIC DEBUG` logs every call the keyboard makes.
 - `scripts/` drives the emulator over adb: `make-test-files.sh` builds the large test files in `/sdcard/Download/rune-test`, `gboard.sh` taps Gboard's keys, `measure-open.sh` and `measure-scroll.sh` time opening and scrolling, and `measure-copy.sh` times the copy that opening makes. `glide.ps1` glides through the emulator console, which leaves Gboard in handwriting mode until the emulator restarts.
-- Test on the `Rune_Pixel10ProXL` AVD, which matches the phone's display. Its SDK root is `C:\Users\<user>\Android-Play`, so set `ANDROID_HOME` and `ANDROID_SDK_ROOT` to it before starting the emulator. Set `ANDROID_SERIAL` before any adb command, and never install on a physical phone without the maintainer's agreement.
+- Test on the `Rune_Pixel10ProXL` AVD, which matches the phone's display. Its SDK root is `C:\Users\<user>\Android-Play`, so set `ANDROID_HOME` and `ANDROID_SDK_ROOT` to it before starting the emulator. Always start the emulator with `-no-audio`, headless or not: without it the emulator opens an audio stream to the host, which makes the PC's speakers pop. Set `ANDROID_SERIAL` before any adb command, and never install on a physical phone without the maintainer's agreement.
 
 ## Build Commands
 
