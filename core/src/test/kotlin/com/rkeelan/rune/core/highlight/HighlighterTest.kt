@@ -1,5 +1,12 @@
 package com.rkeelan.rune.core.highlight
 
+import com.rkeelan.rune.core.Buffers
+import com.rkeelan.rune.core.OriginalBuffer
+import com.rkeelan.rune.core.PageCache
+import com.rkeelan.rune.core.PieceTree
+import com.rkeelan.rune.core.StallingSource
+import com.rkeelan.rune.core.eventually
+import com.rkeelan.rune.core.returnsAtOnce
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,6 +21,21 @@ class HighlighterTest {
         val result = poll(10, TimeUnit.SECONDS)
         assertNotNull("No result within 10 seconds", result)
         return result!!
+    }
+
+    @Test
+    fun closingInterruptsNoReadOfTheFile() {
+        // Interrupting a thread blocked in a read of a FileChannel closes the channel, and waits for every read of it to return.
+        val file = StallingSource("# Title\n\nSome text.\n".toByteArray()) { Thread.currentThread().name == "Rune highlighter" }
+        val tree = PieceTree(Buffers(OriginalBuffer(PageCache(file))))
+        val highlighter = Highlighter(Dialect.MARKDOWN, tree)
+        highlighter.request(tree, 0, 10) {}
+        file.awaitStall()
+
+        returnsAtOnce("closing the highlighter") { highlighter.close() }
+        file.answer()
+        eventually("the read to return") { file.returned.get() == file.reads.get() }
+        assertFalse(file.interrupted)
     }
 
     @Test

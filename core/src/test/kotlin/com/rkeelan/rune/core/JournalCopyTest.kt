@@ -90,7 +90,9 @@ class JournalCopyTest {
         edit(document, 0, 1, "")
         document.journal!!.flush()
         adoptCopy(document)
-        assertThrows("the file is no longer read", IOException::class.java) { sources.first().read(0, ByteArray(1), 0, 1) }
+        // The copy replaces the file at once, and the file is closed on a thread of its own, so that adopting the copy waits for no
+        // read of the file in flight.
+        eventually("the file to be closed") { runCatching { sources.first().read(0, ByteArray(1), 0, 1) }.isFailure }
         edit(document, 14, 0, "!")
         edit(document, 0, 0, "H")
         document.journal!!.flush()

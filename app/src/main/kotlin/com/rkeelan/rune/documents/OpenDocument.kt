@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import com.rkeelan.rune.core.Buffers
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.ClosesWhenIdle
 import com.rkeelan.rune.core.Difference
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.EditsDoNotFitException
@@ -719,7 +720,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             Stage.COPIED -> saved(checkNotNull(attempt.finished), stamp = null)
 
             else -> {
-                attempt.begun?.let(document::cancelSave)
+                attempt.begun?.let(::abandonSave)
                 saveState = SaveState.Failed("Save cancelled after $waited; ${file.name} is unchanged")
             }
         }
@@ -755,9 +756,18 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         host.main.post {
             if (saving !== attempt) return@post
             saving = null
-            attempt.begun?.let(document::cancelSave)
+            attempt.begun?.let(::abandonSave)
             saveState = SaveState.Failed(message)
         }
+    }
+
+    /**
+     * Abandons [save], whose write failed, was cancelled, or may still be stuck on its provider, without waiting for the write. Its
+     * file is deleted on [fileThread], ahead of any later save's write.
+     */
+    private fun abandonSave(save: Save) {
+        document.cancelSave(save)
+        fileThread.execute { save.discard() }
     }
 
     /**
@@ -890,9 +900,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         lateinit var paged: PagedSource
         // Coalesces arrivals, so that many pages read together lay the editor out once.
         val arrivalPosted = AtomicBoolean(false)
+        // Closing a file whose provider has stopped answering a read would wait for that read, so it is closed once reads end.
+        val closing = ClosesWhenIdle(source) { reads -> runeLog("source of $name left open, to close when its reads in flight return: reads=$reads") }
         paged =
             PagedSource(
-                source,
+                closing,
                 reader,
                 onArrived = {
                     if (arrivalPosted.compareAndSet(false, true)) {
@@ -998,7 +1010,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         indexCancelled = true
         listener = null
         highlighter?.close()
-        reader.shutdownNow()
+        // Pages asked for are not read. The reader is not interrupted, which would close the file's channel on this thread, and so
+        // wait for any read of it stuck in its provider.
+        pages.stop()
+        reader.shutdown()
     }
 
     /** Reports a part of [attempt], as [from] to [from] + 0.5 of the whole, at most every quarter second. */

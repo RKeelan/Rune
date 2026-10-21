@@ -1,25 +1,21 @@
 package com.rkeelan.rune.core
 
 import java.io.IOException
-import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
-import kotlin.concurrent.write
+import kotlin.concurrent.thread
 
 /**
  * A least-recently-used cache of fixed-size pages of a [ByteSource]. Only the pages in the cache are in memory, so a document's
  * memory use does not grow with the size of its file. Safe to use from several threads.
  *
- * Saving replaces the source with another holding the same bytes (see [replaceSource]); pages already cached stay valid.
+ * No lock is held while the source is read, so a read stuck in a provider that has stopped answering holds up no other read, no
+ * hit, and no replacement of the source. Copying the file on opening and finishing a save replace the source with another holding
+ * the same bytes (see [replaceSource]), so pages already cached stay valid.
  */
 class PageCache(source: ByteSource, val pageSize: Int = DEFAULT_PAGE_SIZE, private val maxPages: Int = 64) {
     val size: Long = source.size
 
     @Volatile
     private var current: ByteSource = source
-
-    // Held for reading by every read of the source, and for writing while the source is replaced, so that no read is in flight
-    // when the old source is closed. Cache hits do not take it.
-    private val sourceLock = ReentrantReadWriteLock()
 
     val source: ByteSource get() = current
 
@@ -67,16 +63,44 @@ class PageCache(source: ByteSource, val pageSize: Int = DEFAULT_PAGE_SIZE, priva
         }
     }
 
-    /** Reads exactly [length] bytes from the source, bypassing the cache, for scans that would otherwise evict the pages on screen. */
-    fun readThrough(position: Long, dst: ByteArray, offset: Int, length: Int) = sourceLock.read { readFully(current, position, dst, offset, length) }
+    /**
+     * Reads exactly [length] bytes from the source, bypassing the cache, for scans that would otherwise evict the pages on screen.
+     * A read that fails once the source has been replaced is read again from the replacement, which holds the same bytes, so that
+     * a read the old source failed, as one does once it is closed, is not taken for the file having changed.
+     */
+    fun readThrough(position: Long, dst: ByteArray, offset: Int, length: Int) {
+        var source = current
+        while (true) {
+            try {
+                readFully(source, position, dst, offset, length)
+                return
+            } catch (e: IOException) {
+                val replacement = current
+                if (replacement === source) throw e
+                source = replacement
+            }
+        }
+    }
 
-    /** Reads from [replacement] from now on, once reads in flight finish, and returns the source it replaced for the caller to close. */
-    internal fun replaceSource(replacement: ByteSource): ByteSource {
+    /**
+     * Reads from [replacement] from now on, and closes the source it replaces on a thread of its own. It waits neither for reads of
+     * the old source in flight, which go on reading it, nor for the close, which for a file whose provider has stopped answering
+     * can wait for good.
+     *
+     * [replacement] must hold, byte for byte, the bytes the source it replaces held, over the same range. Pages already cached stay
+     * valid only because it does, and [readThrough] reads again from it what the old source failed to read. A copy of the file
+     * ([Document.adoptCopy]) holds the file's bytes, and the source a save leaves an older original ([Document.finishSave]) maps
+     * each of its bytes to where the save put it.
+     */
+    internal fun replaceSource(replacement: ByteSource) {
         require(replacement.size == size) { "A replacement source of ${replacement.size} bytes for one of $size" }
-        return sourceLock.write {
-            val old = current
-            current = replacement
-            old
+        val old = synchronized(this) { current.also { current = replacement } }
+        thread(name = "close-source", isDaemon = true) {
+            try {
+                old.close()
+            } catch (_: IOException) {
+                // Nothing reads it any longer.
+            }
         }
     }
 

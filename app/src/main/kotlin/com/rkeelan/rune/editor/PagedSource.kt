@@ -94,7 +94,7 @@ class PagedSource(
         synchronized(this) { taken.forEach { (index, page) -> pages.putIfAbsent(index, page) } }
     }
 
-    /** Stops reading [base], as a failed read does, when the file is found to have changed some other way. */
+    /** Stops reading [base], as a failed read does, when the file is found to have changed some other way, or is closed. */
     fun stop() {
         stopped = true
     }

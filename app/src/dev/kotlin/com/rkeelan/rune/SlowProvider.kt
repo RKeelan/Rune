@@ -8,23 +8,29 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
+import android.os.ProxyFileDescriptorCallback
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * A document provider that is slow to answer an open, or never answers it, for trying Rune's Cancel on Home and in the editor
- * without a provider that misbehaves for real. It runs in a process of its own, so that an open reaches it through Binder as one
- * reaching another app's provider does. Open one of its files with the debug receiver's `open` command:
+ * A document provider that is slow to answer an open, a read, or a write, or never answers it, for trying Rune's Cancel on Home and
+ * in the editor, and closing a document, without a provider that misbehaves for real. It runs in a process of its own, so that an
+ * open reaches it through Binder as one reaching another app's provider does. Open one of its files with the debug receiver's
+ * `open` command:
  *
  * ```
  * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd open --es uri content://com.rkeelan.rune.dev.slow/hang/Log.md
@@ -34,6 +40,9 @@ import kotlin.concurrent.thread
  *   responding can.
  * - `honour/<name>`: never answers until the open is cancelled, and then gives up.
  * - `wait/<seconds>/<name>`: answers after that many seconds with a short Markdown file, as a provider downloading a file does.
+ * - `read-hang/<name>`: opens at once a Markdown file of about 300 KB, whose reads the provider answers itself, as one streaming a
+ *   file from the cloud does, and never answers a read past the first 64 KB, as one that has stopped answering does. It answers
+ *   reads one at a time, so once one is stuck, so is every read after it.
  *
  * Files under `save-hang/`, `save-honour/`, and `save-wait/<seconds>/` open for reading at once, and treat an open for writing, as
  * saving makes, as `hang/`, `honour/`, and `wait/` treat an open for reading. A file under `save-slow/<KB per second>/` is about
@@ -59,6 +68,7 @@ class SlowProvider : ContentProvider() {
         when (val how = uri.pathSegments.firstOrNull()) {
             "hang", "honour", "wait" -> stall(how, uri, signal)
             "save-hang", "save-honour", "save-wait", "save-slow" -> Unit
+            "read-hang" -> return stuckAfterFirstPage(served(uri))
             else -> throw FileNotFoundException("No such file as $uri")
         }
         return ParcelFileDescriptor.open(served(uri), ParcelFileDescriptor.MODE_READ_ONLY)
@@ -134,12 +144,43 @@ class SlowProvider : ContentProvider() {
         return sink
     }
 
+    /**
+     * [file] through a descriptor whose reads this provider answers on a thread of its own, answering none that starts past the
+     * first 64 KB.
+     */
+    private fun stuckAfterFirstPage(file: File): ParcelFileDescriptor {
+        val answering = HandlerThread("slow-reads").apply { start() }
+        val callback =
+            object : ProxyFileDescriptorCallback() {
+                override fun onGetSize() = file.length()
+
+                override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+                    if (offset >= FIRST_PAGE) CountDownLatch(1).await()
+                    RandomAccessFile(file, "r").use {
+                        it.seek(offset)
+                        return maxOf(0, it.read(data, 0, size))
+                    }
+                }
+
+                override fun onRelease() {
+                    answering.quitSafely()
+                }
+            }
+        return context!!.getSystemService(StorageManager::class.java)
+            .openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, callback, Handler(answering.looper))
+    }
+
     /** The file an open of [uri] answers with, written on first use. */
     private fun served(uri: Uri): File {
         val file = File(context!!.cacheDir, "slow-" + uri.pathSegments.joinToString("-"))
         if (!file.exists()) {
-            // Large enough that saving it through save-slow's pipe takes a while.
-            val lines = if (uri.pathSegments.firstOrNull() == "save-slow") 60_000 else 1
+            // Large enough that saving it through save-slow's pipe takes a while, and that read-hang's has pages past the first.
+            val lines =
+                when (uri.pathSegments.firstOrNull()) {
+                    "save-slow" -> 60_000
+                    "read-hang" -> 10_000
+                    else -> 1
+                }
             file.bufferedWriter().use { out ->
                 out.write("# ${uri.lastPathSegment}\n\n")
                 repeat(lines) { out.write("Served by the slow provider.\n") }
@@ -172,4 +213,8 @@ class SlowProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
 
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+
+    private companion object {
+        const val FIRST_PAGE = 64 * 1024L
+    }
 }

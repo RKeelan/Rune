@@ -15,6 +15,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLog
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
@@ -25,8 +26,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Saving a file whose provider is slow, or never answers: Cancel at each step of a save, what it leaves the file and the document
- * as, and the saves and closes that a save stuck on its provider must not hold up. Each document works on its file on threads of
- * its own, as in the app.
+ * as, and the saves and closes that a save, or a read, stuck on its provider must not hold up. Each document works on its file on
+ * threads of its own, as in the app.
  */
 @RunWith(RobolectricTestRunner::class)
 class SavingTest {
@@ -70,12 +71,16 @@ class SavingTest {
 
     private fun singleThread(): ExecutorService = Executors.newSingleThreadExecutor(threads).also { pools += it }
 
-    /** Documents whose files are in [root], each opened on a thread of its own, and each document's work on its file on another. */
-    private fun documents(root: File = dir): Documents {
+    /**
+     * Documents whose files are in [root], each opened on a thread of its own, and each document's work on its file on another.
+     * Unless [copies], no file is copied on opening, so that the document goes on reading its file.
+     */
+    private fun documents(root: File = dir, copies: Boolean = true): Documents {
         val host =
             DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), Executors.newCachedThreadPool(threads).also { pools += it }) {
                 singleThread().also { fileThreads += it }
             }
+        if (!copies) host.copyLimit = 0
         return Documents(host, Recents(File(root, "recents.json"), singleThread()))
     }
 
@@ -127,6 +132,21 @@ class SavingTest {
         val message = (document.saveState as SaveState.Failed).message
         assertTrue(message, message.startsWith("Save cancelled after ") && message.endsWith("; $outcome"))
     }
+
+    /**
+     * A file of several pages as a slow provider gives it, which opens at once, and answers every read but those of the line index
+     * and of the pages the editor asks for, which wait for [SlowFile.answer], as reads from a provider that has stopped answering
+     * do. The index reads the first page from the editor's first screen, and the file only beyond it.
+     */
+    private fun stuckForTheIndex(): SlowFile {
+        val large = File(dir, "large.md").apply { writeText("# Large\n" + "a line of text\n".repeat(10_000)) }
+        val slow = SlowFile(large, hangOpen = false).also { slowFiles += it }
+        slow.hangRead = { Thread.currentThread().name.let { it.startsWith("index-") || it.startsWith("pages-") } }
+        return slow
+    }
+
+    /** Whether the app has logged that it left a file of [name] open, with a read of it in flight. */
+    private fun loggedLeftOpen(name: String) = ShadowLog.getLogsForTag("Rune").any { "source of $name left open" in it.msg }
 
     private fun journalDirectory(file: DocumentFile) =
         DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), singleThread()) { singleThread() }.journalDirectory(file.key)
@@ -333,5 +353,52 @@ class SavingTest {
         val again = openAndWait(documents, SlowFile(notes, hangOpen = false))
         assertEquals("hello\n", text(again))
         assertFalse(again.dirty)
+    }
+
+    @Test
+    fun `a save finishes while the line index is stuck in a read of the file, which is closed once the read returns`() {
+        val documents = documents(copies = false)
+        val slow = stuckForTheIndex()
+        val large = openAndWait(documents, slow)
+        waitFor("the line index to read the file") { slow.waitingReads.get() == 1 }
+        type(large, 0, "edited ")
+
+        saveAndWait(large)
+        assertTrue(File(dir, "large.md").readText().startsWith("edited # Large"))
+        waitFor("the file to be left open") { loggedLeftOpen("large.md") }
+        val file = slow.sources.single()
+        assertFalse(file.closed)
+
+        slow.answer()
+        waitFor("the file to be closed") { file.closed }
+    }
+
+    @Test
+    fun `closing a document whose line index is stuck in a read of its file deletes its journal at once, and the file opens again`() {
+        val documents = documents(copies = false)
+        val slow = stuckForTheIndex()
+        val large = openAndWait(documents, slow)
+        waitFor("the line index to read the file") { slow.waitingReads.get() == 1 }
+        type(large, 0, "edited ")
+        large.flushJournal()
+        waitFor("the journal to be flushed") { Journal.exists(large.document.journal!!.directory) }
+        // As the editor asks for the pages around the screen.
+        large.pages.request(1)
+        waitFor("the page to be read") { slow.waitingReads.get() == 2 }
+
+        documents.close(large)
+        documents.finishClose(large)
+        val directory = journalDirectory(slow)
+        waitFor("the journal to be deleted") { !directory.exists() }
+        assertTrue(loggedLeftOpen("large.md"))
+        val again = openAndWait(documents, SlowFile(File(dir, "large.md"), hangOpen = false))
+        assertTrue(text(again).startsWith("# Large"))
+
+        val file = slow.sources.single()
+        assertFalse(file.closed)
+        slow.answer()
+        waitFor("the file to be closed") { file.closed }
+        // Interrupting a thread blocked in a read of a FileChannel closes the channel, and waits for every read of it to return.
+        assertFalse("closing interrupted a read", slow.readInterrupted)
     }
 }

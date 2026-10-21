@@ -6,6 +6,8 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * Random access to an immutable run of bytes: a local file, a SAF file descriptor, or a remote file. The size is fixed when the
@@ -45,6 +47,52 @@ class FileChannelByteSource(private val channel: FileChannel, override val size:
 
     companion object {
         fun open(path: Path): FileChannelByteSource = FileChannelByteSource(FileChannel.open(path, StandardOpenOption.READ))
+    }
+}
+
+/**
+ * [base], closed without waiting for reads of it in flight. Closing a `FileChannel` waits for every thread blocked in it to leave,
+ * and a read stuck in a provider that has stopped answering may never leave. So a close while reads are in flight leaves [base]
+ * open, tells [onLeftOpen] how many reads there are, and the last of them to return closes [base], on a thread of its own. A read
+ * that never returns leaks [base], which is better than freezing the thread that closed it. A read begun after the close fails.
+ */
+class ClosesWhenIdle(private val base: ByteSource, private val onLeftOpen: (reads: Int) -> Unit = {}) : ByteSource {
+    override val size: Long get() = base.size
+
+    // Twice the number of reads in flight, plus one until [close]. Once it reaches zero, base is closed and no read begins.
+    private val state = AtomicInteger(1)
+
+    override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
+        while (true) {
+            val now = state.get()
+            if ((now and 1) == 0) throw SourceChangedException("The source was closed", this, position, size)
+            if (state.compareAndSet(now, now + 2)) break
+        }
+        try {
+            return base.read(position, dst, offset, length)
+        } finally {
+            if (state.addAndGet(-2) == 0) {
+                thread(name = "close-source", isDaemon = true) {
+                    try {
+                        base.close()
+                    } catch (_: IOException) {
+                        // Nothing reads it any longer.
+                    }
+                }
+            }
+        }
+    }
+
+    /** Closes [base] at once if no read of it is in flight, and otherwise once the last returns. */
+    override fun close() {
+        while (true) {
+            val now = state.get()
+            if ((now and 1) == 0) return
+            if (state.compareAndSet(now, now - 1)) {
+                if (now == 1) base.close() else onLeftOpen(now shr 1)
+                return
+            }
+        }
     }
 }
 

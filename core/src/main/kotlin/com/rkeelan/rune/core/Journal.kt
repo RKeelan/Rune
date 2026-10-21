@@ -80,6 +80,12 @@ class Journal private constructor(
 
     internal val archiveBuffer = ArchiveBuffer(archive)
 
+    /**
+     * Where the archive ends as the saves recorded wrote it, which the next save appends from. Bytes beyond it were appended by a
+     * save that was cancelled, which the next save's write removes. Read and written on the editing thread.
+     */
+    internal var archiveEnd = archive.size
+
     // Records not yet written, guarded by this.
     private var pending = ByteArrayOutputStream()
 
@@ -113,11 +119,14 @@ class Journal private constructor(
 
     internal fun recordSaveBegin(id: Long) = record(SAVE_BEGIN) { writeLong(id) }
 
-    internal fun recordSaveEnd(id: Long, length: Long, archiveStart: Long, archiveLength: Long) = record(SAVE_END) {
-        writeLong(id)
-        writeLong(length)
-        writeLong(archiveStart)
-        writeLong(archiveLength)
+    internal fun recordSaveEnd(id: Long, length: Long, archiveStart: Long, archiveLength: Long) {
+        archiveEnd = archiveStart + archiveLength
+        record(SAVE_END) {
+            writeLong(id)
+            writeLong(length)
+            writeLong(archiveStart)
+            writeLong(archiveLength)
+        }
     }
 
     internal fun recordSaved(id: Long, identity: OriginalIdentity) {
@@ -578,6 +587,7 @@ class Journal private constructor(
                 journal.identity = identity
                 // Remove what a save that never finished left behind, and originals no longer read whose deletion was lost.
                 archive.truncate(archiveEnd)
+                journal.archiveEnd = archiveEnd
                 val current = document.buffers.original?.file
                 Files.list(directory).use { files -> files.toList() }
                     .filter { it.fileName.toString().startsWith(ORIGINAL_PREFIX) && it != current }

@@ -6,14 +6,19 @@ import com.rkeelan.rune.core.ByteSource
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.nio.channels.ClosedChannelException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * [file] as a slow provider gives it. If [hangOpen], an open waits until [answer]; if [hangReads], so do reads of what it opened,
- * from [hangReadsFrom] on.
+ * from [hangReadsFrom] on, and so does any read for which [hangRead] is true. A waiting read ignores an interrupt, as a read stuck in
+ * a provider can, but [readInterrupted] records it. Closing what it opened waits for reads of it in flight to return, as closing a
+ * `FileChannel` does.
  * Once the file is open, [hangStamps], [hangWriteOpens], and [hangWrites] make asking for its stamp, opening it for writing, and
  * each write wait until [answer] as well. If [honoursCancel], a wait that is cancelled gives up at once, as a provider honouring
  * the cancellation signal does; a write never gives up.
@@ -54,6 +59,15 @@ class SlowFile(
 
     @Volatile
     var hangWrites = false
+
+    /** Whether a read at a position waits until [answer], as well as those [hangReads] makes wait, such as reads on one thread. */
+    @Volatile
+    var hangRead: (Long) -> Boolean = { false }
+
+    /** Whether a waiting read's thread was interrupted. */
+    @Volatile
+    var readInterrupted = false
+        private set
 
     @Volatile
     private var written = false
@@ -127,19 +141,45 @@ class SlowFile(
 
         override val size: Long = bytes.size.toLong()
 
+        // Reads in flight, guarded by lock.
+        private var reading = 0
+        private val lock = ReentrantLock()
+        private val idle = lock.newCondition()
+
         override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
-            if (hangReads && position >= hangReadsFrom) {
-                waitingReads.incrementAndGet()
-                answered.await()
+            lock.withLock {
+                if (closed) throw ClosedChannelException()
+                reading++
             }
-            if (position >= size) return -1
-            val n = minOf(length.toLong(), size - position).toInt()
-            System.arraycopy(bytes, position.toInt(), dst, offset, n)
-            return n
+            try {
+                if ((hangReads && position >= hangReadsFrom) || hangRead(position)) {
+                    waitingReads.incrementAndGet()
+                    while (true) {
+                        try {
+                            answered.await()
+                            break
+                        } catch (_: InterruptedException) {
+                            readInterrupted = true
+                        }
+                    }
+                }
+                if (position >= size) return -1
+                val n = minOf(length.toLong(), size - position).toInt()
+                System.arraycopy(bytes, position.toInt(), dst, offset, n)
+                return n
+            } finally {
+                lock.withLock {
+                    reading--
+                    idle.signalAll()
+                }
+            }
         }
 
         override fun close() {
-            closed = true
+            lock.withLock {
+                while (reading > 0) idle.awaitUninterruptibly()
+                closed = true
+            }
         }
     }
 }

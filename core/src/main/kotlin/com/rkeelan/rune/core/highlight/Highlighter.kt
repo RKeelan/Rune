@@ -34,6 +34,10 @@ class Highlighter(dialect: Dialect, version: PieceTree, around: (() -> Unit) -> 
     private var sliceQueued = false
     private var failed = false
 
+    // Set by [close], after which the tasks still queued do nothing.
+    @Volatile
+    private var closed = false
+
     /** A request for highlighting, which [cancel] stops. A request whose result was not exact is answered again once it is. */
     class Request internal constructor(val version: PieceTree, val start: Long, val lineCount: Int, internal val onResult: (HighlightResult) -> Unit) {
         @Volatile
@@ -74,9 +78,15 @@ class Highlighter(dialect: Dialect, version: PieceTree, around: (() -> Unit) -> 
         return request
     }
 
+    /**
+     * Stops highlighting, without waiting for the background thread. The thread is not interrupted: interrupting a thread blocked
+     * in a read of a `FileChannel` closes the channel on the interrupting thread, which then waits for every read of the channel
+     * to return, and a read stuck in a provider that has stopped answering never does.
+     */
     override fun close() {
+        closed = true
         latest.getAndSet(null)?.cancel()
-        executor.shutdownNow()
+        executor.shutdown()
     }
 
     private fun answer(request: Request) {
@@ -105,7 +115,7 @@ class Highlighter(dialect: Dialect, version: PieceTree, around: (() -> Unit) -> 
 
     // A read that fails means the file changed on disk, which the editor learns of from its own reads, so highlighting stops.
     private fun guarded(task: () -> Unit) {
-        if (failed) return
+        if (failed || closed) return
         try {
             task()
         } catch (_: IOException) {

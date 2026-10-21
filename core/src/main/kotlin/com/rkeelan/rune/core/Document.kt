@@ -247,7 +247,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         val id = journal.nextSaveId++
         saveVersions[id] = version
         journal.recordSaveBegin(id)
-        return Save(id, SavePlan(tree, journal.archive.size), journal).also { save = it }
+        return Save(id, SavePlan(tree, journal.archiveEnd), journal).also { save = it }
     }
 
     /**
@@ -263,10 +263,15 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         this.save = null
     }
 
-    /** Abandons [save], whose [Save.write] failed or was cancelled, removing what it wrote. */
+    /**
+     * Abandons [save], whose [Save.write] failed or was cancelled, or is still running and is to stop. It waits for nothing, so the
+     * editing thread can call it while the write is stuck on a provider or is appending to the archive. From now on the write
+     * appends nothing to the archive, and the next save drops what it did append. Call [Save.discard] off the editing thread to
+     * delete the file it wrote.
+     */
     fun cancelSave(save: Save) {
         check(save === this.save) { "The save is not this document's" }
-        save.discard()
+        save.stop()
         this.save = null
     }
 
@@ -309,7 +314,8 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
             source.close()
             throw IOException("The copy $file is ${source.size} bytes, not ${original.size}")
         }
-        original.cache.replaceSource(source).close()
+        // The copy holds the file's bytes, so the cache's pages, and reads of the file in flight, stay good.
+        original.cache.replaceSource(source)
         original.file = file
         journal.recordCopy(file, journal.identity)
     }
@@ -328,7 +334,9 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         val old = plan.original
         if (old != null) {
             val segments = plan.runs.map { VirtualByteSource.Segment(it[0], it[1], if (it[3] == 1L) journal.archiveBuffer else saved, it[2]) }
-            old.cache.replaceSource(VirtualByteSource(old.size, segments)).close()
+            // Every byte of the old original is in the new one, where the save wrote it, or in the archive, so the old cache's
+            // pages, and reads of the old source in flight, stay good.
+            old.cache.replaceSource(VirtualByteSource(old.size, segments))
             // The old original's file is still needed until the journal records this save.
             old.file?.let(journal::deleteAfterFlush)
             old.file = null

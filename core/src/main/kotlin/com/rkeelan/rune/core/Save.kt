@@ -58,7 +58,8 @@ internal class SavePlan(val version: PieceTree, val archiveStart: Long) {
  * - On a background thread, [write] writes [file], the new original, and appends to the archive the bytes of the old original
  *   that [version] does not hold. Editing carries on meanwhile.
  * - On the editing thread, [Document.finishSave] makes [file] the original, and moves the old original's bytes to [file] and the
- *   archive, so that older versions read them from there. If [write] failed or was cancelled, call [Document.cancelSave].
+ *   archive, so that older versions read them from there. If [write] failed or was cancelled, call [Document.cancelSave], and
+ *   then [discard] off the editing thread.
  * - On a background thread, [Journal.flush] records the save, and only then does the app copy [file] to the destination. Until
  *   the journal records the save, replaying it after a crash reads the destination as the original.
  * - On the editing thread, [Document.markSaved] records the destination's new identity, or, if the copy stopped part way,
@@ -83,23 +84,31 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
     @Volatile
     internal var index: LineIndex? = null
 
-    // Set by [discard], after which [write] never touches the archive again, guarded by this. A write waiting on a read of the
-    // original can outlast its discarding, by which time a later save may be appending to the archive.
-    private var discarded = false
+    // Set by [stop], after which [write] never touches the archive again. A write waiting on a read of the original can outlast
+    // its stopping, by which time a later save may be appending to the archive, so each append checks it under the archive's lock,
+    // which a later save's write takes before it touches the archive. Setting it takes no lock, so that Cancel never waits for an
+    // append in flight.
+    @Volatile
+    private var stopped = false
 
     /** Whether the journal's directory has room for [bytesNeeded] (see [Journal.usableSpace]). */
     fun hasSpace(): Boolean = journal.usableSpace >= bytesNeeded
 
     /**
      * Writes [file] and the archive, reporting the bytes done of [bytesNeeded] to [progress]. Returns false, having removed what
-     * it wrote, if [cancelled] becomes true or the save is discarded first. Call it from a background thread.
+     * it wrote, if [cancelled] becomes true or the save is stopped first. Call it from a background thread.
      */
     fun write(progress: (Long, Long) -> Unit = { _, _ -> }, cancelled: () -> Boolean = { false }): Boolean {
         check(!isWritten) { "The save is already written" }
         val archive = journal.archive
-        check(archive.size == plan.archiveStart) { "The archive changed since the save began" }
         var completed = false
         try {
+            synchronized(archive) {
+                if (stopped) return false
+                // Anything after where this save starts was appended by a save cancelled since, which nothing records.
+                check(archive.size >= plan.archiveStart) { "The archive is shorter than when the save began" }
+                archive.truncate(plan.archiveStart)
+            }
             val chunk = ByteArray(1 shl 20)
             var done = 0L
             FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { channel ->
@@ -107,7 +116,7 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                 val counter = index.Counter()
                 var position = 0L
                 while (position < version.length) {
-                    if (cancelled() || synchronized(this) { discarded }) return false
+                    if (cancelled() || stopped) return false
                     val n = minOf(chunk.size.toLong(), version.length - position).toInt()
                     version.read(position, chunk, 0, n)
                     counter.accept(chunk, 0, n)
@@ -130,8 +139,8 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                     if (cancelled()) return false
                     val n = minOf(chunk.size.toLong(), run[0] + run[1] - position).toInt()
                     original!!.read(position, chunk, 0, n)
-                    synchronized(this) {
-                        if (discarded) return false
+                    synchronized(archive) {
+                        if (stopped) return false
                         archive.append(chunk, 0, n)
                     }
                     position += n
@@ -140,10 +149,8 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                 }
             }
             archive.force()
-            synchronized(this) {
-                if (discarded) return false
-                isWritten = true
-            }
+            if (stopped) return false
+            isWritten = true
             completed = true
             return true
         } finally {
@@ -151,14 +158,18 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
         }
     }
 
-    /** Removes what [write] wrote. A write still running stops at its next step, and never touches the archive again. */
-    internal fun discard() {
-        synchronized(this) {
-            if (!discarded) {
-                discarded = true
-                journal.archive.truncate(plan.archiveStart)
-            }
-        }
+    /** Stops the save without waiting: a write still running stops at its next step, and never touches the archive again. */
+    internal fun stop() {
+        stopped = true
+    }
+
+    /**
+     * Stops the save, if it has not been stopped, and deletes [file]. Its appends to the archive are left for the next save to
+     * drop, or for replaying the journal, which ends the archive where the last save recorded ends it. Deletes a file, so call it
+     * off the main thread.
+     */
+    fun discard() {
+        stop()
         Files.deleteIfExists(file)
     }
 }
