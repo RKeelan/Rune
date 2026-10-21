@@ -7,8 +7,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -19,8 +21,10 @@ import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.Recents
+import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.editor.EditorView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -322,6 +326,70 @@ class ScreensTest {
         }
         show()
         compose.onNodeWithTag("subtitle").assertTextContains("Changed on disk since opened", substring = true)
+    }
+
+    @Test
+    fun `a document being saved says so on Home, and a swipe leaves it open and says how to close it sooner`() {
+        // The document's work on its file waits for the test to run it.
+        val fileThread = QueuedExecutor()
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { fileThread }
+        documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        closing = Closing(documents)
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            log.save()
+        }
+        show()
+        compose.onNodeWithTag("document").assertTextContains("Saving…", substring = true)
+        val left = compose.onNodeWithTag("document").getUnclippedBoundsInRoot().left
+
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("document").assertLeftPositionInRootIsEqualTo(left)
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        assertSame(log, documents.find(log.key))
+        assertFalse(documents.isClosing(log))
+        compose.onNodeWithTag("status").assertTextEquals("Log.md is saving; open it to cancel the save")
+
+        // Each step of the save queues the next.
+        repeat(8) {
+            fileThread.runAll()
+            compose.waitForIdle()
+        }
+        assertEquals(SaveState.Idle, log.saveState)
+        compose.onNodeWithTag("status").assertTextEquals("")
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+    }
+
+    @Test
+    fun `a document whose stuck save is cancelled in its editor can then be swiped away`() {
+        // Each document's work on its file is never run, as if its provider never answered.
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { QueuedExecutor() }
+        documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        closing = Closing(documents)
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            log.save()
+        }
+        show()
+        compose.onNodeWithTag("document").performClick()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(14))
+        compose.mainClock.advanceTimeBy(14_000)
+        compose.onNodeWithTag("cancel-save").performClick()
+        back()
+
+        compose.onNodeWithTag("document").assertTextContains("Unsaved edits", substring = true)
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
     }
 
     @Test

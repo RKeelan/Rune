@@ -15,6 +15,13 @@ sealed interface ListedDocument {
 
     /** Whether it has unsaved edits. */
     val dirty: Boolean
+
+    /**
+     * Whether a save is in progress, from checking the file's stamp until the save completes, fails, is cancelled, or stops to ask
+     * about a file changed on disk. The document cannot be closed meanwhile, since closing deletes the journal and the private
+     * copies that hold the edits the save is writing.
+     */
+    val isSaving: Boolean
 }
 
 /**
@@ -27,4 +34,7 @@ class RestoredDocument internal constructor(override val key: String, override v
     /** Assumed until the journal has been read, so that Home never says a document has no unsaved edits when it has. */
     override var dirty by mutableStateOf(true)
         internal set
+
+    /** Never, since it holds no file. */
+    override val isSaving: Boolean get() = false
 }

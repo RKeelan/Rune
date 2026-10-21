@@ -6,6 +6,7 @@ import com.rkeelan.rune.core.Journal
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -244,7 +245,7 @@ class SavingTest {
     }
 
     @Test
-    fun `closing a document whose save is stuck before the copy deletes its journal at once, and the file opens again`() {
+    fun `closing a document whose save is stuck before the copy is refused, and the save finishes when its provider answers`() {
         val documents = documents()
         val slow = slow()
         val notesDocument = openAndWait(documents, slow)
@@ -255,17 +256,20 @@ class SavingTest {
         notesDocument.save()
         waitFor("the stamp check") { slow.waitingStamps.get() == 1 }
 
-        documents.close(notesDocument)
+        assertEquals(-1, documents.close(notesDocument))
         documents.finishClose(notesDocument)
-        val directory = journalDirectory(slow)
-        waitFor("the journal to be deleted") { !directory.exists() }
-        val again = openAndWait(documents, SlowFile(notes, hangOpen = false))
-        assertEquals("hello\n", text(again))
-        assertFalse(again.dirty)
+        assertSame(notesDocument, documents.find(slow.key))
+        assertFalse(documents.isClosing(notesDocument))
+        assertTrue(notesDocument.saveState is SaveState.Saving)
+
+        slow.answer()
+        waitFor("the save") { notesDocument.saveState == SaveState.Idle }
+        assertEquals("hello world\n", notes.readText())
+        assertTrue("the journal is kept", Journal.exists(journalDirectory(slow).toPath()))
     }
 
     @Test
-    fun `closing a document while its save copies lets the copy finish before the journal is deleted`() {
+    fun `closing a document while its save copies is refused, and once the save is done the document closes`() {
         val documents = documents()
         val slow = slow()
         val notesDocument = openAndWait(documents, slow)
@@ -274,13 +278,60 @@ class SavingTest {
         notesDocument.save()
         waitFor("the copy") { slow.waitingWrites.get() == 1 }
 
+        assertEquals(-1, documents.close(notesDocument))
+        assertSame(notesDocument, documents.find(slow.key))
+        val directory = journalDirectory(slow)
+        assertTrue("the journal is kept", Journal.exists(directory.toPath()))
+
+        slow.answer()
+        waitFor("the save") { notesDocument.saveState == SaveState.Idle }
+        assertEquals("hello world\n", notes.readText())
+        assertEquals(0, documents.close(notesDocument))
+        documents.finishClose(notesDocument)
+        waitFor("the journal to be deleted") { !directory.exists() }
+    }
+
+    @Test
+    fun `a document saved after it was closed, before the close finished, goes back on the list with its journal`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        notesDocument.flushJournal()
+        waitFor("the journal to be flushed") { Journal.exists(notesDocument.document.journal!!.directory) }
+        assertEquals(0, documents.close(notesDocument))
+        slow.hangStamps = true
+        notesDocument.save()
+        waitFor("the stamp check") { slow.waitingStamps.get() == 1 }
+
+        documents.finishClose(notesDocument)
+        assertSame(notesDocument, documents.find(slow.key))
+        assertFalse(documents.isClosing(notesDocument))
+        slow.answer()
+        waitFor("the save") { notesDocument.saveState == SaveState.Idle }
+        assertEquals("hello world\n", notes.readText())
+        assertTrue("the journal is kept", Journal.exists(journalDirectory(slow).toPath()))
+    }
+
+    @Test
+    fun `once a stuck save is cancelled, closing the document deletes its journal at once, and the file opens again`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        notesDocument.flushJournal()
+        waitFor("the journal to be flushed") { Journal.exists(notesDocument.document.journal!!.directory) }
+        slow.hangStamps = true
+        notesDocument.save()
+        waitFor("the stamp check") { slow.waitingStamps.get() == 1 }
+        notesDocument.cancelSave()
+
         documents.close(notesDocument)
         documents.finishClose(notesDocument)
         val directory = journalDirectory(slow)
-        Thread.sleep(100)
-        assertTrue("the journal waits for the copy", directory.exists())
-        slow.answer()
         waitFor("the journal to be deleted") { !directory.exists() }
-        assertEquals("hello world\n", notes.readText())
+        val again = openAndWait(documents, SlowFile(notes, hangOpen = false))
+        assertEquals("hello\n", text(again))
+        assertFalse(again.dirty)
     }
 }

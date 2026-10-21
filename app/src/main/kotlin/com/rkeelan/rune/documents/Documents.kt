@@ -294,25 +294,36 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     /**
      * Takes [document] off the list, keeping it whole so that [undoClose] can bring it back until [finishClose], and returns where
-     * it was in its list.
+     * it was in its list, or -1 if it was not closed.
+     *
+     * A document being saved ([ListedDocument.isSaving]) is not closed, and stays listed, since closing would delete the journal
+     * and the private copies that hold the edits the save is writing; Home lets no such document be swiped away. The close is
+     * refused rather than put off until the save ends, because a save that then failed or was cancelled would leave the file
+     * unchanged or incomplete, with the edits deleted.
      */
-    fun close(document: ListedDocument): Int = when (document) {
-        is OpenDocument -> {
-            val index = open.indexOf(document)
-            if (index >= 0) {
-                open.removeAt(index)
-                closing.add(document)
-            }
-            index
+    fun close(document: ListedDocument): Int {
+        if (document.isSaving) {
+            runeLog("${document.name} was not closed, since it is saving")
+            return -1
         }
-
-        is RestoredDocument -> {
-            val index = restored.indexOf(document)
-            if (index >= 0) {
-                restored.removeAt(index)
-                closingRestored.add(document)
+        return when (document) {
+            is OpenDocument -> {
+                val index = open.indexOf(document)
+                if (index >= 0) {
+                    open.removeAt(index)
+                    closing.add(document)
+                }
+                index
             }
-            index
+
+            is RestoredDocument -> {
+                val index = restored.indexOf(document)
+                if (index >= 0) {
+                    restored.removeAt(index)
+                    closingRestored.add(document)
+                }
+                index
+            }
         }
     }
 
@@ -334,14 +345,20 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /**
      * Closes [document] for good, unless it has been brought back or opened again: closes its file, if it has one open, and
      * deletes its journal and private copies. An open document's own open finished with the journal directory before it was
-     * listed, so the deletion waits only for the document's own save, if one is running. A restored document's waits for the
-     * journals to have been found, and for any open of its file still waited for.
+     * listed, so the deletion waits only for the document's own work on its file. An open document being saved, as it can be if
+     * the save began after [close], goes back to the top of the list instead, since [close] would have refused it. A restored
+     * document's deletion waits for the journals to have been found, and for any open of its file still waited for.
      */
     fun finishClose(document: ListedDocument) {
         when (document) {
             is OpenDocument -> {
                 closing.remove(document)
                 if (document in open) return
+                if (document.isSaving) {
+                    runeLog("${document.name} was not closed, since it is saving")
+                    open.add(0, document)
+                    return
+                }
                 runeLog("closed ${document.name}")
                 followJournalWork(document.key, document.release())
             }

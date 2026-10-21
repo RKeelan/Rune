@@ -2,6 +2,9 @@ package com.rkeelan.rune
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -113,12 +116,15 @@ fun HomeRoute(
     // Those this process opened, most recent first, and then those an earlier process had open.
     val open: List<ListedDocument> = documents.open.toList() + documents.restored.toList()
     val openKeys = open.mapTo(HashSet()) { it.key }
+    // A document not swiped away because it is saving, which the line under the title explains until the save ends, or until
+    // something newer is said there.
+    var refused: ListedDocument? by remember(documents.error) { mutableStateOf(null) }
     val waited = waitedFor(documents.openingSince)
     val cancellable = waited != null && waited >= OFFER_CANCEL_MILLIS
     // Not the file's name, which a provider is asked for off the main thread as the file opens.
     val status =
         when {
-            waited == null -> documents.error.orEmpty()
+            waited == null -> refused?.takeIf { it.isSaving }?.let { "${it.name} is saving; open it to cancel the save" } ?: documents.error.orEmpty()
             cancellable -> ""
             else -> "Opening…"
         }
@@ -136,6 +142,7 @@ fun HomeRoute(
         },
         onOpenRecent = { onReopen(it.key) },
         onClose = closing::close,
+        onCloseRefused = { refused = it },
         onUndo = closing::undo,
         onOpen = onOpen,
         onNew = onNew,
@@ -145,9 +152,10 @@ fun HomeRoute(
 }
 
 /**
- * The first screen: the documents open, each with whether it has unsaved edits, above the files opened recently, most recent
- * first, with Open and New below them, within reach of the thumb. Swiping an open document away closes it, and a snackbar offers
- * to undo that. While a file is slow to open, [opening] says how long it has taken, with Cancel, in place of Open and New.
+ * The first screen: the documents open, each with whether it has unsaved edits or is being saved, above the files opened recently,
+ * most recent first, with Open and New below them, within reach of the thumb. Swiping an open document away closes it, and a
+ * snackbar offers to undo that. A document being saved stays where it is when swiped, and [onCloseRefused] is called instead.
+ * While a file is slow to open, [opening] says how long it has taken, with Cancel, in place of Open and New.
  */
 @Composable
 fun HomeScreen(
@@ -159,6 +167,7 @@ fun HomeScreen(
     onOpenDocument: (ListedDocument) -> Unit,
     onOpenRecent: (RecentFile) -> Unit,
     onClose: (ListedDocument) -> Unit,
+    onCloseRefused: (ListedDocument) -> Unit,
     onUndo: () -> Unit,
     onOpen: () -> Unit,
     onNew: () -> Unit,
@@ -186,10 +195,16 @@ fun HomeScreen(
                 if (open.isNotEmpty()) {
                     item(key = "open-header", contentType = "header") { SectionHeader("Open") }
                     items(open, key = { "open:" + it.key }, contentType = { "document" }) { document ->
-                        SwipeToClose(onClose = { onClose(document) }) {
+                        val state =
+                            when {
+                                document.isSaving -> "Saving…"
+                                document.dirty -> "Unsaved edits"
+                                else -> null
+                            }
+                        SwipeToClose(closable = !document.isSaving, onClose = { onClose(document) }, onRefused = { onCloseRefused(document) }) {
                             FileRow(
                                 name = document.name,
-                                detail = listOfNotNull(document.location.ifEmpty { null }, "Unsaved edits".takeIf { document.dirty }).joinToString(" · "),
+                                detail = listOfNotNull(document.location.ifEmpty { null }, state).joinToString(" · "),
                                 tag = "document",
                                 onClick = { onOpenDocument(document) },
                             )
@@ -310,13 +325,18 @@ private fun FileRow(name: String, detail: String, tag: String, onClick: () -> Un
     }
 }
 
-/** An open document's row, which a swipe either way closes. */
+/**
+ * An open document's row, which a swipe either way closes. While it is not [closable], a swipe leaves it where it is, and calls
+ * [onRefused] instead.
+ */
 @Composable
-private fun SwipeToClose(onClose: () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeToClose(closable: Boolean, onClose: () -> Unit, onRefused: () -> Unit, content: @Composable () -> Unit) {
     // Not saved with the list: a row that Undo brings back would otherwise return swiped away, and be closed again.
     val state = remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, positionalThreshold = { distance -> distance * 0.4f }) }
     SwipeToDismissBox(
         state = state,
+        modifier = Modifier.draggable(rememberDraggableState {}, Orientation.Horizontal, enabled = !closable, onDragStopped = { onRefused() }),
+        gesturesEnabled = closable,
         backgroundContent = {
             Box(
                 Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 24.dp),

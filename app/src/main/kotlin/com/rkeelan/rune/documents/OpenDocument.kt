@@ -240,6 +240,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var saveState: SaveState by mutableStateOf(SaveState.Idle)
         private set
 
+    override val isSaving: Boolean get() = saveState is SaveState.Saving
+
     /** How much of the file the line index has read, from 0 to 1. */
     var indexed by mutableFloatStateOf(0f)
         private set
@@ -860,22 +862,16 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Closes the file, stops a save in progress, and deletes the journal and the private copies saving made. A save copying to the
-     * file finishes first, since stopping it part way would leave the file incomplete, with nothing left to save it from. Returns
-     * what completes once they are deleted, which the file's next open waits for before it looks for a journal.
+     * Closes the file, and deletes the journal and the private copies saving made. Returns what completes once they are deleted,
+     * which the file's next open waits for before it looks for a journal. Never called while a save is in progress ([isSaving]),
+     * whose edits the journal and the private copies hold until it completes.
      */
     internal fun release(): CompletableFuture<Unit> {
-        val attempt = saving
-        saving = null
+        check(saving == null) { "$name was closed while it saved" }
         stop()
         host.main.removeCallbacks(flushAfterPause)
-        if (attempt != null && attempt.cancelUnlessCopying()) {
-            attempt.begun?.let(document::cancelSave)
-            // The deletion need not wait with a thread that may be waiting on a provider that never answers.
-            replaceFileThread()
-        }
         val closed = CompletableFuture<Unit>()
-        // On the thread that saves, after a copy to the file in progress.
+        // After the work on the file already asked for. Cancelling a save replaces the thread, so a save stuck on its provider never holds this up.
         fileThread.execute {
             try {
                 document.close()
@@ -985,14 +981,11 @@ private class SaveAttempt(
     private var stage = Stage.CHECKING
     private var cancelled = false
 
-    /** Set when the document closes during the copy, which then finishes, and nothing after it runs. */
-    private var closing = false
-
     val isCancelled: Boolean get() = synchronized(this) { cancelled }
 
-    /** Moves on to [next], and returns true, unless the save has been cancelled or its document closed. */
+    /** Moves on to [next], and returns true, unless the save has been cancelled. */
     fun enter(next: Stage): Boolean = synchronized(this) {
-        val goOn = !cancelled && !closing
+        val goOn = !cancelled
         if (goOn) stage = next
         goOn
     }
@@ -1006,17 +999,6 @@ private class SaveAttempt(
             }
         signal.cancel()
         return reached
-    }
-
-    /** As the document closes: lets a copy to the file finish, and stops the save there; otherwise cancels it. Returns whether it cancelled. */
-    fun cancelUnlessCopying(): Boolean {
-        val copying =
-            synchronized(this) {
-                if (stage == Stage.COPYING) closing = true else cancelled = true
-                stage == Stage.COPYING
-            }
-        if (!copying) signal.cancel()
-        return !copying
     }
 }
 
