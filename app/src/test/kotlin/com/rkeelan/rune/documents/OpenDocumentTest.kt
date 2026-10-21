@@ -195,7 +195,8 @@ class OpenDocumentTest {
 
     @Test
     fun `a journal that cannot be replayed is kept, and the file opens without it`() {
-        val documents = testDocuments(dir)
+        // Not copied on opening, so that the journal depends on the file.
+        val documents = testDocuments(dir, copyLimit = 0)
         val notes = open(documents)
         type(notes, 5, " world")
         documents.flushJournals()

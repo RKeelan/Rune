@@ -20,6 +20,9 @@ data class LaunchFile(val key: String, val at: OpenAt)
  * - `offset` (a long) opens it at that byte, or `line` (a long, zero-based) at that line.
  * - `imeRadius` and `imeMargin` (ints) size the keyboard's window, and `imeQuiet` (a long, in milliseconds) sets how long the
  *   keyboard must be quiet before the window moves, to make it move more often under test.
+ * - `copyLimit` (a long, in bytes) sets the largest file that opening copies into Rune's storage (see
+ *   [com.rkeelan.rune.documents.DocumentHost.copyLimit]): 0 copies none, and a large limit lets `scripts/measure-copy.sh` time
+ *   copies of larger files.
  *
  * Only the dev flavour reads them; elsewhere, and without `path` or `uri`, this is null.
  */
@@ -37,9 +40,11 @@ fun launchFile(intent: Intent, flavour: String = BuildConfig.FLAVOR): LaunchFile
     return LaunchFile(key, at)
 }
 
-/** Applies the launch extras' tuning of the keyboard's window to [app], in the dev flavour. */
-fun applyWindowTuning(intent: Intent, app: RuneApplication, flavour: String = BuildConfig.FLAVOR) {
+/** Applies the launch extras' tuning of the keyboard's window and of copying files on opening to [app], in the dev flavour. */
+fun applyTuning(intent: Intent, app: RuneApplication, flavour: String = BuildConfig.FLAVOR) {
     if (flavour != "dev") return
+    val copyLimit = intent.getLongExtra("copyLimit", -1)
+    if (copyLimit >= 0) app.host.copyLimit = copyLimit
     val radius = intent.getIntExtra("imeRadius", 0)
     val margin = intent.getIntExtra("imeMargin", 0)
     if (radius > 0 && margin > 0) app.windowPolicy = ImeWindowPolicy(radius, margin)

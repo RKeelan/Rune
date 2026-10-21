@@ -74,10 +74,14 @@ class OpeningTest {
 
     private lateinit var opens: ThreadPoolExecutor
 
-    /** Documents whose files are in [root], each open on a thread of its own, and each document's work on its file on another. */
-    private fun documents(root: File = dir, fileThread: (String) -> ExecutorService = { singleThread() }): Documents {
+    /**
+     * Documents whose files are in [root], each open on a thread of its own, and each document's work on its file on another. Files
+     * are copied on opening unless [copies] is false.
+     */
+    private fun documents(root: File = dir, copies: Boolean = true, fileThread: (String) -> ExecutorService = { singleThread() }): Documents {
         opens = pool()
         val host = DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), opens, fileThread)
+        if (!copies) host.copyLimit = 0
         return Documents(host, Recents(File(root, "recents.json"), singleThread()))
     }
 
@@ -151,7 +155,8 @@ class OpeningTest {
 
     @Test
     fun `a file whose open was cancelled can be opened again, and is listed once`() {
-        val documents = documents()
+        // A copy would close the file the listed document reads as well, once it became the original.
+        val documents = documents(copies = false)
         val log = slow(File(dir, "Log.md").apply { writeText("log\n") })
         documents.open(log) {}
         main.idle()
@@ -219,7 +224,8 @@ class OpeningTest {
 
     @Test
     fun `an open cancelled after it replayed the file's journal leaves the journal for the next open`() {
-        val before = documents()
+        // Not copied on opening, so that replaying the journal reads the file.
+        val before = documents(copies = false)
         val edited = openAndWait(before, slow(notes, hangOpen = false))
         type(edited, 5, " world")
         flush(edited)
@@ -227,7 +233,7 @@ class OpeningTest {
         val root = folder.newFolder()
         File(dir, "private").copyRecursively(File(root, "private"))
 
-        val documents = documents(root)
+        val documents = documents(root, copies = false)
         val hanging = slow(notes, hangOpen = false, hangReads = true)
         documents.open(hanging) {}
         waitFor("the open to read the file") { hanging.waitingReads.get() > 0 }

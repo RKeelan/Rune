@@ -13,6 +13,7 @@ import java.nio.file.StandardOpenOption
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
 
 /**
@@ -36,6 +37,8 @@ class JournalException(message: String) : IOException(message)
  * - `add`: the add buffer's bytes, appended to as it grows. Edits in the log name ranges of it.
  * - `archive`: the bytes that saves removed from earlier originals, which older versions still read.
  * - `original-<n>`: the file that save n wrote, which is the document's newest original.
+ * - `original-copy-<n>`: a copy of the file the document was opened from, which is its original until its first save (see
+ *   [Document.adoptCopy]).
  *
  * Recording an edit only appends to memory. [flush] writes what has been recorded and forces it to storage; the app calls
  * [flushInBackground] after a pause in typing and when it goes to the background, so the app being killed loses at most the
@@ -113,6 +116,18 @@ class Journal private constructor(
     }
 
     internal fun recordUnsaved() = record(UNSAVED) {}
+
+    internal fun recordCopy(file: Path, identity: OriginalIdentity) = record(COPY) {
+        writeUTF(file.fileName.toString())
+        writeIdentity(identity)
+    }
+
+    /**
+     * A file in the journal's directory, named as no other has been in this process, for a copy of the file the document was
+     * opened from, which [Document.adoptCopy] makes its original. Each copy has a name of its own, so that a copy abandoned part
+     * way, whose thread may still be waiting on a provider, can delete what it wrote without touching another's.
+     */
+    fun newCopyFile(): Path = directory.resolve("${COPY_PREFIX}${copies.incrementAndGet()}")
 
     internal fun deleteAfterFlush(file: Path) = synchronized(this) { deleteAfterFlush.add(file) }
 
@@ -214,6 +229,12 @@ class Journal private constructor(
 
     internal fun originalFile(id: Long): Path = directory.resolve("$ORIGINAL_PREFIX$id")
 
+    /**
+     * The space free for the journal's directory, which saving and copying the file check before they write. Asked through
+     * [java.io.File], since Android refuses [Files.getFileStore]; space the system could free by clearing caches is not counted.
+     */
+    val usableSpace: Long get() = directory.toFile().usableSpace
+
     /** A record read back from the log. */
     private class Record(val type: Int, val data: DataInputStream)
 
@@ -224,6 +245,10 @@ class Journal private constructor(
         private const val ADD = "add"
         private const val ARCHIVE = "archive"
         internal const val ORIGINAL_PREFIX = "original-"
+        private const val COPY_PREFIX = "${ORIGINAL_PREFIX}copy-"
+
+        // Numbers the copies made in this process, for [newCopyFile].
+        private val copies = AtomicLong()
 
         private const val IDENTITY = 1
         private const val EDIT = 2
@@ -235,6 +260,9 @@ class Journal private constructor(
 
         // The destination holds no version, after a copy to it stopped part way.
         private const val UNSAVED = 8
+
+        // A copy of the original, wherever it falls in the log, holds the original's bytes from the start.
+        private const val COPY = 9
 
         /** Whether [directory] holds a journal, which [recover] replays. A journal never flushed holds nothing, and does not count. */
         fun exists(directory: Path): Boolean {
@@ -347,8 +375,10 @@ class Journal private constructor(
          *
          * Until the document's first save, its original is the file it was opened from, which [openOriginal] opens given the
          * identity the journal recorded. The app should compare that identity with the file's current one first, since the
-         * journal's edits are positions in the file as it was. After a save the original is one of the journal's own files, which
-         * [openSaved] opens as [create]'s does, and [openOriginal] is not called.
+         * journal's edits are positions in the file as it was. A journal that records a copy of the file (see
+         * [Document.adoptCopy]) replays against the copy instead, the edits recorded before the copy included, since it holds the
+         * same bytes. After a save, or with a copy, the original is one of the journal's own files, which [openSaved] opens as
+         * [create]'s does, and [openOriginal] is not called. A copy that is missing or the wrong size throws [JournalException].
          */
         fun recover(
             directory: Path,
@@ -371,6 +401,21 @@ class Journal private constructor(
                     it.mark(8)
                     it.readLong().also { _ -> it.reset() }
                 } ?: -1L
+            // A save makes its own file the original, so a copy matters only before the first.
+            val copy =
+                if (saves > 0) {
+                    null
+                } else {
+                    records.lastOrNull { it.type == COPY }?.data?.let {
+                        it.mark(MAX_RECORD)
+                        val name = it.readUTF()
+                        val copied = readIdentity(it)
+                        it.reset()
+                        if (!name.startsWith(COPY_PREFIX) || '/' in name || '\\' in name) throw JournalException("$name in $logPath is not a copy")
+                        if (copied.size != identity.size) throw JournalException("$name is a copy of ${copied.size} bytes, not ${identity.size}")
+                        directory.resolve(name)
+                    }
+                }
 
             val log = openChannel(logPath)
             log.truncate(validEnd)
@@ -379,17 +424,24 @@ class Journal private constructor(
             val journal = Journal(directory, identity, pageSize, maxPages, openSaved, log, validEnd, addFile, addLength, archive, 1)
             try {
                 val source =
-                    if (saves > 0) {
-                        UnavailableSource(identity.size)
-                    } else {
-                        openOriginal(identity).also {
+                    when {
+                        saves > 0 -> UnavailableSource(identity.size)
+
+                        copy != null -> {
+                            if (!Files.isRegularFile(copy) || Files.size(copy) != identity.size) {
+                                throw JournalException("$copy is missing or not ${identity.size} bytes")
+                            }
+                            openSaved(copy)
+                        }
+
+                        else -> openOriginal(identity).also {
                             if (it.size != identity.size) {
                                 it.close()
                                 throw SourceChangedException("The original is ${it.size} bytes, not the ${identity.size} the journal recorded", it)
                             }
                         }
                     }
-                val buffers = Buffers(OriginalBuffer(PageCache(source, pageSize, maxPages)))
+                val buffers = Buffers(OriginalBuffer(PageCache(source, pageSize, maxPages)).also { it.file = copy })
                 readAdd(addPath, addLength, buffers.add)
                 val document = Document(buffers, clock, null)
                 document.attachForReplay(journal)
@@ -439,6 +491,9 @@ class Journal private constructor(
                         }
 
                         UNSAVED -> document.replayUnsaved()
+
+                        // Read before replaying, since the copy holds the original's bytes from the start.
+                        COPY -> Unit
                     }
                 }
                 journal.identity = identity

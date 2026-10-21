@@ -84,6 +84,16 @@ class PagedSource(
         page(position.coerceIn(0, size - 1) / pageSize)
     }
 
+    /**
+     * Keeps the pages [other] has read, which must hold the same bytes, as when a copy of the file replaces it, so that the editor
+     * reads none of them again.
+     */
+    fun takePages(other: PagedSource) {
+        require(other.size == size && other.pageSize == pageSize) { "Pages of a source of ${other.size} bytes for one of $size" }
+        val taken = synchronized(other) { other.pages.toList() }
+        synchronized(this) { taken.forEach { (index, page) -> pages.putIfAbsent(index, page) } }
+    }
+
     /** Stops reading [base], as a failed read does, when the file is found to have changed some other way. */
     fun stop() {
         stopped = true

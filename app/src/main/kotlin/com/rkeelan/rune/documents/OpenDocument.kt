@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import com.rkeelan.rune.core.Buffers
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.Document
@@ -21,15 +22,19 @@ import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
 import com.rkeelan.rune.core.highlight.Dialect
 import com.rkeelan.rune.core.highlight.Highlighter
+import com.rkeelan.rune.core.readFully
 import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.editor.Highlights
 import com.rkeelan.rune.editor.PagedSource
 import com.rkeelan.rune.runeLog
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
@@ -75,11 +80,20 @@ class DocumentHost(
     val main: Handler,
     /** Where each document keeps its journal and the private copies saving makes, in a directory of its own. */
     val privateDir: File,
-    /** Runs each open on a thread of its own, so that an open whose provider never answers holds up nothing else. */
+    /**
+     * Runs each open, and each copy of a file that an open makes, on a thread of its own, so that a provider that never answers
+     * holds up nothing else.
+     */
     val opens: Executor,
     /** Makes the thread a document, named by its file's name, works on its file with: checking its stamp, saving, and closing. */
     val fileThread: (String) -> ExecutorService,
 ) {
+    /**
+     * The largest file, in bytes, that opening copies into the journal's directory, so that its journal never depends on the file
+     * (see [OpenDocument.startCopy]). The dev flavour's launch extras can change it.
+     */
+    var copyLimit: Long = DEFAULT_COPY_LIMIT
+
     /** The directory for the journal of the file [key] names, named by a hash of the key, so that opening the file again finds it. */
     fun journalDirectory(key: String): File {
         val hash = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
@@ -126,6 +140,9 @@ class DocumentHost(
     companion object {
         /** In the name of a journal's directory once it has been set aside, unreplayed, under a name nothing deletes. */
         const val KEPT = "-kept-"
+
+        /** [copyLimit] unless changed: 64 MB, until copying has been timed on the phone. */
+        const val DEFAULT_COPY_LIMIT = 64L shl 20
     }
 }
 
@@ -169,8 +186,19 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var pages: PagedSource = pagedSource(raw)
         private set
 
-    /** Whether the document reads the file it was opened from, as it does until a save makes a private copy its original. */
-    private var readsFile = true
+    /**
+     * Whether the document reads the file it was opened from, as it does until a copy made on opening (see [startCopy]) or a save
+     * makes a file of Rune's own its original.
+     */
+    var readsFile = true
+        private set
+
+    /**
+     * Whether the file has changed on disk since it was opened or last saved, found while the document reads a file of Rune's own
+     * rather than the file, so that it goes on showing the text as it was. The next save asks before overwriting the change.
+     */
+    var fileChanged by mutableStateOf(false)
+        private set
 
     /** Why the unsaved edits kept for the file could not be restored, if they could not; the file opens without them. */
     var recoveryFailure: String? = null
@@ -224,6 +252,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** The save in progress, if one is. */
     private var saving: SaveAttempt? = null
 
+    /** The copy of the file being made, if one is, which a save or closing the document cancels. */
+    private var copying: CopyAttempt? = null
+
     /** Whether the document has been closed, after which nothing it started finishes. */
     private var released = false
 
@@ -270,13 +301,16 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 recoveryFailure = "Could not restore the unsaved edits to $name: $why"
                 return null
             }
+        // The file as it is now, which a journal that no longer reads it need not match.
+        val now = stamp
         stamp = document.journal!!.identity.toStamp()
-        // After a save, the original is the journal's own copy, and the file is not read.
+        // After a save, or once the file has been copied, the original is a file in the journal's directory, and the file is not read.
         val current = document.buffers.original?.cache?.source
         if (current is PagedSource && current !== pages) {
             pages.close()
             pages = current
             readsFile = false
+            if (now != null && stamp?.differsFrom(now) == true) fileChanged = true
         }
         runeLog("journal of $name replayed length=${document.length} modified=${document.isModified} ms=${SystemClock.elapsedRealtime() - started}")
         return document
@@ -378,16 +412,159 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Checks the file's stamp, as on returning to the foreground, and treats a change as [onChangedOnDisk] does. Once the
-     * document has been saved, it no longer reads the file, and a change matters only to the next save, which checks for itself.
+     * Checks the file's stamp, as on returning to the foreground. While the document reads the file, a change is treated as
+     * [onChangedOnDisk] treats it. Once it reads a file of Rune's own, a change only sets [fileChanged], since the text shown is
+     * still whole, and the next save asks before overwriting the change.
      */
     internal fun checkForChanges() {
-        if (!readsFile || saving != null || changedOnDisk) return
+        if (saving != null || changedOnDisk) return
         val before = stamp ?: return
         fileThread.execute {
             val now = file.stamp() ?: return@execute
-            if (before.differsFrom(now)) host.main.post { if (stamp == before) onChangedOnDisk("stamp $before is now $now") }
+            if (!before.differsFrom(now)) return@execute
+            host.main.post {
+                if (stamp != before || released) return@post
+                if (readsFile) {
+                    onChangedOnDisk("stamp $before is now $now")
+                } else if (!fileChanged) {
+                    runeLog("file changed on disk: $name, which shows its own copy: stamp $before is now $now")
+                    fileChanged = true
+                }
+            }
         }
+    }
+
+    /**
+     * Copies the file into the journal's directory, if it is no larger than [DocumentHost.copyLimit], and makes the copy the
+     * original once it is whole and the file has not changed, so that the journal never depends on the file, which another device
+     * can change while Rune is killed. Called once the document is listed, so that the editor's first frame never waits for the
+     * copy, which runs on a thread of its own. Until the copy is the original, the document reads, and its journal records
+     * against, the file.
+     *
+     * The copy is skipped without room for itself and for a save after it, which needs room for its own file while the copy is
+     * still the original. A save or closing the document cancels it, and a copy cancelled or failed deletes what it wrote.
+     */
+    internal fun startCopy() {
+        if (!readsFile || released || changedOnDisk || copying != null) return
+        val source = pages
+        if (source.size > host.copyLimit) return
+        val journal = document.journal ?: return
+        val attempt = CopyAttempt(journal.newCopyFile(), stamp)
+        copying = attempt
+        host.opens.execute { copy(attempt, source, journal) }
+    }
+
+    /**
+     * Writes [attempt]'s copy of [source], the file, into [journal]'s directory, and checks the file's stamp afterwards. Runs on a
+     * thread of its own.
+     */
+    private fun copy(attempt: CopyAttempt, source: PagedSource, journal: Journal) {
+        if (attempt.isCancelled) return
+        val size = source.size
+        val free = journal.usableSpace
+        if (free < 2 * size) {
+            runeLog("copy of $name skipped: it needs ${2 * size} bytes free, for itself and a save, and $free are")
+            host.main.post { if (copying === attempt) copying = null }
+            return
+        }
+        val started = SystemClock.elapsedRealtime()
+        val written =
+            try {
+                // Reads the whole file, so it keeps none of the pages it reads, which would evict those around the screen.
+                PagedSource.whileScanning { writeCopy(attempt, source) }
+            } catch (e: IOException) {
+                // A read of the file that failed also reports the file as changed, through the source.
+                runeLog("copy of $name failed: $e")
+                false
+            }
+        val millis = SystemClock.elapsedRealtime() - started
+        val now =
+            try {
+                if (written) file.stamp(attempt.signal) else null
+            } catch (_: OperationCanceledException) {
+                null
+            }
+        if (!written || attempt.isCancelled) {
+            discardCopy(attempt)
+            return
+        }
+        host.main.post { adoptCopy(attempt, now, millis) }
+    }
+
+    /** Writes the copy, forced to storage. Returns false once [attempt] is cancelled. */
+    private fun writeCopy(attempt: CopyAttempt, source: PagedSource): Boolean {
+        if (attempt.isCancelled) return false
+        FileChannel.open(attempt.target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { channel ->
+            val chunk = ByteArray(1 shl 20)
+            var position = 0L
+            while (position < source.size) {
+                if (attempt.isCancelled) return false
+                val n = minOf(chunk.size.toLong(), source.size - position).toInt()
+                readFully(source, position, chunk, 0, n)
+                val buffer = ByteBuffer.wrap(chunk, 0, n)
+                var at = position
+                while (buffer.hasRemaining()) at += channel.write(buffer, at)
+                position += n
+            }
+            channel.force(true)
+        }
+        return !attempt.isCancelled
+    }
+
+    /**
+     * Makes [attempt]'s copy the original, if it is still wanted and the file's stamp, [now], shows no change since the document
+     * opened. A change found here stops reading the file, as one found on returning to the foreground does.
+     */
+    private fun adoptCopy(attempt: CopyAttempt, now: FileStamp?, millis: Long) {
+        // Cancelled since, by a save or by closing the document.
+        if (copying !== attempt || released) {
+            discardCopy(attempt)
+            return
+        }
+        copying = null
+        val before = attempt.stamp
+        val changed = before != null && now != null && before.differsFrom(now)
+        if (changed || changedOnDisk) {
+            discardCopy(attempt)
+            if (changed) onChangedOnDisk("stamp $before is now $now, after copying")
+            return
+        }
+        val old = pages
+        try {
+            document.adoptCopy(attempt.target)
+        } catch (e: IOException) {
+            runeLog("copy of $name could not be read: $e")
+            discardCopy(attempt)
+            return
+        }
+        (document.buffers.original?.cache?.source as? PagedSource)?.let {
+            it.takePages(old)
+            pages = it
+        }
+        readsFile = false
+        // Pages the editor asked the file for and has yet to receive are asked of the copy instead.
+        listener?.onPagesArrived()
+        val from = if (key.startsWith("content:")) key.toUri().authority else "path"
+        runeLog("copy name=$name bytes=${old.size} ms=$millis from=$from")
+        // So that the journal records the copy, once it has edits to keep.
+        flushJournal()
+    }
+
+    /** Deletes what [attempt] wrote, off the main thread. Its file has a name of its own, so nothing else is touched. */
+    private fun discardCopy(attempt: CopyAttempt) {
+        host.opens.execute {
+            try {
+                Files.deleteIfExists(attempt.target)
+            } catch (e: IOException) {
+                runeLog("could not delete ${attempt.target}: $e")
+            }
+        }
+    }
+
+    /** Cancels the copy being made, if one is, which then deletes what it wrote. */
+    private fun cancelCopy() {
+        copying?.cancel()
+        copying = null
     }
 
     /**
@@ -397,6 +574,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      */
     fun save(overwrite: Boolean = false) {
         if (saving != null || released) return
+        // The save's own file becomes the original, which the copy would have been.
+        cancelCopy()
         val attempt = SaveAttempt(SystemClock.elapsedRealtime())
         saving = attempt
         saveState = SaveState.Saving(0f, attempt.started)
@@ -578,6 +757,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         saving = null
         document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified ?: -1))
         this.stamp = stamp
+        fileChanged = false
         saveState = SaveState.Idle
         onEdited(hasSelection)
         // So that the journal knows the file holds this version, should the app be killed.
@@ -594,6 +774,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         saving = null
         document.markUnsaved()
         stamp = null
+        fileChanged = false
         saveState = SaveState.Failed(message)
         onEdited(hasSelection)
         // So that the journal knows the file holds no version, should the app be killed.
@@ -663,7 +844,14 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             runeLog("line index $name lines=${original.index!!.newlineCount + 1} bytes=$size ms=$ms")
             host.main.post {
                 if (released) return@post
-                document.onLineIndexReady()
+                try {
+                    // Fills in line counts, which reads the partial pages at the ends of pieces of the file, if they are not cached.
+                    document.onLineIndexReady()
+                } catch (e: IOException) {
+                    // The file has changed since the index read it, and reading it has stopped.
+                    onChangedOnDisk("line counts could not read the file: $e")
+                    return@post
+                }
                 indexed = 1f
                 onEdited(hasSelection)
                 listener?.onLineIndexReady()
@@ -717,6 +905,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     private fun stop() {
         released = true
+        cancelCopy()
         indexCancelled = true
         listener = null
         highlighter?.close()
@@ -828,5 +1017,24 @@ private class SaveAttempt(
             }
         if (!copying) signal.cancel()
         return !copying
+    }
+}
+
+/**
+ * A copy of the file being made into [target], from starting it until it is adopted or discarded. [stamp] is the file's stamp
+ * when it was opened, which the file must still have once the copy is written. Cancelling it, as a save or closing the document
+ * does, stops it before its next read of the file and its next call to the provider.
+ */
+private class CopyAttempt(val target: Path, val stamp: FileStamp?) {
+    /** Asks the provider to give up the stamp check, which it may ignore. */
+    val signal = CancellationSignal()
+
+    @Volatile
+    var isCancelled = false
+        private set
+
+    fun cancel() {
+        isCancelled = true
+        signal.cancel()
     }
 }

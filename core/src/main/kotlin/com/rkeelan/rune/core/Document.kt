@@ -1,5 +1,6 @@
 package com.rkeelan.rune.core
 
+import java.io.IOException
 import java.nio.file.Path
 
 /**
@@ -272,6 +273,30 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     fun markUnsaved() {
         savedVersion = NO_VERSION
         journal?.recordUnsaved()
+    }
+
+    /**
+     * Makes [file], a whole copy of the file the document was opened from, its original from now on, so that neither the document
+     * nor the journal's replay reads that file again. The bytes are the same, so pages already read stay valid, and so does every
+     * edit recorded so far: replaying the journal reads the copy in place of the file from the start. The copy is deleted with the
+     * journal, or once the journal records the first save, which makes the file it wrote the original.
+     *
+     * Call it on the editing thread, before the first save and with none in progress, once [file], named by
+     * [Journal.newCopyFile], is complete and forced to storage, and the app has found the file unchanged since it was opened.
+     * Throws [IOException] if [file] cannot be opened or is not the original's size, leaving the document as it was.
+     */
+    fun adoptCopy(file: Path) {
+        val journal = checkNotNull(journal) { "Adopting a copy needs a journal" }
+        val original = checkNotNull(buffers.original) { "The document has no original to copy" }
+        check(save == null && buffers.originals.size == 1 && original.file == null) { "Only the file the document was opened from is copied" }
+        val source = journal.openSaved(file)
+        if (source.size != original.size) {
+            source.close()
+            throw IOException("The copy $file is ${source.size} bytes, not ${original.size}")
+        }
+        original.cache.replaceSource(source).close()
+        original.file = file
+        journal.recordCopy(file, journal.identity)
     }
 
     /**

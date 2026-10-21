@@ -128,7 +128,7 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
 
 /**
  * What the line under the name says: whether the file has changed on disk, is being saved, or what became of it when a save failed
- * or was cancelled; unsaved edits; and its lines.
+ * or was cancelled; whether it has changed on disk while the editor shows a copy of Rune's own; unsaved edits; and its lines.
  */
 private fun editorStatus(document: OpenDocument): String {
     val save = document.saveState
@@ -137,6 +137,7 @@ private fun editorStatus(document: OpenDocument): String {
             document.changedOnDisk -> "Changed on disk; Rune has stopped reading it"
             save is SaveState.Saving -> "Saving…"
             save is SaveState.Failed -> save.message
+            document.fileChanged -> "Changed on disk since opened"
             document.dirty -> "Unsaved edits"
             else -> document.file.location
         }

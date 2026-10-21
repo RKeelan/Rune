@@ -87,8 +87,8 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
     // original can outlast its discarding, by which time a later save may be appending to the archive.
     private var discarded = false
 
-    /** Whether the journal's directory has room for [bytesNeeded]. Asks through [java.io.File], since Android refuses [Files.getFileStore]. */
-    fun hasSpace(): Boolean = journal.directory.toFile().usableSpace >= bytesNeeded
+    /** Whether the journal's directory has room for [bytesNeeded] (see [Journal.usableSpace]). */
+    fun hasSpace(): Boolean = journal.usableSpace >= bytesNeeded
 
     /**
      * Writes [file] and the archive, reporting the bytes done of [bytesNeeded] to [progress]. Returns false, having removed what

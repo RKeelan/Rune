@@ -313,6 +313,18 @@ class ScreensTest {
     }
 
     @Test
+    fun `the editor of a copied document says when its file has changed on disk`() {
+        val log = openFile(documents, dir, "Log.md")
+        File(dir, "Log.md").writeText("changed elsewhere\n")
+        compose.runOnUiThread {
+            documents.checkForChanges()
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("subtitle").assertTextContains("Changed on disk since opened", substring = true)
+    }
+
+    @Test
     fun `a file that cannot be opened says why on Home`() {
         show()
         compose.runOnUiThread { documents.open(PathFile(File(dir, "missing.md"))) {} }

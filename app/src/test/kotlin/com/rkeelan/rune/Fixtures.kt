@@ -84,9 +84,13 @@ class MemorySource(private val bytes: ByteArray) : ByteSource {
     }
 }
 
-/** Documents whose files are in [dir], opened and saved on the calling thread, with what the main thread runs left to the test. */
-fun testDocuments(dir: File): Documents {
+/**
+ * Documents whose files are in [dir], opened, copied, and saved on the calling thread, with what the main thread runs left to the
+ * test. Files up to [copyLimit] bytes are copied on opening.
+ */
+fun testDocuments(dir: File, copyLimit: Long = DocumentHost.DEFAULT_COPY_LIMIT): Documents {
     val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
+    host.copyLimit = copyLimit
     return Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
 }
 

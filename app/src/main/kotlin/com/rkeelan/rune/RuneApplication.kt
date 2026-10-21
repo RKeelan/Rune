@@ -18,6 +18,10 @@ class RuneApplication : Application() {
     lateinit var documents: Documents
         private set
 
+    /** The threads and storage the documents share. */
+    lateinit var host: DocumentHost
+        private set
+
     /** Where the keyboard's window goes and when it moves, which the dev flavour's launch extras can change. */
     var windowPolicy = ImeWindowPolicy()
     var windowMoves = WindowMoves()
@@ -34,7 +38,7 @@ class RuneApplication : Application() {
         if (getProcessName() != packageName) return
         val opened = AtomicInteger()
         val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
-        val host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
+        host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
         runeLog("application created (+${sinceProcessStart()} ms)")
     }

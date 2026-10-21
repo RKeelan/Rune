@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.rkeelan.rune.documents.DocumentFile
-import java.io.File
 import java.util.Locale
 
 /**
@@ -24,7 +23,8 @@ import java.util.Locale
  * - `type`: types `text` through the keyboard's connection, as a keyboard's commitText does.
  * - `flush`: writes to storage the journals of the open documents that have been edited, and waits for them.
  * - `dump`: the open documents, those restored from an earlier process's journals, the editor's version, selection, keyboard
- *   window, highlighting, and the text around the cursor, and the directories that hold journals, with the size of each.
+ *   window, highlighting, and the text around the cursor, and the directories that hold journals, with each file in them and its
+ *   size.
  *
  * The reply is the broadcast's result data, which `am broadcast` prints, and is also logged with tag `Rune`. A process in the
  * stopped state, after installation or `am force-stop`, receives no broadcasts until the app is launched. The app must be in the
@@ -91,13 +91,20 @@ class DebugReceiver : BroadcastReceiver() {
         "dump" -> buildString {
             for (document in app.documents.open) {
                 append("document ${document.name}: dirty=${document.dirty} changedOnDisk=${document.changedOnDisk} ")
+                append("readsFile=${document.readsFile} fileChanged=${document.fileChanged} ")
                 append("save=${document.saveState} indexed=${"%.3f".format(Locale.ROOT, document.indexed)} lines=${document.lineCount} ")
                 append("pages=${document.pages.residentPages}\n")
             }
             for (document in app.documents.restored) append("restored ${document.name}: key=${document.key} dirty=${document.dirty}\n")
             append("editor: ${app.editor?.describe() ?: "none"}\n")
             val journals = app.privateDir.listFiles().orEmpty().sortedBy { it.name }
-            append("journals: ${journals.joinToString { "${it.name} (${it.walk().filter(File::isFile).sumOf(File::length)} bytes)" }}")
+            append("journals: ")
+            append(
+                journals.joinToString { directory ->
+                    val files = directory.listFiles().orEmpty().sortedBy { it.name }
+                    "${directory.name} (${files.joinToString { "${it.name} ${it.length()}" }})"
+                },
+            )
         }
 
         else -> "unknown command \"$command\"; the commands are open, cursor, type, flush, and dump"

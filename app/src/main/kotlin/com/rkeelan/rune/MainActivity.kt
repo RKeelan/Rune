@@ -93,7 +93,7 @@ class MainActivity : ComponentActivity() {
 
     /** Opens the file another app asked to show, or the dev flavour's launch extras name, with the editor over Home. */
     private fun handle(intent: Intent) {
-        applyWindowTuning(intent, app)
+        applyTuning(intent, app)
         val uri = intent.data
         if ((intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_EDIT) && uri != null) {
             keepAccess(uri)

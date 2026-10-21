@@ -255,6 +255,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             restored.removeAll { it.key == file.key }
             recents.opened(file)
             document.startIndex()
+            // After the document is listed, so that the editor's first frame never waits for the copy.
+            document.startCopy()
             document.recoveryFailure?.let { error = it }
             attempt.onOpened(document)
         }

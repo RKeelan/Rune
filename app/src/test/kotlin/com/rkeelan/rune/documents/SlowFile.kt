@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * [file] as a slow provider gives it. If [hangOpen], an open waits until [answer]; if [hangReads], so do reads of what it opened.
+ * [file] as a slow provider gives it. If [hangOpen], an open waits until [answer]; if [hangReads], so do reads of what it opened,
+ * from [hangReadsFrom] on.
  * Once the file is open, [hangStamps], [hangWriteOpens], and [hangWrites] make asking for its stamp, opening it for writing, and
  * each write wait until [answer] as well. If [honoursCancel], a wait that is cancelled gives up at once, as a provider honouring
  * the cancellation signal does; a write never gives up.
@@ -22,6 +23,7 @@ class SlowFile(
     private val hangOpen: Boolean = true,
     private val hangReads: Boolean = false,
     private val honoursCancel: Boolean = false,
+    private val hangReadsFrom: Long = 0,
 ) : DocumentFile {
     override val key = "content://slow/${file.name}"
     override val name: String = file.name
@@ -126,7 +128,7 @@ class SlowFile(
         override val size: Long = bytes.size.toLong()
 
         override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
-            if (hangReads) {
+            if (hangReads && position >= hangReadsFrom) {
                 waitingReads.incrementAndGet()
                 answered.await()
             }
