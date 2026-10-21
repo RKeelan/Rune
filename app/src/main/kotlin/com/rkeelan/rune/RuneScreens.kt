@@ -10,7 +10,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OpenDocument
-import com.rkeelan.rune.documents.RecentFile
 import com.rkeelan.rune.editor.EditorView
 
 /** What the screens ask the activity to do beyond changing screens. */
@@ -19,8 +18,8 @@ class ScreenActions(
     val open: () -> Unit,
     /** Starts the system's create-document picker. */
     val new: () -> Unit,
-    /** Opens a file opened before, and shows it once its first page is in. */
-    val openRecent: (RecentFile) -> Unit,
+    /** Opens a file opened before, a recent file or a restored document, by its key, and shows it once its first page is in. */
+    val reopen: (String) -> Unit,
     /** Makes the editor view. */
     val createEditor: (Context) -> EditorView,
     /** Called as the editor view leaves the screen. */
@@ -47,7 +46,7 @@ fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, 
                     interactions.start("show-document")
                     navigation.open(Screen.Editor(document.key), from = screen)
                 },
-                onOpenRecent = actions.openRecent,
+                onReopen = actions.reopen,
                 onOpen = actions.open,
                 onNew = actions.new,
                 onSettings = { navigation.open(Screen.Settings, from = screen) },

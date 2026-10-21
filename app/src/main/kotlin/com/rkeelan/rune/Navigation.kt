@@ -18,6 +18,20 @@ sealed interface Screen : Serializable {
     data object Settings : Screen
 }
 
+/**
+ * The screens an activity saved, as it is recreated: [screens] leaves out the editors of documents no longer open, as after Android
+ * killed the process, so that Home shows rather than an empty editor, and [reopen] is the key of the document whose editor was on
+ * top, if it is one of those, to open again.
+ */
+class RecreatedScreens(val screens: List<Screen>, val reopen: String?) {
+    companion object {
+        fun of(saved: List<Screen>, isOpen: (String) -> Boolean): RecreatedScreens {
+            val top = (saved.lastOrNull() as? Screen.Editor)?.key
+            return RecreatedScreens(saved.filter { it !is Screen.Editor || isOpen(it.key) }, top?.takeUnless(isOpen))
+        }
+    }
+}
+
 /** The screens open, with Home at the bottom and the one showing on top. Back closes the top one, and never closes a document. */
 @Stable
 class Navigation(screens: List<Screen> = listOf(Screen.Home)) {

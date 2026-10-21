@@ -243,6 +243,79 @@ class Journal private constructor(
         }
 
         /**
+         * The identity recorded when the journal in [directory] was started, read from the head of its log alone, so that the file
+         * a journal belongs to is known without replaying it. Its URI stays the same through saves, which record only a new size
+         * and last-modified time. Throws [JournalException] if the log does not start with a journal's first record, whole.
+         */
+        fun peek(directory: Path): OriginalIdentity {
+            val path = directory.resolve(LOG)
+            FileChannel.open(path, StandardOpenOption.READ).use { log ->
+                val head = readAt(log, 0, 12) ?: throw JournalException("$path is not a journal")
+                val length = head.getInt(8)
+                if (head.getLong(0) != MAGIC || length <= 0 || length > MAX_RECORD) throw JournalException("$path is not a journal")
+                val record = readAt(log, 12, length + 4) ?: throw JournalException("The first record of $path is cut short")
+                val bytes = record.array()
+                val crc = CRC32().apply { update(bytes, 0, length) }
+                if (record.getInt(length) != crc.value.toInt() || bytes[0].toInt() != IDENTITY) {
+                    throw JournalException("The first record of $path is not its identity")
+                }
+                return readIdentity(DataInputStream(bytes.inputStream(1, length - 1)))
+            }
+        }
+
+        /**
+         * Whether the version the journal in [directory] ends at differs from the one last saved, as [Document.isModified] says of
+         * the document [recover] rebuilds from it. Works from the log alone, read as [recover] reads it, without the add buffer or
+         * any original, by numbering versions as [Document] does: each edit makes a new one, and undo and redo step to the one on
+         * top of their stack.
+         */
+        fun isModified(directory: Path): Boolean {
+            val logPath = directory.resolve(LOG)
+            val addPath = directory.resolve(ADD)
+            val (records, _) = readLog(logPath, if (Files.exists(addPath)) Files.size(addPath) else 0)
+            if (records.firstOrNull()?.type != IDENTITY) throw JournalException("$logPath is not a journal")
+            var version = 0L
+            var nextVersion = 1L
+            var savedVersion = 0L
+            val undo = ArrayList<Long>()
+            val redo = ArrayList<Long>()
+            val saveVersions = HashMap<Long, Long>()
+            for (record in records.drop(1)) {
+                val d = record.data
+                when (record.type) {
+                    EDIT -> {
+                        // The offset, the length deleted, the add buffer's range, and the cursor, before whether it starts a step.
+                        d.skipBytes(40)
+                        if (d.readBoolean()) undo.add(version)
+                        redo.clear()
+                        version = nextVersion++
+                    }
+
+                    UNDO -> undo.removeLastOrNull()?.let {
+                        redo.add(version)
+                        version = it
+                    }
+
+                    REDO -> redo.removeLastOrNull()?.let {
+                        undo.add(version)
+                        version = it
+                    }
+
+                    SAVE_BEGIN -> saveVersions[d.readLong()] = version
+
+                    SAVED -> {
+                        val id = d.readLong()
+                        savedVersion = saveVersions[id] ?: throw JournalException("Save $id was marked saved without beginning")
+                    }
+
+                    // A version none has, as the destination holds none.
+                    UNSAVED -> savedVersion = -1
+                }
+            }
+            return version != savedVersion
+        }
+
+        /**
          * Starts a journal in [directory], replacing any journal already there, for a document read from the file with
          * [identity]. Creates the directory if it is missing. Pass it to the [Document] it records. [openSaved] opens the files
          * that saving writes, which become the document's originals, so that the app can read them as it reads the file.
@@ -386,6 +459,15 @@ class Journal private constructor(
         }
 
         private fun openChannel(path: Path): FileChannel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE)
+
+        /** [length] bytes of [channel] from [position], or null if it ends first. */
+        private fun readAt(channel: FileChannel, position: Long, length: Int): ByteBuffer? {
+            val buffer = ByteBuffer.allocate(length)
+            while (buffer.hasRemaining()) {
+                if (channel.read(buffer, position + buffer.position()) < 0) return null
+            }
+            return buffer
+        }
 
         private fun writeFully(channel: FileChannel, bytes: ByteArray, length: Int, position: Long) {
             val buffer = ByteBuffer.wrap(bytes, 0, length)

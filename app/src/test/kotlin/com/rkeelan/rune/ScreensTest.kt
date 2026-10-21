@@ -67,10 +67,22 @@ class ScreensTest {
             ScreenActions(
                 open = {},
                 new = {},
-                openRecent = { opened += it.key },
+                reopen = { opened += it },
                 createEditor = { EditorView(it) },
             )
         compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, actions) } }
+    }
+
+    /** Documents as a new process makes them after Android killed one that had [name] open, with unsaved edits. */
+    private fun restoring(name: String): Documents {
+        val storage = folder.newFolder()
+        val killed = openFile(testDocuments(storage), dir, name)
+        compose.runOnUiThread {
+            killed.document.replace(0, 0, "x".toByteArray(), 0)
+            killed.onEdited(hasSelection = false)
+        }
+        killed.document.journal!!.flush()
+        return testDocuments(storage).also { shadowOf(Looper.getMainLooper()).idle() }
     }
 
     private fun back() {
@@ -93,6 +105,41 @@ class ScreensTest {
 
         compose.onNodeWithTag("recent").performClick()
         assertEquals(listOf(notes.path), opened)
+    }
+
+    @Test
+    fun `Home lists the documents an earlier process had open after those opened since, and tapping one opens its file`() {
+        documents = restoring("notes.md")
+        closing = Closing(documents)
+        openFile(documents, dir, "Log.md")
+        show()
+
+        val rows = compose.onAllNodesWithTag("document")
+        rows.assertCountEquals(2)
+        rows[0].assertTextContains("Log.md", substring = true)
+        rows[1].assertTextContains("notes.md", substring = true)
+        rows[1].assertTextContains("Unsaved edits", substring = true)
+        compose.onAllNodesWithTag("recent").assertCountEquals(0)
+
+        rows[1].performClick()
+        assertEquals(listOf(File(dir, "notes.md").path), opened)
+    }
+
+    @Test
+    fun `swiping a restored document away closes it, and Undo brings it back`() {
+        documents = restoring("notes.md")
+        closing = Closing(documents)
+        show()
+
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed notes.md")
+        compose.onNodeWithTag("recent").assertTextContains("notes.md", substring = true)
+
+        compose.onNodeWithTag("undo").performClick()
+        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        compose.onAllNodesWithTag("recent").assertCountEquals(0)
     }
 
     @Test

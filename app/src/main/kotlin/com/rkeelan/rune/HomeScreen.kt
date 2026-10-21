@@ -45,8 +45,10 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.ListedDocument
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.RecentFile
+import com.rkeelan.rune.documents.RestoredDocument
 import com.rkeelan.rune.documents.formatWait
 import kotlinx.coroutines.delay
 
@@ -55,16 +57,16 @@ internal const val UNDO_MILLIS = 4_000L
 
 /**
  * The document closed last by a swipe on Home, which Undo can bring back until the offer expires or another is closed. Only then is
- * its file closed and its private copies deleted.
+ * its file closed and its journal and private copies deleted.
  */
 @Stable
 class Closing(private val documents: Documents) {
-    class Closed(val document: OpenDocument, val index: Int)
+    class Closed(val document: ListedDocument, val index: Int)
 
     var closed: Closed? by mutableStateOf(null)
         private set
 
-    fun close(document: OpenDocument) {
+    fun close(document: ListedDocument) {
         finish()
         closed = Closed(document, documents.close(document))
     }
@@ -86,26 +88,30 @@ class Closing(private val documents: Documents) {
     }
 }
 
-/** Home as [documents] and [closing] have it. */
+/**
+ * Home as [documents] and [closing] have it. Tapping an open document shows it with [onOpenDocument]; tapping a restored document
+ * or a recent file opens it with [onReopen], given its key.
+ */
 @Composable
 fun HomeRoute(
     documents: Documents,
     closing: Closing,
     onOpenDocument: (OpenDocument) -> Unit,
-    onOpenRecent: (RecentFile) -> Unit,
+    onReopen: (String) -> Unit,
     onOpen: () -> Unit,
     onNew: () -> Unit,
     onSettings: () -> Unit,
 ) {
     // An offer to undo closing a document that has since been opened again is moot.
-    val offer = closing.closed?.takeIf { it.document !in documents.open }
+    val offer = closing.closed?.takeIf { documents.isClosing(it.document) }
     if (offer != null) {
         LaunchedEffect(offer) {
             delay(UNDO_MILLIS)
             closing.expire(offer)
         }
     }
-    val open = documents.open.toList()
+    // Those this process opened, most recent first, and then those an earlier process had open.
+    val open: List<ListedDocument> = documents.open.toList() + documents.restored.toList()
     val openKeys = open.mapTo(HashSet()) { it.key }
     val waited = waitedFor(documents.openingSince)
     val cancellable = waited != null && waited >= OFFER_CANCEL_MILLIS
@@ -122,8 +128,13 @@ fun HomeRoute(
         status = status,
         opening = if (cancellable) "Opening… ${formatWait(waited)}" else null,
         closed = offer?.document?.name,
-        onOpenDocument = onOpenDocument,
-        onOpenRecent = onOpenRecent,
+        onOpenDocument = { document ->
+            when (document) {
+                is OpenDocument -> onOpenDocument(document)
+                is RestoredDocument -> onReopen(document.key)
+            }
+        },
+        onOpenRecent = { onReopen(it.key) },
         onClose = closing::close,
         onUndo = closing::undo,
         onOpen = onOpen,
@@ -140,14 +151,14 @@ fun HomeRoute(
  */
 @Composable
 fun HomeScreen(
-    open: List<OpenDocument>,
+    open: List<ListedDocument>,
     recents: List<RecentFile>,
     status: String,
     opening: String?,
     closed: String?,
-    onOpenDocument: (OpenDocument) -> Unit,
+    onOpenDocument: (ListedDocument) -> Unit,
     onOpenRecent: (RecentFile) -> Unit,
-    onClose: (OpenDocument) -> Unit,
+    onClose: (ListedDocument) -> Unit,
     onUndo: () -> Unit,
     onOpen: () -> Unit,
     onNew: () -> Unit,
@@ -178,7 +189,7 @@ fun HomeScreen(
                         SwipeToClose(onClose = { onClose(document) }) {
                             FileRow(
                                 name = document.name,
-                                detail = if (document.dirty) "${document.file.location} · Unsaved edits" else document.file.location,
+                                detail = listOfNotNull(document.location.ifEmpty { null }, "Unsaved edits".takeIf { document.dirty }).joinToString(" · "),
                                 tag = "document",
                                 onClick = { onOpenDocument(document) },
                             )

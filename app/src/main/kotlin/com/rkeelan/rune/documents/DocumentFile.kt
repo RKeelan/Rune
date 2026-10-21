@@ -57,6 +57,9 @@ interface DocumentFile {
     companion object {
         /** The file that [key], a content URI or a path, names. */
         fun of(context: Context, key: String): DocumentFile = if (key.startsWith("content:")) SafFile(context, key.toUri()) else PathFile(File(key))
+
+        /** The name of the file [key] names as far as the key tells it, which for a content URI is a stand-in until its provider is asked. */
+        fun nameOf(key: String): String = if (key.startsWith("content:")) SafFile.nameFrom(key.toUri()) else File(key).name
     }
 }
 
@@ -70,7 +73,7 @@ class SafFile(context: Context, val uri: Uri) : DocumentFile {
     @Volatile
     private var displayName: String? = null
 
-    override val name: String get() = displayName ?: uri.lastPathSegment?.substringAfterLast('/') ?: key
+    override val name: String get() = displayName ?: nameFrom(uri)
 
     override val location: String by lazy { folderOf(uri) ?: providerLabel() }
 
@@ -122,9 +125,12 @@ class SafFile(context: Context, val uri: Uri) : DocumentFile {
         return packageManager.resolveContentProvider(authority, 0)?.loadLabel(packageManager)?.toString() ?: authority
     }
 
-    private companion object {
+    companion object {
+        /** A stand-in for the name of the file [uri] names, from the URI alone. */
+        internal fun nameFrom(uri: Uri): String = uri.lastPathSegment?.substringAfterLast('/') ?: uri.toString()
+
         /** The folder of a file in shared storage, whose document ids are a volume and a path ("primary:Download/a.md"). */
-        fun folderOf(uri: Uri): String? {
+        private fun folderOf(uri: Uri): String? {
             if (uri.authority != "com.android.externalstorage.documents") return null
             val id = try {
                 DocumentsContract.getDocumentId(uri)

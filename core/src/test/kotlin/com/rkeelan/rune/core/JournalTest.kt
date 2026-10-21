@@ -183,6 +183,8 @@ class JournalTest {
             if (step % 50 == 0) assertEquals(model.current, text(document.tree))
             if (step % 250 == 249) {
                 journal.flush()
+                assertEquals(file.toUri().toString(), Journal.peek(directory).uri)
+                assertEquals(document.isModified, Journal.isModified(directory))
                 val recovered = recoverCopy(directory, file, expectOriginalRead = saves == 0)
                 assertEquals(document.isModified, recovered.isModified)
                 checkHistory(recovered, model)
@@ -266,9 +268,12 @@ class JournalTest {
                 )
             }
             val expected = flushed.last { it.first <= cut }.second
+            assertEquals(identity(file), Journal.peek(copy))
+            val modified = Journal.isModified(copy)
             val cutDocument = Journal.recover(copy, pageSize, maxPages) { openSource(file) }
             documents.add(cutDocument)
             assertEquals("cut at $cut", expected, text(cutDocument.tree))
+            assertEquals("cut at $cut", cutDocument.isModified, modified)
             // The recovered journal carries on from where its valid records end.
             cutDocument.replace(0, 0, bytes("x"), 0)
             cutDocument.journal!!.flush()
@@ -472,6 +477,89 @@ class JournalTest {
         val recovered = recoverCopy(directory, file, expectOriginalRead = false)
         recovered.undo(0)
         assertEquals(initial, text(recovered.tree))
+    }
+
+    @Test
+    fun peekReadsTheFileFromTheHeadOfTheLogAlone() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val started = OriginalIdentity("content://docs/Log.md", 5, 1)
+        val journal = Journal.create(directory, started, pageSize, maxPages)
+        journal.flush()
+        val head = Files.readAllBytes(directory.resolve("log"))
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes(" one"), 5)
+        val save = document.beginSave()
+        assertTrue(save.write())
+        document.finishSave(save)
+        document.markSaved(save, OriginalIdentity("content://docs/Log.md", 9, 2))
+        journal.flush()
+        assertEquals("the identity it was started with", started, Journal.peek(directory))
+
+        // A log cut short within its first record, or with that record damaged, names no file.
+        val cut = root.resolve("cut")
+        Files.createDirectories(cut)
+        for (length in 0 until head.size) {
+            Files.write(cut.resolve("log"), head.copyOf(length))
+            assertThrows("cut at $length", JournalException::class.java) { Journal.peek(cut) }
+        }
+        for (at in head.indices) {
+            Files.write(cut.resolve("log"), head.copyOf().also { it[at] = (it[at] + 1).toByte() })
+            assertThrows("damaged at $at", JournalException::class.java) { Journal.peek(cut) }
+        }
+        // Garbage after a whole first record does not matter.
+        Files.write(cut.resolve("log"), head + ByteArray(7) { -1 })
+        assertEquals(started, Journal.peek(cut))
+    }
+
+    @Test
+    fun isModifiedAgreesWithTheDocumentThroughSavesUndosAndACopyThatStoppedPartWay() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        var clock = 0L
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal)
+        documents.add(document)
+        fun check(what: String, modified: Boolean) {
+            journal.flush()
+            assertEquals(what, modified, document.isModified)
+            assertEquals(what, modified, Journal.isModified(directory))
+        }
+        fun save(): Save {
+            val save = document.beginSave()
+            assertTrue(save.write())
+            document.finishSave(save)
+            return save
+        }
+        check("a journal with no edits", false)
+        document.replace(5, 0, bytes(" one"), 5)
+        check("edited", true)
+        document.undo(0)
+        check("every edit undone", false)
+        document.redo(0)
+        clock += 5000
+        document.replace(9, 0, bytes(" two"), 9)
+        val first = save()
+        check("written but not yet copied to the file", true)
+        document.markSaved(first, identity(file))
+        check("saved", false)
+        document.undo(0)
+        check("undone past the save", true)
+        document.redo(0)
+        check("redone to the version saved", false)
+        val cancelled = document.beginSave()
+        document.cancelSave(cancelled)
+        check("a save cancelled", false)
+        clock += 5000
+        document.replace(0, 0, bytes("x"), 0)
+        save()
+        document.markUnsaved()
+        check("a copy to the file that stopped part way", true)
+        document.undo(0)
+        check("the version last saved, which the file no longer holds", true)
     }
 
     @Test

@@ -37,19 +37,22 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val documents = app.documents
+        // So that Home's first frame lists the documents an earlier process had open.
+        documents.awaitRestored(RESTORED_WAIT_MILLIS)
 
         @Suppress("UNCHECKED_CAST")
         val saved = savedInstanceState?.getSerializable(SCREENS, ArrayList::class.java) as List<Screen>?
-        navigation = Navigation(saved ?: listOf(Screen.Home))
+        val recreated = saved?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
+        navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
         closing = Closing(documents)
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
         val actions =
             ScreenActions(
                 open = { pickFile.launch(arrayOf("text/*", "application/octet-stream")) },
                 new = { createFile.launch("Untitled.md") },
-                openRecent = { recent ->
+                reopen = { key ->
                     opening = interactions.startPending("open-file")
-                    open(DocumentFile.of(this, recent.key), OpenAt.Start, fromHome = true)
+                    open(DocumentFile.of(this, key), OpenAt.Start, fromHome = true)
                 },
                 createEditor = { context ->
                     EditorView(context).apply {
@@ -72,6 +75,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (savedInstanceState == null) handle(intent)
+        // The editor on top when Android killed the process comes back once its file has opened again, if Home is still on top.
+        recreated?.reopen?.let { open(DocumentFile.of(this, it), OpenAt.Start, fromHome = true) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -138,5 +143,12 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val SCREENS = "screens"
+
+        /**
+         * How long the activity waits as it starts for the journals earlier processes left to be found. Finding them starts as the
+         * app does, and reads only the head of each journal, so it is usually done before the activity starts; should storage be
+         * slow, Home lists them when they are found instead.
+         */
+        const val RESTORED_WAIT_MILLIS = 20L
     }
 }

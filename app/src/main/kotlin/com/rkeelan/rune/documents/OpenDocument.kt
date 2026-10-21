@@ -94,7 +94,43 @@ class DocumentHost(
     fun removeUnusedDirectories() {
         privateDir.listFiles()?.filterNot { Journal.exists(it.toPath()) }?.forEach { it.deleteRecursively() }
     }
+
+    /**
+     * The journals earlier processes left in [privateDir], each with the key of its file, which its log's first record names.
+     * Journals set aside as kept are not among them. A journal that names no file, or one whose directory is not the one its key
+     * names, is left where it is. [Documents] runs it when the app starts, after [removeUnusedDirectories].
+     */
+    fun findJournals(): List<FoundJournal> = privateDir.listFiles().orEmpty().mapNotNull { directory ->
+        if (KEPT in directory.name) return@mapNotNull null
+        val key =
+            try {
+                if (!Journal.exists(directory.toPath())) return@mapNotNull null
+                Journal.peek(directory.toPath()).uri
+            } catch (e: IOException) {
+                runeLog("the journal in $directory names no file, and is left there: $e")
+                return@mapNotNull null
+            }
+        if (journalDirectory(key) != directory) {
+            runeLog("the journal in $directory is for $key, whose journal belongs elsewhere, and is left there")
+            return@mapNotNull null
+        }
+        FoundJournal(key, directory)
+    }
+
+    /** Deletes the journal of the file [key] names, and the private copies its saves made. */
+    fun deleteJournal(key: String) {
+        val directory = journalDirectory(key)
+        if (!directory.deleteRecursively()) runeLog("could not delete all of $directory")
+    }
+
+    companion object {
+        /** In the name of a journal's directory once it has been set aside, unreplayed, under a name nothing deletes. */
+        const val KEPT = "-kept-"
+    }
 }
+
+/** A journal an earlier process left in [directory], for the file [key] names. */
+class FoundJournal(val key: String, val directory: File)
 
 /**
  * An open document: its file, the text as edited, and what the screens show about it. It lives in the app's [Documents], not in
@@ -107,9 +143,11 @@ class DocumentHost(
  * document, its undo history, and its journal last until it is closed.
  */
 @Stable
-class OpenDocument internal constructor(val file: DocumentFile, private val host: DocumentHost, raw: ByteSource, stamp: FileStamp?, start: Long) {
-    val key: String get() = file.key
-    val name: String get() = file.name
+class OpenDocument internal constructor(val file: DocumentFile, private val host: DocumentHost, raw: ByteSource, stamp: FileStamp?, start: Long) :
+    ListedDocument {
+    override val key: String get() = file.key
+    override val name: String get() = file.name
+    override val location: String get() = file.location
 
     /** Markdown and MDX are set in a proportional font, which suits prose; everything else in a monospaced one. */
     val monospace: Boolean = !isMarkdown(file.name)
@@ -161,7 +199,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** The editor view showing this document, if one is. */
     var listener: DocumentListener? = null
 
-    var dirty by mutableStateOf(document.isModified)
+    override var dirty by mutableStateOf(document.isModified)
         private set
     var canUndo by mutableStateOf(document.canUndo)
         private set
@@ -225,7 +263,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 }
             } catch (e: Exception) {
                 opened.forEach { runCatching { it.close() } }
-                val kept = File(journalDir.parentFile, "${journalDir.name}-kept-${System.currentTimeMillis()}")
+                val kept = File(journalDir.parentFile, "${journalDir.name}${DocumentHost.KEPT}${System.currentTimeMillis()}")
                 Files.move(directory, kept.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 runeLog("journal of $name could not be replayed, and is kept in $kept: $e")
                 val why = if (e is SourceChangedException) "it has changed since" else e.message ?: e::class.java.simpleName

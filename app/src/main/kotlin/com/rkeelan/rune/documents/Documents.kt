@@ -9,10 +9,14 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.readFully
 import com.rkeelan.rune.runeLog
+import com.rkeelan.rune.sinceProcessStart
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Where to open a file: at its start, at a byte offset, or at the start of a zero-based line. */
 sealed interface OpenAt {
@@ -26,20 +30,27 @@ sealed interface OpenAt {
 /**
  * The documents open, most recently opened first, and the files opened before ([recents]). Opening reads the file's first screen
  * before the document is listed, so that the editor shows text in its first frame, and restores the unsaved edits an earlier
- * process kept for the file in its journal. Called on the main thread.
+ * process kept for the file in its journal. The documents an earlier process had open with a journal are listed as [restored]
+ * from the start, and each is opened only when asked for. Called on the main thread.
  *
  * Each open runs on a thread of its own, because a provider can take any time to answer, or never answer at all. Nothing waits
  * for an open, and none is timed out, since a provider still downloading a large file from the cloud is slow but not stuck;
  * instead Home offers to cancel it. A cancelled open is forgotten, and whatever it opens afterwards is closed unseen.
  *
  * A file has at most one document, open or closing, at a time, because a document's journal is in a directory named for its file.
- * Work on that directory runs in the order it was asked for: removing what earlier processes left, then each open's look for a
- * journal and each close's deletion of one. Opening a file just closed therefore never finds the journal its close is deleting,
- * and two opens of a file, one of them cancelled, never replay its journal at once.
+ * Work on that directory runs in the order it was asked for: removing what earlier processes left and finding the journals they
+ * left, then each open's look for a journal and each close's deletion of one. Opening a file just closed therefore never finds the
+ * journal its close is deleting, and two opens of a file, one of them cancelled, never replay its journal at once.
  */
 @Stable
 class Documents(private val host: DocumentHost, val recents: Recents) {
     val open = mutableStateListOf<OpenDocument>()
+
+    /**
+     * The documents an earlier process had open, whose journals hold their edits, in the order of the recent files. Home lists
+     * them after [open] until each is opened or closed. None holds its file, so no provider is asked anything as the app starts.
+     */
+    val restored = mutableStateListOf<RestoredDocument>()
 
     /** When the oldest open still waited for was asked for, in [SystemClock.elapsedRealtime] milliseconds, or null if none is. */
     var openingSince: Long? by mutableStateOf(null)
@@ -55,13 +66,26 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /** Documents taken off the list by [close], whose files stay open until [finishClose]. */
     private val closing = ArrayList<OpenDocument>()
 
+    /** Restored documents taken off the list by [close], whose journals stay until [finishClose]. */
+    private val closingRestored = ArrayList<RestoredDocument>()
+
     /** The opens still waited for, by the key of the file each opens. */
     private val opening = HashMap<String, Opening>()
 
     /** By file key, the last work asked for on the file's journal directory, which the next waits for. Work done is dropped. */
     private val journalWork = HashMap<String, CompletableFuture<*>>()
 
-    /** Removing the directories earlier processes left without a journal to recover, which every open waits for. */
+    /** The journals earlier processes left, found as the app starts, for [restored]. */
+    private val found = CompletableFuture<List<FoundJournal>>()
+
+    /** Whether [restored] has been filled from [found]. */
+    private var listedRestored = false
+
+    /**
+     * Removing the directories earlier processes left without a journal to recover, then finding those they left with one, and
+     * reading from each journal whether it holds unsaved edits. Every open, and every close of a restored document, waits for it.
+     * Nothing here deletes a journal.
+     */
     private val cleaned: CompletableFuture<*> =
         CompletableFuture.runAsync({
             try {
@@ -69,9 +93,58 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             } catch (e: IOException) {
                 runeLog("could not remove unused directories: $e")
             }
+            val journals =
+                try {
+                    host.findJournals()
+                } catch (e: IOException) {
+                    runeLog("could not find the journals earlier processes left: $e")
+                    emptyList()
+                }
+            found.complete(journals)
+            host.main.post(::listRestored)
+            for (journal in journals) {
+                val modified =
+                    try {
+                        Journal.isModified(journal.directory.toPath())
+                    } catch (e: IOException) {
+                        runeLog("could not read the journal of ${journal.key}: $e")
+                        true
+                    }
+                host.main.post { restoredFor(journal.key)?.dirty = modified }
+            }
         }, host.opens)
 
     fun find(key: String): OpenDocument? = open.firstOrNull { it.key == key }
+
+    private fun restoredFor(key: String): RestoredDocument? = restored.firstOrNull { it.key == key } ?: closingRestored.firstOrNull { it.key == key }
+
+    /**
+     * Lists the documents whose journals earlier processes left, waiting at most [millis] for them to be found. The activity calls
+     * it as it starts, so that Home's first frame lists them; finding them reads only the head of each journal, and lists them
+     * itself once done if this has stopped waiting.
+     */
+    fun awaitRestored(millis: Long) {
+        try {
+            found.get(millis, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            runeLog("the journals earlier processes left were not found within $millis ms")
+            return
+        }
+        listRestored()
+    }
+
+    private fun listRestored() {
+        if (listedRestored) return
+        val journals = found.getNow(null) ?: return
+        listedRestored = true
+        val recent = recents.files.withIndex().associate { (index, file) -> file.key to index }
+        // Those not among the recent files come last, as they were found.
+        journals.filter { find(it.key) == null }.sortedBy { recent[it.key] ?: Int.MAX_VALUE }.mapTo(restored) { journal ->
+            val file = recent[journal.key]?.let(recents.files::get)
+            RestoredDocument(journal.key, file?.name ?: DocumentFile.nameOf(journal.key), file?.location.orEmpty())
+        }
+        runeLog("restored ${restored.size} documents (+${sinceProcessStart()} ms)")
+    }
 
     /**
      * Opens [file] at [at], and calls [onOpened] once its first screen has been read. A file already open is not opened again; it
@@ -79,6 +152,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * that [finishClose] leaves it open. A file already being opened is not opened again, unless that open was cancelled.
      */
     fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onOpened: (OpenDocument) -> Unit) {
+        // A restored document closed while Undo is offered keeps its journal, for this open to replay.
+        closingRestored.removeAll { it.key == file.key }
         closing.firstOrNull { it.key == file.key }?.let { document ->
             closing.remove(document)
             open.add(0, document)
@@ -177,6 +252,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             opening.remove(file.key)
             openingChanged()
             open.add(0, document)
+            restored.removeAll { it.key == file.key }
             recents.opened(file)
             document.startIndex()
             document.recoveryFailure?.let { error = it }
@@ -184,16 +260,23 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
     }
 
+    /** Says why [attempt]'s file could not be opened. Whatever journal the file has stays, for a later open to replay. */
     private fun failed(attempt: Opening, e: Exception) {
         val file = attempt.file
         runeLog("could not open ${file.key} after ${attempt.waitedMillis()} ms: $e")
-        val message = "Could not open ${file.name}: ${e.message ?: e::class.java.simpleName}"
         host.main.post {
             // A cancelled open has said so already.
             if (opening[file.key] !== attempt) return@post
             opening.remove(file.key)
             openingChanged()
-            error = message
+            // A file that never opened has only a stand-in for its name, unless it has been opened before.
+            val name = recents.files.firstOrNull { it.key == file.key }?.name ?: file.name
+            error =
+                if (e is SecurityException) {
+                    "No access to $name; open it again from its app or with Open"
+                } else {
+                    "Could not open $name: ${e.message ?: e::class.java.simpleName}"
+                }
         }
     }
 
@@ -207,31 +290,68 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         work.whenComplete { _, _ -> host.main.post { journalWork.remove(key, work) } }
     }
 
-    /** Takes [document] off the list, keeping it whole so that [undoClose] can bring it back until [finishClose]. */
-    fun close(document: OpenDocument): Int {
-        val index = open.indexOf(document)
-        if (index >= 0) {
-            open.removeAt(index)
-            closing.add(document)
+    /**
+     * Takes [document] off the list, keeping it whole so that [undoClose] can bring it back until [finishClose], and returns where
+     * it was in its list.
+     */
+    fun close(document: ListedDocument): Int = when (document) {
+        is OpenDocument -> {
+            val index = open.indexOf(document)
+            if (index >= 0) {
+                open.removeAt(index)
+                closing.add(document)
+            }
+            index
         }
-        return index
+
+        is RestoredDocument -> {
+            val index = restored.indexOf(document)
+            if (index >= 0) {
+                restored.removeAt(index)
+                closingRestored.add(document)
+            }
+            index
+        }
     }
 
-    /** Puts [document], closed with [close], back where it was. */
-    fun undoClose(document: OpenDocument, index: Int) {
-        closing.remove(document)
-        if (document !in open) open.add(index.coerceIn(0, open.size), document)
+    /** Puts [document], closed with [close], back at [index], unless it has been opened again since. */
+    fun undoClose(document: ListedDocument, index: Int) {
+        when (document) {
+            is OpenDocument -> {
+                closing.remove(document)
+                if (document !in open) open.add(index.coerceIn(0, open.size), document)
+            }
+
+            is RestoredDocument -> if (closingRestored.remove(document)) restored.add(index.coerceIn(0, restored.size), document)
+        }
     }
+
+    /** Whether [document] has been closed with [close], and neither brought back, opened again, nor closed for good. */
+    fun isClosing(document: ListedDocument): Boolean = document in closing || document in closingRestored
 
     /**
-     * Closes [document]'s file and deletes its journal and private copies, unless it has been brought back. Its own open finished
-     * with the journal directory before it was listed, so the deletion waits only for the document's own save, if one is running.
+     * Closes [document] for good, unless it has been brought back or opened again: closes its file, if it has one open, and
+     * deletes its journal and private copies. An open document's own open finished with the journal directory before it was
+     * listed, so the deletion waits only for the document's own save, if one is running. A restored document's waits for the
+     * journals to have been found, and for any open of its file still waited for.
      */
-    fun finishClose(document: OpenDocument) {
-        closing.remove(document)
-        if (document in open) return
-        runeLog("closed ${document.name}")
-        followJournalWork(document.key, document.release())
+    fun finishClose(document: ListedDocument) {
+        when (document) {
+            is OpenDocument -> {
+                closing.remove(document)
+                if (document in open) return
+                runeLog("closed ${document.name}")
+                followJournalWork(document.key, document.release())
+            }
+
+            is RestoredDocument -> {
+                if (!closingRestored.remove(document)) return
+                runeLog("closed ${document.name}, restored and never opened")
+                val key = document.key
+                val after = journalWork[key] ?: cleaned
+                followJournalWork(key, after.handle { _, _ -> }.thenRunAsync({ host.deleteJournal(key) }, host.opens))
+            }
+        }
     }
 
     /** Checks each open document's file for changes made elsewhere, as on returning to the foreground. */

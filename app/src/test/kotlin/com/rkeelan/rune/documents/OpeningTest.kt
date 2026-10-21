@@ -246,6 +246,33 @@ class OpeningTest {
     }
 
     @Test
+    fun `a restored document whose open is cancelled stays listed, with its journal`() {
+        val before = documents()
+        val edited = openAndWait(before, slow(notes, hangOpen = false))
+        type(edited, 5, " world")
+        flush(edited)
+        // The app's storage as the app being killed now would leave it.
+        val root = folder.newFolder()
+        File(dir, "private").copyRecursively(File(root, "private"))
+
+        val documents = documents(root)
+        waitFor("the journal to be found") { documents.restored.isNotEmpty() }
+        val hanging = slow(notes)
+        documents.open(hanging) {}
+        main.idle()
+        documents.cancelOpening()
+        hanging.answer()
+        waitFor("the open to close what it opened") { hanging.sources.singleOrNull()?.closed == true }
+        waitFor("the open to finish") { opens.activeCount == 0 }
+        assertEquals(listOf(hanging.key), documents.restored.map { it.key })
+        assertTrue(Journal.exists(journalDirectory(root, hanging).toPath()))
+
+        val again = openAndWait(documents, slow(notes, hangOpen = false))
+        assertEquals("hello world\n", text(again))
+        assertTrue(documents.restored.isEmpty())
+    }
+
+    @Test
     fun `opening a file just closed waits for its journal to be deleted`() {
         val files = QueuedExecutor()
         val documents = documents(fileThread = { files })

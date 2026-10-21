@@ -23,8 +23,8 @@ import java.util.Locale
  * - `cursor`: puts the cursor at byte `offset`, or at the start of zero-based `line` once the line index is complete.
  * - `type`: types `text` through the keyboard's connection, as a keyboard's commitText does.
  * - `flush`: writes to storage the journals of the open documents that have been edited, and waits for them.
- * - `dump`: the open documents, the editor's version, selection, keyboard window, highlighting, and the text around the cursor,
- *   and the directories that hold journals, with the size of each.
+ * - `dump`: the open documents, those restored from an earlier process's journals, the editor's version, selection, keyboard
+ *   window, highlighting, and the text around the cursor, and the directories that hold journals, with the size of each.
  *
  * The reply is the broadcast's result data, which `am broadcast` prints, and is also logged with tag `Rune`. A process in the
  * stopped state, after installation or `am force-stop`, receives no broadcasts until the app is launched. The app must be in the
@@ -94,6 +94,7 @@ class DebugReceiver : BroadcastReceiver() {
                 append("save=${document.saveState} indexed=${"%.3f".format(Locale.ROOT, document.indexed)} lines=${document.lineCount} ")
                 append("pages=${document.pages.residentPages}\n")
             }
+            for (document in app.documents.restored) append("restored ${document.name}: key=${document.key} dirty=${document.dirty}\n")
             append("editor: ${app.editor?.describe() ?: "none"}\n")
             val journals = app.privateDir.listFiles().orEmpty().sortedBy { it.name }
             append("journals: ${journals.joinToString { "${it.name} (${it.walk().filter(File::isFile).sumOf(File::length)} bytes)" }}")

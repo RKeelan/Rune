@@ -72,6 +72,24 @@ class NavigationTest {
     }
 
     @Test
+    fun `an activity recreated after the process was killed shows Home, and opens again the document whose editor was on top`() {
+        val recreated = RecreatedScreens.of(listOf(Screen.Home, log)) { false }
+        assertEquals(listOf(Screen.Home), recreated.screens)
+        assertEquals(log.key, recreated.reopen)
+
+        val settings = RecreatedScreens.of(listOf(Screen.Home, Screen.Settings)) { false }
+        assertEquals(listOf(Screen.Home, Screen.Settings), settings.screens)
+        assertEquals(null, settings.reopen)
+    }
+
+    @Test
+    fun `an activity recreated in the same process shows the editor it had`() {
+        val recreated = RecreatedScreens.of(listOf(Screen.Home, log)) { it == log.key }
+        assertEquals(listOf(Screen.Home, log), recreated.screens)
+        assertEquals(null, recreated.reopen)
+    }
+
+    @Test
     fun `the screens survive being serialised, as the activity saves them`() {
         navigation.open(log)
         val bytes = ByteArrayOutputStream().also { out -> ObjectOutputStream(out).use { it.writeObject(ArrayList(navigation.stack)) } }.toByteArray()
