@@ -39,6 +39,32 @@ class InlineExecutor : AbstractExecutorService() {
     override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
 }
 
+/** An executor that queues its tasks until the test runs them, so that a test can act between the steps of a save. */
+class QueuedExecutor : AbstractExecutorService() {
+    private val queued = ArrayList<Runnable>()
+
+    /** Runs the tasks queued so far, and none they queue. */
+    fun runAll() {
+        val tasks = queued.toList()
+        queued.clear()
+        tasks.forEach { it.run() }
+    }
+
+    override fun execute(command: Runnable) {
+        queued += command
+    }
+
+    override fun shutdown() = Unit
+
+    override fun shutdownNow(): MutableList<Runnable> = mutableListOf()
+
+    override fun isShutdown() = false
+
+    override fun isTerminated() = false
+
+    override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
+}
+
 /** A [ByteSource] over [bytes] in memory. */
 class MemorySource(private val bytes: ByteArray) : ByteSource {
     var closed = false
@@ -60,9 +86,8 @@ class MemorySource(private val bytes: ByteArray) : ByteSource {
 
 /** Documents whose files are in [dir], opened and saved on the calling thread, with what the main thread runs left to the test. */
 fun testDocuments(dir: File): Documents {
-    val io = InlineExecutor()
-    val host = DocumentHost(Handler(Looper.getMainLooper()), io, File(dir, "private"))
-    return Documents(host, Recents(File(dir, "recents.json"), io))
+    val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
+    return Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
 }
 
 /** Writes [text] to a file named [name] in [dir], and opens it in [documents], running the main thread until it has opened. */

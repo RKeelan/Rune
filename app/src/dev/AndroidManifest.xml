@@ -23,6 +23,13 @@
                 <action android:name="${applicationId}.DEBUG" />
             </intent-filter>
         </receiver>
+
+        <!-- Slow to open its files, or never opens them, for trying Cancel on Home (see SlowProvider). -->
+        <provider
+            android:name=".SlowProvider"
+            android:authorities="${applicationId}.slow"
+            android:exported="false"
+            android:process=":slow" />
     </application>
 
 </manifest>

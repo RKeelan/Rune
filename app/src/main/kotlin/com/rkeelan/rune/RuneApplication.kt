@@ -11,6 +11,7 @@ import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.editor.WindowMoves
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Builds the app's objects by hand, and holds those that outlive an activity: the open documents above all. */
 class RuneApplication : Application() {
@@ -29,11 +30,14 @@ class RuneApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        val io = Executors.newSingleThreadExecutor { Thread(it, "io").apply { isDaemon = true } }
-        val host = DocumentHost(Handler(Looper.getMainLooper()), io, privateDir)
-        // What an earlier process left without a journal to recover. Queued first, so that it runs before any document opens.
-        io.execute { host.removeUnusedDirectories() }
-        documents = Documents(host, Recents(File(filesDir, "recents.json"), io))
+        // The dev flavour's SlowProvider runs in a process of its own, which must leave the documents' storage alone.
+        if (getProcessName() != packageName) return
+        val opened = AtomicInteger()
+        val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
+        val host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
+        documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
         runeLog("application created (+${sinceProcessStart()} ms)")
     }
+
+    private fun singleThread(name: String) = Executors.newSingleThreadExecutor { Thread(it, name).apply { isDaemon = true } }
 }

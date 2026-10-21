@@ -30,6 +30,8 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,14 +62,20 @@ interface DocumentListener {
     fun onChangedOnDisk()
 }
 
-/** The threads and storage that open documents share. */
+/**
+ * The threads and storage that open documents share. A file's provider can take any time to answer, or never answer, so no
+ * thread waits on one file's provider for the sake of another file: each open has a thread of its own, and so does each open
+ * document's work on its file.
+ */
 class DocumentHost(
     /** Posts to the main thread. */
     val main: Handler,
-    /** Opens files and saves them, one at a time. */
-    val io: ExecutorService,
     /** Where each document keeps its journal and the private copies saving makes, in a directory of its own. */
     val privateDir: File,
+    /** Runs each open on a thread of its own, so that an open whose provider never answers holds up nothing else. */
+    val opens: Executor,
+    /** Makes the thread a document, named by its file's name, works on its file with: checking its stamp, saving, and closing. */
+    val fileThread: (String) -> ExecutorService,
 ) {
     /** The directory for the journal of the file [key] names, named by a hash of the key, so that opening the file again finds it. */
     fun journalDirectory(key: String): File {
@@ -77,8 +85,8 @@ class DocumentHost(
 
     /**
      * Deletes the directories in [privateDir] that hold no journal to recover, such as those of documents an earlier process
-     * opened but never edited. Journals that could not be replayed and were kept are left alone. Run it on [io] before any
-     * document opens.
+     * opened but never edited. Journals that could not be replayed and were kept are left alone. [Documents] runs it when the app
+     * starts, and each open waits for it before looking in [privateDir].
      */
     fun removeUnusedDirectories() {
         privateDir.listFiles()?.filterNot { Journal.exists(it.toPath()) }?.forEach { it.deleteRecursively() }
@@ -109,6 +117,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     private var stamp: FileStamp? = stamp
 
     private val reader: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "pages-$name").apply { isDaemon = true } }
+
+    /**
+     * Checks the file's stamp, saves, and finally closes the document, in order. A provider that stops answering holds up only
+     * this document's own work on its file.
+     */
+    private val fileThread: ExecutorService = host.fileThread(name)
     private val journalDir = host.journalDirectory(key)
 
     var pages: PagedSource = pagedSource(raw)
@@ -329,7 +343,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     internal fun checkForChanges() {
         if (!readsFile || saveState is SaveState.Saving || changedOnDisk) return
         val before = stamp ?: return
-        host.io.execute {
+        fileThread.execute {
             val now = file.stamp() ?: return@execute
             if (before.differsFrom(now)) host.main.post { if (stamp == before) onChangedOnDisk("stamp $before is now $now") }
         }
@@ -344,7 +358,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         saveState = SaveState.Saving(0f)
         val before = stamp
         val started = SystemClock.elapsedRealtime()
-        host.io.execute {
+        fileThread.execute {
             val now = file.stamp()
             if (!overwrite && before != null && now != null && before.differsFrom(now)) {
                 host.main.post { if (!released) saveState = SaveState.Conflict }
@@ -359,9 +373,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         if (saveState is SaveState.Conflict || saveState is SaveState.Failed) saveState = SaveState.Idle
     }
 
-    /** Writes the private copy [save] makes, if there is room for it, on [DocumentHost.io], and then finishes the save. */
+    /** Writes the private copy [save] makes, if there is room for it, on [fileThread], and then finishes the save. */
     private fun write(save: Save, started: Long) {
-        host.io.execute {
+        fileThread.execute {
             val written =
                 try {
                     if (!save.hasSpace()) {
@@ -404,7 +418,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         onEdited(hasSelection)
         listener?.onPagesArrived()
         val journal = document.journal ?: return
-        host.io.execute {
+        fileThread.execute {
             try {
                 // Until the journal records the save, replaying it after a crash would read the file as the original.
                 journal.flush()
@@ -508,23 +522,49 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
     }
 
-    /** Closes the file, abandons a save in progress, and deletes the journal and the private copies saving made. */
-    internal fun release() {
-        released = true
-        indexCancelled = true
+    /**
+     * Closes the file, abandons a save in progress, and deletes the journal and the private copies saving made. Returns what
+     * completes once they are deleted, which the file's next open waits for before it looks for a journal.
+     */
+    internal fun release(): CompletableFuture<Unit> {
+        stop()
         saveCancelled = true
-        listener = null
         host.main.removeCallbacks(flushAfterPause)
-        highlighter?.close()
-        reader.shutdownNow()
+        val closed = CompletableFuture<Unit>()
         // On the thread that saves, so that a save in progress has stopped first.
-        host.io.execute {
+        fileThread.execute {
             try {
                 document.close()
             } catch (e: IOException) {
                 runeLog("could not delete the journal of $name: $e")
+            } finally {
+                closed.complete(Unit)
             }
         }
+        fileThread.shutdown()
+        return closed
+    }
+
+    /**
+     * Closes a document that was opened but never listed, as when its open was cancelled, leaving its journal for the file's next
+     * open. Called off the main thread, since closing a provider's file can wait on the provider.
+     */
+    internal fun abandon() {
+        stop()
+        fileThread.shutdown()
+        try {
+            document.abandon()
+        } catch (e: IOException) {
+            runeLog("could not close the journal of $name: $e")
+        }
+    }
+
+    private fun stop() {
+        released = true
+        indexCancelled = true
+        listener = null
+        highlighter?.close()
+        reader.shutdownNow()
     }
 
     /** Reports a part of the save, as [from] to [from] + 0.5 of the whole, at most every quarter second. */

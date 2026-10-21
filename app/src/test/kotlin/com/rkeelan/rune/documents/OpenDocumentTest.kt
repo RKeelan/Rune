@@ -3,6 +3,7 @@ package com.rkeelan.rune.documents
 import android.os.Handler
 import android.os.Looper
 import com.rkeelan.rune.InlineExecutor
+import com.rkeelan.rune.QueuedExecutor
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.testDocuments
@@ -20,8 +21,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.time.Duration
-import java.util.concurrent.AbstractExecutorService
-import java.util.concurrent.TimeUnit
 
 /** Saving through core's path, which keeps the document and its undo history, and the journal that keeps unsaved edits. */
 @RunWith(RobolectricTestRunner::class)
@@ -60,7 +59,7 @@ class OpenDocumentTest {
     }
 
     private fun journalDirectory(root: File) =
-        DocumentHost(Handler(Looper.getMainLooper()), InlineExecutor(), File(root, "private")).journalDirectory(file.path)
+        DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), InlineExecutor()) { InlineExecutor() }.journalDirectory(file.path)
 
     /** Waits for [condition], which a background thread makes true, running the main thread meanwhile. */
     private fun waitFor(what: String, condition: () -> Boolean) {
@@ -109,7 +108,7 @@ class OpenDocumentTest {
     @Test
     fun `editing carries on while the save writes, and what was typed meanwhile stays unsaved`() {
         val io = QueuedExecutor()
-        val documents = Documents(DocumentHost(Handler(Looper.getMainLooper()), io, File(dir, "private")), Recents(File(dir, "recents.json"), io))
+        val documents = Documents(DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), io) { io }, Recents(File(dir, "recents.json"), io))
         documents.open(PathFile(file)) {}
         io.runAll()
         main.idle()
@@ -226,7 +225,7 @@ class OpenDocumentTest {
 
         val root = afterKill()
         assertTrue(journalDirectory(root).exists())
-        DocumentHost(Handler(Looper.getMainLooper()), InlineExecutor(), File(root, "private")).removeUnusedDirectories()
+        DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), InlineExecutor()) { InlineExecutor() }.removeUnusedDirectories()
         assertFalse(journalDirectory(root).exists())
     }
 
@@ -266,7 +265,7 @@ class OpenDocumentTest {
     @Test
     fun `a file asked for again while it opens is opened once, whatever was asked for between`() {
         val io = QueuedExecutor()
-        val documents = Documents(DocumentHost(Handler(Looper.getMainLooper()), io, File(dir, "private")), Recents(File(dir, "recents.json"), io))
+        val documents = Documents(DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), io) { io }, Recents(File(dir, "recents.json"), io))
         val other = File(dir, "other.md").apply { writeText("other\n") }
         documents.open(PathFile(file)) {}
         documents.open(PathFile(other)) {}
@@ -278,7 +277,7 @@ class OpenDocumentTest {
 
     @Test
     fun `undoing back to the text as opened leaves no unsaved edits, whatever the line index did meanwhile`() {
-        val host = DocumentHost(Handler(Looper.getMainLooper()), InlineExecutor(), File(dir, "private"))
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
         val notes = OpenDocument(PathFile(file), host, PathFile(file).open(), PathFile(file).stamp(), 0)
         // An edit before the line index is built, so that the version it undoes to has its line counts filled in afterwards.
         type(notes, 0, "x")
@@ -288,30 +287,4 @@ class OpenDocumentTest {
         assertEquals("hello\n", text(notes))
         assertFalse(notes.dirty)
     }
-}
-
-/** An executor that queues its tasks until the test runs them, so that a test can act between the steps of a save. */
-private class QueuedExecutor : AbstractExecutorService() {
-    private val queued = ArrayList<Runnable>()
-
-    /** Runs the tasks queued so far, and none they queue. */
-    fun runAll() {
-        val tasks = queued.toList()
-        queued.clear()
-        tasks.forEach { it.run() }
-    }
-
-    override fun execute(command: Runnable) {
-        queued += command
-    }
-
-    override fun shutdown() = Unit
-
-    override fun shutdownNow(): MutableList<Runnable> = mutableListOf()
-
-    override fun isShutdown() = false
-
-    override fun isTerminated() = false
-
-    override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
 }

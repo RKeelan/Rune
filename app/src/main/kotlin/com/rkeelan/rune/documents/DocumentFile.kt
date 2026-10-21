@@ -3,6 +3,7 @@ package com.rkeelan.rune.documents
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -26,21 +27,29 @@ data class FileStamp(val size: Long?, val lastModified: Long?) {
 /**
  * A file Rune can open: one from the Storage Access Framework, or, in the dev flavour, one named by its path. [key] names it in
  * the screens and the recent files: a content URI, or a path.
+ *
+ * A file from another app is reached through that app's document provider, which can take any time to answer, or never answer
+ * at all, as one restarting after Android killed it for not responding does. So nothing that asks the provider runs on the main
+ * thread. The calls that take a [CancellationSignal] ask the provider to give up once it is cancelled, which a provider may
+ * ignore; they then throw [android.os.OperationCanceledException].
  */
 interface DocumentFile {
     val key: String
 
-    /** The file's name, such as "Log.md". */
+    /** The file's name, such as "Log.md". A file from a provider has a stand-in, from its URI, until [describe] has asked for it. */
     val name: String
 
-    /** Where the file is, such as "Download/rune-test" or "OneDrive". */
+    /** Where the file is, such as "Download/rune-test" or "OneDrive", which never needs the provider. */
     val location: String
 
+    /** Asks for the file's [name], so that it gives the name from then on. */
+    fun describe(cancel: CancellationSignal? = null)
+
     /** Opens the file for positional reads. */
-    fun open(): ByteSource
+    fun open(cancel: CancellationSignal? = null): ByteSource
 
     /** The file's stamp as it is now, or null if it cannot be found. */
-    fun stamp(): FileStamp?
+    fun stamp(cancel: CancellationSignal? = null): FileStamp?
 
     /** Opens the file for writing from its start, truncated, as saving needs. */
     fun openForWriting(): OutputStream
@@ -58,17 +67,25 @@ class SafFile(context: Context, val uri: Uri) : DocumentFile {
 
     override val key: String = uri.toString()
 
-    override val name: String by lazy { query(OpenableColumns.DISPLAY_NAME) ?: uri.lastPathSegment?.substringAfterLast('/') ?: key }
+    @Volatile
+    private var displayName: String? = null
+
+    override val name: String get() = displayName ?: uri.lastPathSegment?.substringAfterLast('/') ?: key
 
     override val location: String by lazy { folderOf(uri) ?: providerLabel() }
 
-    override fun open(): ByteSource {
-        val descriptor = resolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("No file descriptor for $uri")
+    override fun describe(cancel: CancellationSignal?) {
+        if (displayName == null) displayName = query(OpenableColumns.DISPLAY_NAME, cancel)
+    }
+
+    override fun open(cancel: CancellationSignal?): ByteSource {
+        val descriptor = resolver.openFileDescriptor(uri, "r", cancel) ?: throw FileNotFoundException("No file descriptor for $uri")
         return DescriptorByteSource(descriptor)
     }
 
-    override fun stamp(): FileStamp? = try {
-        resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
+    override fun stamp(cancel: CancellationSignal?): FileStamp? = try {
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+        resolver.query(uri, columns, null, null, null, cancel)
             ?.use { cursor ->
                 if (!cursor.moveToFirst()) return null
                 fun long(column: Int) = if (column < 0 || cursor.isNull(column)) null else cursor.getLong(column)
@@ -88,8 +105,8 @@ class SafFile(context: Context, val uri: Uri) : DocumentFile {
         // "wt" rather than "w": on some providers "w" does not truncate, leaving the end of a longer old file in place.
         resolver.openOutputStream(uri, "wt") ?: throw FileNotFoundException("No output stream for $uri")
 
-    private fun query(column: String): String? = try {
-        resolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+    private fun query(column: String, cancel: CancellationSignal?): String? = try {
+        resolver.query(uri, arrayOf(column), null, null, null, cancel)?.use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
         }
     } catch (_: SecurityException) {
@@ -123,9 +140,11 @@ class PathFile(private val file: File) : DocumentFile {
     override val name: String = file.name
     override val location: String = file.parent.orEmpty()
 
-    override fun open(): ByteSource = DescriptorByteSource(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+    override fun describe(cancel: CancellationSignal?) = Unit
 
-    override fun stamp(): FileStamp? = if (file.exists()) FileStamp(file.length(), file.lastModified()) else null
+    override fun open(cancel: CancellationSignal?): ByteSource = DescriptorByteSource(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+
+    override fun stamp(cancel: CancellationSignal?): FileStamp? = if (file.exists()) FileStamp(file.length(), file.lastModified()) else null
 
     override fun openForWriting(): OutputStream = file.outputStream()
 }

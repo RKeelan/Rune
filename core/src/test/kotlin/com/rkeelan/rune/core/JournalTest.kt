@@ -383,6 +383,38 @@ class JournalTest {
     }
 
     @Test
+    fun anAbandonedDocumentLeavesItsJournalAsItWasLastFlushed() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val source = FileChannelByteSource.open(file)
+        val document = Document(Buffers(OriginalBuffer(PageCache(source, pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes(" one"), 5)
+        journal.flush()
+        document.replace(9, 0, bytes(" two"), 9)
+        document.abandon()
+        assertThrows(IOException::class.java) { source.read(0, ByteArray(1), 0, 1) }
+        val recovered = Journal.recover(directory, pageSize, maxPages) { openSource(file) }
+        documents.add(recovered)
+        assertEquals("start one", text(recovered.tree))
+    }
+
+    @Test
+    fun anAbandonedDocumentNeverFlushedLeavesNothingToRecover() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), pageSize, maxPages)
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes("!"), 5)
+        document.abandon()
+        assertFalse(Journal.exists(directory))
+    }
+
+    @Test
     fun aFailedBackgroundFlushIsReported() {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))

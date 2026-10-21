@@ -186,6 +186,12 @@ class Journal private constructor(
         release()
     }
 
+    /**
+     * Releases the journal's files without writing what has been recorded since the last [flush], leaving the journal as that
+     * flush left it, for a later [recover]. A journal never flushed leaves nothing to recover.
+     */
+    fun abandon() = release()
+
     /** Releases the journal's files and deletes them and its directory, discarding the document's unsaved work and history. */
     fun delete() {
         release()

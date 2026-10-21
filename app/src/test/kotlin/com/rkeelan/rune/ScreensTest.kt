@@ -1,5 +1,6 @@
 package com.rkeelan.rune
 
+import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
@@ -12,8 +13,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.PathFile
+import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -27,7 +30,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.time.Duration
 
 /** Home, the editor, and Settings as the stack of screens shows them, and Back between them. */
 @RunWith(RobolectricTestRunner::class)
@@ -201,6 +206,30 @@ class ScreensTest {
         show()
         compose.waitForIdle()
         assertEquals(listOf(Screen.Home), navigation.stack)
+        compose.onNodeWithTag("open").assertExists()
+    }
+
+    @Test
+    fun `a slow open shows how long it has taken, with Cancel in place of Open and New, and Cancel says so`() {
+        // Opens that are never run, as if each waited on a provider that never answers.
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), QueuedExecutor()) { InlineExecutor() }
+        documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        closing = Closing(documents)
+        show()
+        compose.runOnUiThread { documents.open(PathFile(File(dir, "Log.md"))) {} }
+        compose.onNodeWithTag("status").assertTextEquals("Opening…")
+        compose.onNodeWithTag("open").assertExists()
+
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(14))
+        compose.mainClock.advanceTimeBy(14_000)
+        compose.onNodeWithTag("opening").assertTextEquals("Opening… 14 s")
+        compose.onNodeWithTag("status").assertTextEquals("")
+        compose.onNodeWithTag("open").assertDoesNotExist()
+        compose.onNodeWithTag("new").assertDoesNotExist()
+
+        compose.onNodeWithTag("cancel-opening").performClick()
+        compose.onNodeWithTag("status").assertTextEquals("Opening cancelled after 14 s")
+        compose.onNodeWithTag("opening").assertDoesNotExist()
         compose.onNodeWithTag("open").assertExists()
     }
 

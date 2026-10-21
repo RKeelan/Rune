@@ -1,5 +1,6 @@
 package com.rkeelan.rune
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,10 +49,14 @@ import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.RecentFile
+import com.rkeelan.rune.documents.formatWait
 import kotlinx.coroutines.delay
 
 /** How long Undo is offered after closing a document, as Material's short snackbars show. */
 internal const val UNDO_MILLIS = 4_000L
+
+/** How long a file takes to open before Home offers to cancel it, which a file opening as usual never reaches. */
+internal const val CANCEL_OPENING_MILLIS = 1_000L
 
 /**
  * The document closed last by a swipe on Home, which Undo can bring back until the offer expires or another is closed. Only then is
@@ -106,12 +112,20 @@ fun HomeRoute(
     }
     val open = documents.open.toList()
     val openKeys = open.mapTo(HashSet()) { it.key }
+    val waited = waitedFor(documents.openingSince)
+    val cancellable = waited != null && waited >= CANCEL_OPENING_MILLIS
     // Not the file's name, which a provider is asked for off the main thread as the file opens.
-    val status = if (documents.opening != null) "Opening…" else documents.error.orEmpty()
+    val status =
+        when {
+            waited == null -> documents.error.orEmpty()
+            cancellable -> ""
+            else -> "Opening…"
+        }
     HomeScreen(
         open = open,
         recents = documents.recents.files.filter { it.key !in openKeys },
         status = status,
+        opening = if (cancellable) "Opening… ${formatWait(waited)}" else null,
         closed = offer?.document?.name,
         onOpenDocument = onOpenDocument,
         onOpenRecent = onOpenRecent,
@@ -119,20 +133,37 @@ fun HomeRoute(
         onUndo = closing::undo,
         onOpen = onOpen,
         onNew = onNew,
+        onCancelOpening = documents::cancelOpening,
         onSettings = onSettings,
     )
+}
+
+/** The milliseconds since [since], a [SystemClock.elapsedRealtime], counted on each second; null while [since] is. */
+@Composable
+private fun waitedFor(since: Long?): Long? {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    if (since != null) {
+        LaunchedEffect(since) {
+            while (true) {
+                now = SystemClock.elapsedRealtime()
+                delay(1_000 - (now - since).mod(1_000L))
+            }
+        }
+    }
+    return since?.let { (now - it).coerceAtLeast(0) }
 }
 
 /**
  * The first screen: the documents open, each with whether it has unsaved edits, above the files opened recently, most recent
  * first, with Open and New below them, within reach of the thumb. Swiping an open document away closes it, and a snackbar offers
- * to undo that.
+ * to undo that. While a file is slow to open, [opening] says how long it has taken, with Cancel, in place of Open and New.
  */
 @Composable
 fun HomeScreen(
     open: List<OpenDocument>,
     recents: List<RecentFile>,
     status: String,
+    opening: String?,
     closed: String?,
     onOpenDocument: (OpenDocument) -> Unit,
     onOpenRecent: (RecentFile) -> Unit,
@@ -140,6 +171,7 @@ fun HomeScreen(
     onUndo: () -> Unit,
     onOpen: () -> Unit,
     onNew: () -> Unit,
+    onCancelOpening: () -> Unit,
     onSettings: () -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -207,9 +239,27 @@ fun HomeScreen(
                     Text("Closed $closed", Modifier.testTag("snackbar"), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilledTonalButton(onClick = onOpen, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open")) { Text("Open") }
-                FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new")) { Text("New") }
+            Row(
+                Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // At the buttons' height, so that nothing above moves when it takes their place.
+                if (opening != null) {
+                    Text(
+                        opening,
+                        Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FilledTonalButton(onClick = onCancelOpening, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel-opening")) {
+                        Text("Cancel")
+                    }
+                } else {
+                    FilledTonalButton(onClick = onOpen, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open")) { Text("Open") }
+                    FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new")) { Text("New") }
+                }
             }
         }
     }

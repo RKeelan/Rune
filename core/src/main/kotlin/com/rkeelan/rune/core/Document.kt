@@ -298,6 +298,13 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         journal = null
     }
 
+    /** Closes the document's files and leaves its journal as it was last flushed, for a later [Journal.recover]. */
+    fun abandon() {
+        buffers.originals.forEach { runCatching { it.cache.source.close() } }
+        journal?.abandon()
+        journal = null
+    }
+
     internal fun attachForReplay(journal: Journal) {
         this.journal = journal
         replaying = true
