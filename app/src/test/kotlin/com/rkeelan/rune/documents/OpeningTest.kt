@@ -20,6 +20,7 @@ import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.time.Duration
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
@@ -38,7 +39,9 @@ class OpeningTest {
     private lateinit var dir: File
     private lateinit var notes: File
     private val main get() = shadowOf(Looper.getMainLooper())
-    private val pools = ArrayList<ExecutorService>()
+
+    /** Added to by the threads that open files, as each makes its document's file thread, while [tearDown] may be reading it. */
+    private val pools = CopyOnWriteArrayList<ExecutorService>()
     private val slowFiles = ArrayList<SlowFile>()
     private val uncaught: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
 
@@ -59,7 +62,9 @@ class OpeningTest {
     @After
     fun tearDown() {
         slowFiles.forEach { it.answer() }
-        pools.forEach { it.shutdownNow() }
+        // Without an interrupt, as the app shuts down its own threads. A thread just answered can still be waiting in the slow
+        // provider, which an interrupt would make throw InterruptedException, as no call to a real provider does.
+        pools.forEach { it.shutdown() }
         assertEquals(emptyList<Throwable>(), uncaught.toList())
     }
 
