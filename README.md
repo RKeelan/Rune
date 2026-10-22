@@ -40,7 +40,3 @@ $env:ANDROID_SERIAL = "emulator-5554"
 * `measure-copy.sh` times the copy of a file that opening makes into Rune's storage.
 * `round.sh` runs a round of timings for one build: opening, scrolling, and typing. `summarise.py` pools the rounds by build, and `typing-frames.sh` shows the frame rate and each frame's work while typing. `common.sh` holds what `round.sh` and `typing-frames.sh` share.
 * `gboard.sh` taps Gboard's keys, and `glide.ps1` glide-types through the emulator console.
-
-## Notes
-
-`state/todo.md` lists known issues and wishes.

@@ -4,7 +4,6 @@ Rune is an Android text editor for Markdown and MDX, built to open very large fi
 
 ## Repository Guidance
 
-- `state/todo.md` lists known issues and wishes. Keep it current if your change relies on it.
 - `:core` holds the storage and keyboard-window code, pure Kotlin. `:app` holds the editor view (`editor/`), the open documents and their files (`documents/`), and the Compose screens.
 - The editor view never reads storage on the main thread while it draws: it lays out inside `PageCache.whileDrawing`, where a page not yet read, of any original, throws `PageNotReadyException`, and lays out again when the page arrives. Code that reads the document to draw or move must go through the view's `reading` guard.
 - `README.md` describes the flavours and how to install `dev` and open files by path. Only `dev` reads the launch extras (`LaunchExtras.kt`) and answers the debug receiver (`app/src/dev/.../DebugReceiver.kt`), whose comments list the extras and commands.
@@ -18,4 +17,4 @@ Rune is an Android text editor for Markdown and MDX, built to open very large fi
 
 ## CI
 
-`.github/workflows/ci.yml` runs `./gradlew check` on Linux for pull requests, except those that change only documentation, `state/`, or scripts. It restores Gradle User Home from an entry saved by a run on `main`, which runs only when the build scripts, `gradle.properties`, the version catalogue, the wrapper, or the workflow change. GitHub evicts a cache entry unused for a week; after that, or after a failed run on `main`, run the workflow by hand on `main` (`gh workflow run ci.yml --ref main`) to save a new one.
+`.github/workflows/ci.yml` runs `./gradlew check` on Linux for pull requests, except those that change only documentation or scripts. It restores Gradle User Home from an entry saved by a run on `main`, which runs only when the build scripts, `gradle.properties`, the version catalogue, the wrapper, or the workflow change. GitHub evicts a cache entry unused for a week; after that, or after a failed run on `main`, run the workflow by hand on `main` (`gh workflow run ci.yml --ref main`) to save a new one.
