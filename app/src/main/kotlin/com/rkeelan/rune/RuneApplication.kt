@@ -8,7 +8,6 @@ import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorView
-import com.rkeelan.rune.editor.WindowMoves
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -24,7 +23,6 @@ class RuneApplication : Application() {
 
     /** Where the keyboard's window goes and when it moves, which the dev flavour's launch extras can change. */
     var windowPolicy = ImeWindowPolicy()
-    var windowMoves = WindowMoves()
 
     /** The editor view on screen, if any, for the debug receiver. */
     var editor: EditorView? = null

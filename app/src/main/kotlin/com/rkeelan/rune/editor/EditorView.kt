@@ -169,9 +169,8 @@ class EditorView(context: Context) :
     private var selectionStart = 0L
     private var selectionEnd = 0L
 
-    /** Places and moves the keyboard's window; the dev flavour's launch extras can change them to make the window move more. */
+    /** Places the keyboard's window and decides when it moves; the dev flavour's launch extras can change it to make the window move more. */
     var windowPolicy = ImeWindowPolicy()
-    var windowMoves = WindowMoves()
     private var imeWindow = ImeWindow(0)
     internal var imeEditable: Editable = SpannableStringBuilder()
         private set
@@ -1009,18 +1008,18 @@ class EditorView(context: Context) :
 
     private val deferredMove = Runnable { moveWindowIfNeeded(inWindow = true) }
 
-    /** Moves the keyboard's window as [WindowMoves] decides, and tells the keyboard where the selection is. */
+    /** Moves the keyboard's window as [ImeWindowPolicy.decide] decides, and tells the keyboard where the selection is. */
     private fun moveWindowIfNeeded(inWindow: Boolean) {
         removeCallbacks(deferredMove)
-        when (val move = windowMoves.decide(inWindow, inWindow && nearEdge(), lastKeyboardCall, SystemClock.uptimeMillis())) {
-            WindowMoves.Move.Now -> rebase()
+        when (val move = windowPolicy.decide(inWindow, inWindow && nearEdge(), lastKeyboardCall, SystemClock.uptimeMillis())) {
+            ImeWindowPolicy.Move.Now -> rebase()
 
-            is WindowMoves.Move.At -> {
+            is ImeWindowPolicy.Move.At -> {
                 reportSelection()
                 postDelayed(deferredMove, move.time - SystemClock.uptimeMillis())
             }
 
-            WindowMoves.Move.None -> reportSelection()
+            ImeWindowPolicy.Move.None -> reportSelection()
         }
     }
 

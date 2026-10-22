@@ -123,10 +123,23 @@ class ImeWindow(val start: Long) {
 }
 
 /**
- * Where to place the IME's window, and when to move it. A window spans up to [radius] bytes either side of the cursor, and moves
- * once the selection comes within [margin] chars of an edge that is not an end of the document.
+ * Where to place the IME's window, and when to move it (see the design's "The keyboard window"). A window spans up to [radius]
+ * bytes either side of the cursor. It moves at once when the selection has left it, since the keyboard can then neither see nor
+ * edit the text at the cursor. When the selection comes within [margin] chars of an edge that is not an end of the document, the
+ * window moves once the keyboard has made no call for [quietMillis], because moving it restarts input, which drops any call the
+ * keyboard has in flight: Gboard corrects a word in separate calls, and a restart between them would split it.
  */
-class ImeWindowPolicy(val radius: Int = 4096, val margin: Int = 512) {
+data class ImeWindowPolicy(val radius: Int = 4096, val margin: Int = 512, val quietMillis: Long = 400) {
+    sealed interface Move {
+        /** The window stays where it is. */
+        data object None : Move
+
+        data object Now : Move
+
+        /** Move at [time], on the clock the keyboard's calls were timed on, unless another call comes first. */
+        data class At(val time: Long) : Move
+    }
+
     /** The window around [cursor] as start until end, both on char boundaries. */
     fun span(cursor: Long, documentLength: Long, byteAt: (Long) -> Byte): LongRange {
         var start = maxOf(0, cursor - radius)
@@ -140,5 +153,16 @@ class ImeWindowPolicy(val radius: Int = 4096, val margin: Int = 512) {
         val nearStart = window.start > 0 && minOf(selectionStart, selectionEnd) < margin
         val nearEnd = window.start + windowBytes < documentLength && textLength - maxOf(selectionStart, selectionEnd) < margin
         return nearStart || nearEnd
+    }
+
+    /**
+     * What to do with the window, given whether the selection is [inWindow] at all, whether it is [nearEdge] (as [needsRebase]
+     * says), and when the keyboard last called, [lastCall], at [now], both in milliseconds on the same clock.
+     */
+    fun decide(inWindow: Boolean, nearEdge: Boolean, lastCall: Long, now: Long): Move = when {
+        !inWindow -> Move.Now
+        !nearEdge -> Move.None
+        now - lastCall >= quietMillis -> Move.Now
+        else -> Move.At(lastCall + quietMillis)
     }
 }

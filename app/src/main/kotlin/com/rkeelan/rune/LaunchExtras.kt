@@ -3,7 +3,6 @@ package com.rkeelan.rune
 import android.content.Intent
 import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.documents.OpenAt
-import com.rkeelan.rune.editor.WindowMoves
 
 /** A file the dev flavour's launch extras name, and where to open it. */
 data class LaunchFile(val key: String, val at: OpenAt)
@@ -47,7 +46,7 @@ fun applyTuning(intent: Intent, app: RuneApplication, flavour: String = BuildCon
     if (copyLimit >= 0) app.host.copyLimit = copyLimit
     val radius = intent.getIntExtra("imeRadius", 0)
     val margin = intent.getIntExtra("imeMargin", 0)
-    if (radius > 0 && margin > 0) app.windowPolicy = ImeWindowPolicy(radius, margin)
+    if (radius > 0 && margin > 0) app.windowPolicy = app.windowPolicy.copy(radius = radius, margin = margin)
     val quiet = intent.getLongExtra("imeQuiet", -1)
-    if (quiet >= 0) app.windowMoves = WindowMoves(quiet)
+    if (quiet >= 0) app.windowPolicy = app.windowPolicy.copy(quietMillis = quiet)
 }

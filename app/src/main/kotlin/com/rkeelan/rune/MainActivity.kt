@@ -58,7 +58,6 @@ class MainActivity : ComponentActivity() {
                     EditorView(context).apply {
                         id = R.id.editor
                         windowPolicy = app.windowPolicy
-                        windowMoves = app.windowMoves
                         app.editor = this
                     }
                 },
