@@ -19,7 +19,8 @@ import java.util.Locale
  * ```
  *
  * - `open`: opens `path` or `uri` at `offset` or `line`, as the launch extras do (see [launchFile]), and shows it once it is open.
- * - `cursor`: puts the cursor at byte `offset`, or at the start of zero-based `line` once the line index is complete.
+ * - `cursor`: puts the cursor at byte `offset`, or at the start of zero-based `line` once the line index is complete. A line whose
+ *   page is not yet read is asked for, and the reply says to send the command again.
  * - `type`: types `text` through the keyboard's connection, as a keyboard's commitText does.
  * - `flush`: writes to storage the journals of the open documents that have been edited, and waits for them.
  * - `dump`: the open documents, those restored from an earlier process's journals, the journals kept because they could not be
@@ -68,7 +69,9 @@ class DebugReceiver : BroadcastReceiver() {
                 line >= 0 -> {
                     val tree = app.documents.open.firstOrNull { it.listener === editor }?.document?.tree ?: return "no document"
                     val count = tree.lineCount ?: return "lines are still being counted"
-                    editor.moveCursorTo(tree.lineStart(line.coerceIn(0, count - 1)))
+                    // Finding a line reads only the pages the cache holds, so its page may need asking for again once it is read.
+                    val start = tree.knownLineStart(line.coerceIn(0, count - 1)) ?: return "the page that holds line $line is being read"
+                    editor.moveCursorTo(start)
                 }
 
                 else -> return "cursor needs an offset or a line"

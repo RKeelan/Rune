@@ -33,17 +33,27 @@ class LineIndex internal constructor(val pageSize: Int, val size: Long) {
         return before[pages]
     }
 
-    /** The number of newlines in the source before [position], or [UNKNOWN] if the scan has not reached it. */
+    /**
+     * The number of newlines in the source before [position], or [UNKNOWN] if the scan has not reached it, or if counting them
+     * needs a page that [cache] does not hold. That page is then asked for in the background, so that counting never waits on
+     * storage, and the count can be had once it arrives.
+     */
     fun newlinesBefore(position: Long, cache: PageCache): Long {
         val p = (position / pageSize).toInt()
         val inPage = (position % pageSize).toInt()
         val counted = counted
         if (inPage == 0) return if (p <= counted) before[p] else UNKNOWN
         if (p >= counted) return UNKNOWN
-        return before[p] + countNewlines(cache.page(p.toLong()), 0, inPage)
+        // The end of the source needs no page, since everything before it is every newline there is.
+        if (position == size) return before[pages]
+        val page = cache.keptPage(p.toLong()) ?: return UNKNOWN
+        return before[p] + countNewlines(page, 0, inPage)
     }
 
-    /** The position of the newline with zero-based ordinal [n] in the whole source. Needs n < [knownNewlines]. */
+    /**
+     * The position of the newline with zero-based ordinal [n] in the whole source, or -1 if finding it needs a page that [cache]
+     * does not hold, which is then asked for in the background. Needs n < [knownNewlines].
+     */
     fun nthNewline(n: Long, cache: PageCache): Long {
         val counted = counted
         require(n in 0 until before[counted]) { "Newline $n is outside the ${before[counted]} counted so far" }
@@ -54,7 +64,7 @@ class LineIndex internal constructor(val pageSize: Int, val size: Long) {
             val mid = (lo + hi + 1) ushr 1
             if (before[mid] <= n) lo = mid else hi = mid - 1
         }
-        val page = cache.page(lo.toLong())
+        val page = cache.keptPage(lo.toLong()) ?: return -1
         val i = nthNewlineIn(page, 0, page.size, n - before[lo])
         check(i >= 0) { "The index and page $lo disagree" }
         return lo.toLong() * pageSize + i

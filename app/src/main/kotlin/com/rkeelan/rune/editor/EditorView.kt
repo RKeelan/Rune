@@ -53,12 +53,17 @@ import com.rkeelan.rune.formatMillis
 import com.rkeelan.rune.runeLog
 import java.io.IOException
 import java.text.BreakIterator
+import java.util.Locale
 import kotlin.math.abs
 
 private const val NEWLINE = '\n'.code.toByte()
 
-/** The most bytes Copy and Cut put on the clipboard, which holds them in memory, as does every app that pastes them. */
-private const val MAX_COPY = 16 shl 20
+/**
+ * The most bytes Copy and Cut put on the clipboard. Android hands the clipboard's text to the system in one Binder transaction,
+ * which is limited to 1 MB and carries the text as UTF-16, two bytes a character, so 256 KB of UTF-8, at most 256 K characters,
+ * fits with room to spare. A larger clip fails with TransactionTooLargeException.
+ */
+private const val MAX_COPY = 256 shl 10
 
 /** The most bytes scanned back from the top of the view for the line starts above it: the most of a line that is highlighted. */
 private const val MAX_SCAN_BACK = 64 * 1024
@@ -183,6 +188,9 @@ class EditorView(context: Context) :
     var windowMovesMade = 0
         private set
 
+    /** The selection Copy last refused, whose notice the line under the name shows until the selection changes. */
+    private var refusedSelection: Pair<Long, Long>? = null
+
     /** How many times laying out stopped at a page not yet read, for the debug receiver. */
     var pagesNotReady = 0L
         private set
@@ -226,6 +234,9 @@ class EditorView(context: Context) :
         actionMode?.finish()
         open = document
         document?.listener = this
+        // The selection a notice from Copy was about is the previous view's.
+        refusedSelection = null
+        document?.clearNotice()
         textPaint.typeface = if (document?.monospace == false) Typeface.DEFAULT else Typeface.MONOSPACE
         rowHeight = textPaint.getFontMetricsInt(null)
         layoutCache.evictAll()
@@ -818,6 +829,12 @@ class EditorView(context: Context) :
     }
 
     private fun changed() {
+        refusedSelection?.let { (from, to) ->
+            if (from != minOf(selectionStart, selectionEnd) || to != maxOf(selectionStart, selectionEnd)) {
+                refusedSelection = null
+                open?.clearNotice()
+            }
+        }
         open?.onEdited(selectionStart != selectionEnd)
         onChanged()
     }
@@ -857,30 +874,37 @@ class EditorView(context: Context) :
         changed()
     }
 
-    /** The selected text, or null if there is none or it is too long to copy. */
-    private fun selectedText(): String? {
-        val doc = document ?: return null
+    /**
+     * Copies the selection to the clipboard. It is read from the version shown now on a thread of its own, so the main thread never
+     * waits on storage, and put on the clipboard once read. Returns false if nothing is selected, or more than the clipboard takes,
+     * which the line under the name then says until the selection changes.
+     */
+    fun copy(): Boolean {
+        val open = open ?: return false
+        val tree = document?.tree ?: return false
         val from = minOf(selectionStart, selectionEnd)
         val to = maxOf(selectionStart, selectionEnd)
-        if (from == to) return null
+        if (from == to) return false
         if (to - from > MAX_COPY) {
             runeLog("copy refused: ${to - from} bytes is more than $MAX_COPY")
-            return null
+            open.refuse("Too much to copy: ${formatBytes(to - from)} selected, and the clipboard takes ${formatBytes(MAX_COPY.toLong())}")
+            refusedSelection = from to to
+            return false
         }
-        return try {
-            String(doc.tree.bytes(from, (to - from).toInt()), Charsets.UTF_8)
-        } catch (e: IOException) {
-            open?.onChangedOnDisk("copy could not read the file: $e")
-            null
+        open.readText(tree, from, to) { text ->
+            try {
+                clipboard.setPrimaryClip(ClipData.newPlainText(open.name, text))
+            } catch (e: RuntimeException) {
+                // A clip larger than the system takes, which the limit above should prevent.
+                runeLog("copy failed: $e")
+                open.refuse("Could not copy: ${e.message}")
+                refusedSelection = from to to
+            }
         }
-    }
-
-    fun copy(): Boolean {
-        val text = selectedText() ?: return false
-        clipboard.setPrimaryClip(ClipData.newPlainText(open?.name, text))
         return true
     }
 
+    /** Copies the selection, as [copy] does, and deletes it at once; the copy reads the version from before the deletion. */
     fun cut() {
         if (!readOnly && copy()) replaceSelection("")
     }
@@ -1432,4 +1456,11 @@ class EditorView(context: Context) :
             "anchor=${anchor.start}/${anchor.row}/${anchor.pixel} window=${imeWindow.start}+${imeEditable.length} windowMoves=$windowMovesMade " +
             "notReady=$pagesNotReady highlights=${open?.highlights() ?: "none"} text=$around"
     }
+}
+
+/** [bytes] in kilobytes, megabytes, or gigabytes, to one decimal place above a kilobyte: "256 KB", "2.1 GB". */
+internal fun formatBytes(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> String.format(Locale.ROOT, "%.1f GB", bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1L shl 20).toDouble())
+    else -> "${(bytes + 1023) / 1024} KB"
 }

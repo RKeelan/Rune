@@ -235,7 +235,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 if (arrivalPosted.compareAndSet(false, true)) {
                     host.main.post {
                         arrivalPosted.set(false)
-                        if (!released) listener?.onPagesArrived()
+                        if (released) return@post
+                        fillLineCounts()
+                        listener?.onPagesArrived()
                     }
                 }
             },
@@ -425,6 +427,55 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             editedRevision = document.revision
             host.main.removeCallbacks(flushAfterPause)
             host.main.postDelayed(flushAfterPause, Document.PAUSE_MILLIS)
+        }
+    }
+
+    /**
+     * Fills in the line counts that waited for pages now read. Counting lines on the main thread uses only the pages the cache
+     * holds, so a count that needs another, as an edit that splits a piece of the file far from where the piece starts can, is
+     * unknown until its page arrives.
+     */
+    private fun fillLineCounts() {
+        if (indexed < 1f || document.tree.lineCount != null) return
+        val revision = document.revision
+        document.onLineIndexReady()
+        if (document.revision == revision) return
+        onEdited(hasSelection)
+        listener?.onLineIndexReady()
+    }
+
+    /** What the line under the name says in place of its usual state, such as why Copy refused, until [clearNotice]. */
+    var notice: String? by mutableStateOf(null)
+        private set
+
+    /** Says [message] in the line under the name, as when Copy refuses a selection. */
+    fun refuse(message: String) {
+        notice = message
+    }
+
+    fun clearNotice() {
+        notice = null
+    }
+
+    // Each read for Copy has a number, so that only the latest puts its text on the clipboard. Main thread only.
+    private var textReads = 0
+
+    /**
+     * Reads [from] until [to] of [version] as text on a thread of its own, which a provider that has stopped answering holds up
+     * alone, and then calls [onRead] with it on the main thread, unless a later read has been asked for since, or the document has
+     * closed. Copy uses it, so that the main thread never waits on storage.
+     */
+    fun readText(version: PieceTree, from: Long, to: Long, onRead: (String) -> Unit) {
+        val read = ++textReads
+        thread(name = "copy-$name", isDaemon = true) {
+            val text =
+                try {
+                    String(version.bytes(from, (to - from).toInt()), Charsets.UTF_8)
+                } catch (e: IOException) {
+                    host.main.post { if (!released) onChangedOnDisk("copy could not read the file: $e") }
+                    return@thread
+                }
+            host.main.post { if (!released && read == textReads) onRead(text) }
         }
     }
 

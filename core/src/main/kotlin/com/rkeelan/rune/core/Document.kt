@@ -230,7 +230,10 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         return state.cursor
     }
 
-    /** Fills in line counts that the line indexes have published since; call it as they progress and when they finish. */
+    /**
+     * Fills in line counts that the line indexes have published since, and those that waited for a page the cache did not hold;
+     * call it as the indexes progress, when they finish, and as pages arrive.
+     */
     fun onLineIndexReady() {
         val filled = tree.withLineCounts()
         if (filled !== tree) {

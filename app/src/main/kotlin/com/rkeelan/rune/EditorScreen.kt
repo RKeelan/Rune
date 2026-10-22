@@ -161,14 +161,14 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
 }
 
 /**
- * What the line under the name says: whether the file has changed on disk, is being saved, or what became of it when a save failed
- * or was cancelled; whether the edits were put back on a file changed since they were made; whether it has changed on disk while
- * the editor shows a copy of Rune's own; unsaved edits; and its lines.
+ * What the line under the name says: a notice, such as why Copy refused; whether the file has changed on disk, is being saved, or
+ * what became of it when a save failed or was cancelled; whether the edits were put back on a file changed since they were made;
+ * whether it has changed on disk while the editor shows a copy of Rune's own; unsaved edits; and its lines.
  */
 private fun editorStatus(document: OpenDocument): String {
     val save = document.saveState
     val state =
-        when {
+        document.notice ?: when {
             document.changedOnDisk -> "Changed on disk; Rune has stopped reading it"
             save is SaveState.Saving -> "Saving…"
             save is SaveState.Failed -> save.message
@@ -177,8 +177,18 @@ private fun editorStatus(document: OpenDocument): String {
             document.dirty -> "Unsaved edits"
             else -> document.file.location
         }
-    val lines = document.lineCount?.let { "${NumberFormat.getIntegerInstance().format(it)} lines" } ?: "Counting lines, ${(document.indexed * 100).toInt()}%"
-    return "$state · $lines"
+    return "$state · ${linesStatus(document.lineCount, document.indexed)}"
+}
+
+/**
+ * How many lines the document has, if that is known. Until the line index is complete it says how far it has got. Once it is, the
+ * count can still be unknown for a moment after an edit, while a page that counting needs is read, and the line says so rather
+ * than show a count that is out of date.
+ */
+internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
+    lineCount != null -> "${NumberFormat.getIntegerInstance().format(lineCount)} lines"
+    indexed < 1f -> "Counting lines, ${(indexed * 100).toInt()}%"
+    else -> "Counting lines"
 }
 
 /** The height of the bar and of whatever takes its place, so that the text above never moves as they change. */

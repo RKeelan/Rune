@@ -77,6 +77,17 @@ class PageCache(source: ByteSource, val pool: PagePool) {
         throw PageNotReadyException()
     }
 
+    /**
+     * The page with [index] if it is kept, and otherwise null, having asked the pool's reader for it, so that the caller never
+     * waits on storage, as counting lines on the main thread must not.
+     */
+    fun keptPage(index: Long): ByteArray? {
+        pool.get(keys + index)?.let { return it.bytes }
+        request(index)
+        // A pool whose reader runs what it is given at once has read it already.
+        return pool.get(keys + index)?.bytes
+    }
+
     fun byteAt(position: Long): Byte = page(position / pageSize)[(position % pageSize).toInt()]
 
     fun read(position: Long, dst: ByteArray, offset: Int, length: Int) {

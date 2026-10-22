@@ -152,58 +152,27 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
         return -1
     }
 
-    /** The offset at which zero-based [line] starts. Needs [lineCount]. */
+    /**
+     * The offset at which zero-based [line] starts. Needs [lineCount], and the page that holds the line's start in the cache, since
+     * finding it never waits on storage (see [knownLineStart]).
+     */
     fun lineStart(line: Long): Long {
         val count = checkNotNull(lineCount) { "Line counts are not known yet" }
         require(line in 0 until count) { "Line $line is outside $count lines" }
-        if (line == 0L) return 0
-        // Line n starts after the newline with ordinal n - 1.
-        var k = line - 1
-        var node = root
-        var base = 0L
-        while (node != null) {
-            val leftNewlines = node.left.newlines
-            if (k < leftNewlines) {
-                node = node.left
-                continue
-            }
-            k -= leftNewlines
-            base += node.left.length
-            val piece = node.piece
-            if (k < piece.newlines) return base + piece.buffer.nthNewline(piece.start, piece.end, k) - piece.start + 1
-            k -= piece.newlines
-            base += piece.length
-            node = node.right
-        }
-        error("Line $line not found")
+        return checkNotNull(knownLineStart(line)) { "The page that holds the start of line $line is not read yet" }
     }
 
-    /** The zero-based line that holds [offset]. Needs [lineCount]. */
+    /** The zero-based line that holds [offset]. Needs [lineCount], and the page that holds [offset] in the cache (see [knownLineOf]). */
     fun lineOf(offset: Long): Long {
         checkNotNull(lineCount) { "Line counts are not known yet" }
-        var node = root
-        var base = 0L
-        var count = 0L
-        while (node != null) {
-            if (offset < base + node.left.length) {
-                node = node.left
-                continue
-            }
-            count += node.left.newlines
-            base += node.left.length
-            val piece = node.piece
-            if (offset < base + piece.length) return count + piece.buffer.countNewlines(piece.start, piece.start + offset - base)
-            count += piece.newlines
-            base += piece.length
-            node = node.right
-        }
-        return count
+        return checkNotNull(knownLineOf(offset)) { "The page that holds $offset is not read yet" }
     }
 
     /**
      * The zero-based line that holds [offset] if the newlines before it are known, or null. They can be known before [lineCount]
-     * is, because a line index publishes its counts as it scans. Subtrees whose counts were unknown when they were made are
-     * counted piece by piece, so this costs more than [lineOf] until [withLineCounts] fills them in.
+     * is, because a line index publishes its counts as it scans, and are not known while counting them needs a page that the
+     * cache does not hold, which is then asked for. Subtrees whose counts were unknown when they were made are counted piece by
+     * piece until [withLineCounts] fills them in.
      */
     fun knownLineOf(offset: Long): Long? {
         require(offset in 0..length) { "Offset $offset is outside $length" }
@@ -341,8 +310,7 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
         runs.values.forEach { list -> list.sortBy { it[0] } }
         val out = ArrayList<Piece>()
 
-        fun emit(buffer: TextBuffer, start: Long, end: Long) {
-            val newlines = buffer.countNewlines(start, end)
+        fun emit(buffer: TextBuffer, start: Long, end: Long, newlines: Long) {
             val last = out.lastOrNull()
             if (last != null && last.buffer === buffer && last.end == start) {
                 val total = if (last.newlines == UNKNOWN || newlines == UNKNOWN) UNKNOWN else last.newlines + newlines
@@ -351,6 +319,12 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
                 out.add(Piece(buffer, start, end - start, newlines))
             }
         }
+
+        // The newlines in start until end of a piece's buffer, from the piece itself when the run is all of it. A run moved to target
+        // holds the same bytes there, so it is counted here too, where the pages around recent edits are likely to be cached,
+        // unlike in target, whose cache starts empty.
+        fun newlines(piece: Piece, start: Long, end: Long): Long =
+            if (start == piece.start && end == piece.end && piece.newlines != UNKNOWN) piece.newlines else piece.buffer.countNewlines(start, end)
 
         forEachPiece { piece, _ ->
             val list = runs[piece.buffer]
@@ -363,16 +337,16 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
                     if (i == list.size || list[i][0] >= piece.end) break
                     val run = list[i]
                     if (run[0] > pos) {
-                        emit(piece.buffer, pos, run[0])
+                        emit(piece.buffer, pos, run[0], newlines(piece, pos, run[0]))
                         pos = run[0]
                     }
                     val end = minOf(piece.end, run[0] + run[1])
                     val at = run[2] + (pos - run[0])
-                    emit(target, at, at + (end - pos))
+                    emit(target, at, at + (end - pos), newlines(piece, pos, end))
                     pos = end
                 }
             }
-            if (pos < piece.end) emit(piece.buffer, pos, piece.end)
+            if (pos < piece.end) emit(piece.buffer, pos, piece.end, newlines(piece, pos, piece.end))
         }
         return PieceTree(build(out, 0, out.size), buffers)
     }

@@ -1,6 +1,7 @@
 package com.rkeelan.rune.documents
 
 import android.os.CancellationSignal
+import android.os.Looper
 import android.os.OperationCanceledException
 import com.rkeelan.rune.core.ByteSource
 import java.io.File
@@ -63,6 +64,9 @@ class SlowFile(
     /** Whether a read at a position waits until [answer], as well as those [hangReads] makes wait, such as reads on one thread. */
     @Volatile
     var hangRead: (Long) -> Boolean = { false }
+
+    /** Where each read on the main thread was made from, which the main thread never should, since storage can stall it. */
+    val mainThreadReads: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
 
     /** Whether a waiting read's thread was interrupted. */
     @Volatile
@@ -152,6 +156,7 @@ class SlowFile(
                 reading++
             }
             try {
+                if (Looper.myLooper() == Looper.getMainLooper()) mainThreadReads += Throwable("A read at $position on the main thread")
                 if ((hangReads && position + length > hangReadsFrom) || hangRead(position)) {
                     waitingReads.incrementAndGet()
                     while (true) {

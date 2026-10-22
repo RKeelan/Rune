@@ -39,10 +39,10 @@ class OriginalBuffer(val cache: PageCache) : TextBuffer {
 
     override fun countNewlines(start: Long, end: Long): Long {
         val index = index ?: return UNKNOWN
+        // Both, so that the pages either needs are asked for together.
         val a = index.newlinesBefore(start, cache)
-        if (a == UNKNOWN) return UNKNOWN
         val b = index.newlinesBefore(end, cache)
-        return if (b == UNKNOWN) UNKNOWN else b - a
+        return if (a == UNKNOWN || b == UNKNOWN) UNKNOWN else b - a
     }
 
     override fun nthNewline(start: Long, end: Long, n: Long): Long {
