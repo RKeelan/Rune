@@ -13,6 +13,7 @@ package com.rkeelan.rune.core.highlight
 internal class MarkdownLexer(val dialect: Dialect) {
     private val mdx = dialect == Dialect.MDX
     private val inline = InlineLexer(mdx)
+    private val fences = FenceStates()
 
     /** The kind of block the line last lexed starts, or null if it continues the block above or is blank. */
     var block: BlockKind? = null
@@ -84,7 +85,7 @@ internal class MarkdownLexer(val dialect: Dialect) {
             if ((c == '-'.code || c == '+'.code) && b[q + 1].toInt() == c && b[q + 2].toInt() == c) {
                 sink?.add(q, end, TokenType.FRONT_MATTER_DELIMITER)
                 block = BlockKind.FRONT_MATTER
-                return LineState(Block.FRONT_MATTER, Container.NONE, fenceChar = c.toChar(), fenceLength = 3)
+                return LineState.frontMatter(c.toChar())
             }
         }
         if (indent(b, p, q) < 4 && b[q].toInt() == GT) {
@@ -190,7 +191,7 @@ internal class MarkdownLexer(val dialect: Dialect) {
             if (mdx && indent == 0 && quotes == 0 && container == Container.NONE && (isWord(b, q, end, "import") || isWord(b, q, end, "export"))) {
                 sink?.add(q, end, TokenType.ESM)
                 start(BlockKind.ESM, report)
-                return LineState(Block.ESM, Container.NONE)
+                return LineState.ESM
             }
             if (mdx && c == LBRACE && !inParagraph && indent < 4) {
                 start(BlockKind.EXPRESSION, report)
@@ -230,7 +231,7 @@ internal class MarkdownLexer(val dialect: Dialect) {
     }
 
     private fun afterInline(next: Container): LineState {
-        if (mdx && inline.openBlock != Block.NONE) return LineState(inline.openBlock, next, depth = inline.openDepth)
+        if (mdx && inline.openBlock != Block.NONE) return LineState.open(inline.openBlock, next, inline.openDepth)
         return LineState.of(next)
     }
 
@@ -246,14 +247,14 @@ internal class MarkdownLexer(val dialect: Dialect) {
         while (wordEnd < infoEnd && !isSpace(b[wordEnd].toInt()) && b[wordEnd].toInt() != LBRACE) wordEnd++
         sink?.add(q, maxOf(q + n, infoEnd), TokenType.FENCE)
         sink?.add(infoStart, wordEnd, TokenType.FENCE_INFO)
-        val language = if (wordEnd > infoStart) String(b, infoStart, minOf(wordEnd - infoStart, 64), Charsets.UTF_8) else null
         start(BlockKind.FENCE, report)
         val container = when {
             inList -> Container.LIST
             quotes > 0 -> Container.QUOTE
             else -> Container.NONE
         }
-        return LineState(Block.FENCE, container, c.toInt().toChar(), n, indent, quotes, language)
+        // The language is the first 64 bytes of the info string's first word, at most.
+        return fences.get(container, c.toInt().toChar(), n, indent, quotes, b, infoStart, infoStart + minOf(wordEnd - infoStart, 64))
     }
 
     private fun fenceLine(b: ByteArray, p: Int, end: Int, state: LineState): LineState {
@@ -295,10 +296,10 @@ internal class MarkdownLexer(val dialect: Dialect) {
     }
 
     private fun htmlFirstLine(b: ByteArray, q: Int, end: Int, kind: Int): LineState {
-        if (kind == 2) return commentLine(b, q, end, LineState(Block.HTML, Container.NONE, htmlKind = 2), q + 4)
+        if (kind == 2) return commentLine(b, q, end, LineState.html(2), q + 4)
         inlineHtml(b, q, end)
         if (kind <= 5 && endsHtml(b, q + 1, end, kind)) return LineState.NONE
-        return LineState(Block.HTML, Container.NONE, htmlKind = kind)
+        return LineState.html(kind)
     }
 
     private fun htmlLine(b: ByteArray, p: Int, end: Int, state: LineState): LineState {
@@ -329,7 +330,7 @@ internal class MarkdownLexer(val dialect: Dialect) {
         val k = inline.continueOpen(b, p, end, sink, state.block, state.depth)
         if (inline.openBlock != Block.NONE) {
             if (inline.openBlock == state.block && inline.openDepth == state.depth) return state
-            return LineState(inline.openBlock, state.container, depth = inline.openDepth)
+            return LineState.open(inline.openBlock, state.container, inline.openDepth)
         }
         return text(b, k, end, state.container)
     }
@@ -415,9 +416,9 @@ internal class MarkdownLexer(val dialect: Dialect) {
         while (j < end && (isLetterOrDigit(b[j].toInt()) || b[j].toInt() == '-'.code)) j++
         if (j == nameStart || !isLetter(b[nameStart].toInt())) return 0
         val after = if (j < end) b[j].toInt() else SPACE
-        val name = String(b, nameStart, j - nameStart, Charsets.US_ASCII).lowercase()
-        if (!closing && name in RAW_TAGS && (isSpace(after) || after == GT)) return 1
-        if (name in BLOCK_TAGS && (isSpace(after) || after == GT || (after == SLASH && j + 1 < end && b[j + 1].toInt() == GT))) return 6
+        val name = tagKey(b, nameStart, j)
+        if (!closing && isTag(name, RAW_TAGS) && (isSpace(after) || after == GT)) return 1
+        if (isTag(name, BLOCK_TAGS) && (isSpace(after) || after == GT || (after == SLASH && j + 1 < end && b[j + 1].toInt() == GT))) return 6
         // Kind 7: a complete tag alone on its line.
         val e = trimEnd(b, q, end)
         if (b[e - 1].toInt() == GT && (isSpace(after) || after == GT || after == SLASH)) return 7
@@ -433,17 +434,58 @@ internal class MarkdownLexer(val dialect: Dialect) {
     }
 
     private companion object {
-        val RAW_TAGS = listOf("script", "pre", "style", "textarea")
-        val RAW_CLOSERS = RAW_TAGS.map { "</$it>" }
+        val RAW_NAMES = arrayOf("script", "pre", "style", "textarea")
+
+        // An array rather than a list, so that searching it allocates no iterator.
+        val RAW_CLOSERS = Array(RAW_NAMES.size) { "</${RAW_NAMES[it]}>" }
+
+        // Tag names as their keys (see [tagKey]), sorted to be searched.
+        val RAW_TAGS = tagKeys(RAW_NAMES.asList())
         val BLOCK_TAGS =
-            (
-                "address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt " +
-                    "fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li " +
-                    "link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th " +
-                    "thead title tr track ul"
-                ).split(' ').toHashSet()
+            tagKeys(
+                (
+                    "address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt " +
+                        "fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li " +
+                        "link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th " +
+                        "thead title tr track ul"
+                    ).split(' '),
+            )
     }
 }
+
+// HTML tag names are matched on the bytes, without making a String of each: a name of up to 10 letters, digits, and hyphens, which
+// every tag that starts an HTML block fits, is packed into a Long of 6 bits a character, ignoring case.
+private const val MAX_TAG_KEY_LENGTH = 10
+
+/** The key of the tag name in from until to, which holds only ASCII letters, digits, and hyphens, or -1 if it is too long. */
+private fun tagKey(b: ByteArray, from: Int, to: Int): Long {
+    if (to - from > MAX_TAG_KEY_LENGTH) return -1
+    var key = 0L
+    for (i in from until to) {
+        val c = b[i].toInt()
+        val code = when {
+            c in 'a'.code..'z'.code -> c - 'a'.code + 1
+            c in 'A'.code..'Z'.code -> c - 'A'.code + 1
+            c in '0'.code..'9'.code -> c - '0'.code + 27
+            else -> 37
+        }
+        key = (key shl 6) or code.toLong()
+    }
+    return key
+}
+
+private fun tagKeys(names: List<String>): LongArray {
+    val keys =
+        LongArray(names.size) {
+            val bytes = names[it].toByteArray(Charsets.US_ASCII)
+            tagKey(bytes, 0, bytes.size)
+        }
+    check(keys.all { it >= 0 }) { "A tag name is longer than $MAX_TAG_KEY_LENGTH characters" }
+    keys.sort()
+    return keys
+}
+
+private fun isTag(key: Long, keys: LongArray): Boolean = key >= 0 && java.util.Arrays.binarySearch(keys, key) >= 0
 
 private fun skipSpaces(b: ByteArray, from: Int, end: Int): Int {
     var i = from

@@ -116,7 +116,8 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
         require(start in 0..version.length) { "Line start $start is outside the document" }
         val from = verifiedFloor(start)
         if (from != NO_ENTRY && start - entryOffset(from) <= MAX_GAP_PAGES * pageSize) {
-            val lines = walk(entryOffset(from), entryState(from), start, count + 1, Long.MAX_VALUE, false, cancelled, cached = true) ?: return null
+            val lines = ArrayList<LexedLine>()
+            if (!walk(entryOffset(from), entryState(from), lines, start, count + 1, Long.MAX_VALUE, false, cancelled, cached = true)) return null
             window = lines
             return build(start, lines, count, exact = true)
         }
@@ -140,31 +141,32 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
     fun advance(budget: Long): Boolean {
         if (dirty.isNotEmpty()) {
             val from = verifiedFloor(dirty[0])
-            walk(entryOffset(from), entryState(from), Long.MAX_VALUE, 0, budget, true, { false }, cached = false)
+            walk(entryOffset(from), entryState(from), null, Long.MAX_VALUE, 0, budget, true, { false }, cached = false)
         } else if (!complete) {
             val from = verifiedFloor(Long.MAX_VALUE)
-            walk(entryOffset(from), entryState(from), Long.MAX_VALUE, 0, budget, false, { false }, cached = false)
+            walk(entryOffset(from), entryState(from), null, Long.MAX_VALUE, 0, budget, false, { false }, cached = false)
         }
         return hasWork
     }
 
     /**
-     * Lexes line by line from [from], a line start whose [state] is correct, keeping the lines from [collectFrom] on, with their
-     * spans, until there are [collectCount] of them, [budget] bytes have been lexed, or the end of the document. On the way it
-     * refreshes checkpoints, reuses window lines whose start state is unchanged, and settles dirty points.
+     * Lexes line by line from [from], a line start whose [state0] is correct, adding the lines from [collectFrom] on to [out], with
+     * their spans, until there are [collectCount] of them, [budget] bytes have been lexed, or the end of the document. With no
+     * [out], it keeps no lines and lexes no spans. On the way it refreshes checkpoints, reuses window lines whose start state is
+     * unchanged, and settles dirty points. Returns false if [cancelled] became true first.
      */
     private fun walk(
         from: Long,
         state0: LineState,
+        out: ArrayList<LexedLine>?,
         collectFrom: Long,
         collectCount: Int,
         budget: Long,
         stopWhenSettled: Boolean,
         cancelled: () -> Boolean,
         cached: Boolean,
-    ): ArrayList<LexedLine>? {
+    ): Boolean {
         reader.begin(version, cached)
-        val out = ArrayList<LexedLine>()
         var pos = from
         var state = state0
         var unsettled = false
@@ -186,7 +188,7 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
                     forget(pos)
                 }
             }
-            if (out.size >= collectCount && pos >= collectFrom) break
+            if (out != null && out.size >= collectCount && pos >= collectFrom) break
             if (lexed >= budget) {
                 outOfBudget = true
                 break
@@ -205,26 +207,26 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
                     continue
                 }
             }
-            val collecting = pos >= collectFrom
+            val collecting = if (pos >= collectFrom) out else null
             val reuse = if (unsettled) null else windowAt(pos)?.takeIf { it.startState == state }
             val next: Long
             val last: Boolean
             val end: LineState
             if (reuse != null) {
-                if (collecting) out.add(reuse)
+                collecting?.add(reuse)
                 next = reuse.start + reuse.length
                 last = reuse.last
                 end = reuse.endState
             } else {
                 reader.line(pos)
-                end = lexer.lex(reader.bytes, reader.from, reader.to, state, if (collecting) sink else null)
+                end = lexer.lex(reader.bytes, reader.from, reader.to, state, if (collecting != null) sink else null)
                 linesLexed++
                 next = reader.next
                 last = reader.last
                 lexed += next - pos
-                if (collecting) {
+                if (collecting != null) {
                     val pipes = if (lexer.pipeCount > 0) lexer.pipes.copyOf(lexer.pipeCount) else null
-                    out.add(
+                    collecting.add(
                         LexedLine(pos, next - pos, last, state, end, lexer.block, lexer.hint, sink.toArray(), lexer.textStart, lexer.textEnd, pipes),
                     )
                 }
@@ -248,7 +250,7 @@ class HighlightEngine(val dialect: Dialect, version: PieceTree, private val page
             setCheckpoint(pos, state)
             if (unsettled && (dirty.isEmpty() || dirty[0] != pos)) dirty.add(0, pos)
         }
-        return if (wasCancelled) null else out
+        return !wasCancelled
     }
 
     /** Lexes from [start], assuming its state, without keeping anything. */

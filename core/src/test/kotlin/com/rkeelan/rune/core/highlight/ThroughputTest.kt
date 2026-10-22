@@ -1,9 +1,14 @@
 package com.rkeelan.rune.core.highlight
 
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.lang.management.ManagementFactory
 
-/** Measures lexing speed and prints it. It asserts nothing about time, which depends on the machine. */
+/**
+ * Measures lexing speed and the background pass's allocation, and prints them. It asserts a ceiling on allocation, which is the
+ * same on any machine, and nothing about time, which is not.
+ */
 class ThroughputTest {
     private fun sample(dialect: Dialect, megabytes: Int): ByteArray {
         val seed = buildString {
@@ -73,5 +78,37 @@ class ThroughputTest {
             assertTrue(spans > 0)
             assertTrue(engine.complete)
         }
+    }
+
+    @Test
+    fun theBackgroundPassAllocatesAlmostNothing() {
+        // HotSpot's count of the bytes a thread has allocated.
+        val threads = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
+        assumeTrue(threads != null && threads.isThreadAllocatedMemorySupported)
+        threads!!
+        val megabytes = 16
+        val allocation =
+            Dialect.entries.associateWith { dialect ->
+                val bytes = sample(dialect, megabytes)
+                HighlightEngine(dialect, treeOf(bytes)).settle(SLICE)
+                val engine = HighlightEngine(dialect, treeOf(bytes))
+                val allocated = threads.currentThreadAllocatedBytes
+                val t = System.nanoTime()
+                engine.settle(SLICE)
+                val nanos = System.nanoTime() - t
+                val perMegabyte = (threads.currentThreadAllocatedBytes - allocated) / megabytes
+                println("RUNE background pass $dialect: $perMegabyte bytes allocated per MB, ${rate(bytes.size, nanos)}")
+                perMegabyte
+            }
+        for ((dialect, perMegabyte) in allocation) {
+            assertTrue("The background pass allocates $perMegabyte bytes per MB of $dialect", perMegabyte < MAX_BYTES_PER_MEGABYTE)
+        }
+    }
+
+    private companion object {
+        // The highlighter's slice.
+        const val SLICE = 256L * 1024
+
+        const val MAX_BYTES_PER_MEGABYTE = 4096
     }
 }

@@ -3,7 +3,9 @@ package com.rkeelan.rune.core.highlight
 import com.rkeelan.rune.core.Utf8
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -76,6 +78,24 @@ class LexerTest {
         assertEquals(listOf("HTML_COMMENT *two*"), comment[1])
         assertEquals(listOf("HTML_COMMENT three -->"), comment[2])
         assertEquals(listOf("EMPHASIS *four*"), comment[3])
+    }
+
+    @Test
+    fun htmlBlockTagNamesIgnoreCase() {
+        // Kinds 1 to 6 interrupt a paragraph and kind 7 does not, so whether the line after a paragraph starts a block shows its kind.
+        fun interrupts(tag: String) = highlightAll("Text\n$tag\n", Dialect.MARKDOWN)[1].block == BlockKind.HTML
+        for (tag in listOf("<div>", "<DIV>", "<BlockQuote class=\"x\">", "</Table>", "<h1>", "<figcaption>", "<PRE>", "<textarea>")) {
+            assertTrue(tag, interrupts(tag))
+        }
+        for (tag in listOf("<h7>", "<divx>", "<blockquotes>", "<my-element>", "<abcdefghijklmnop>", "</pre>")) assertFalse(tag, interrupts(tag))
+        // A complete tag alone on its line starts a block of kind 7, however long its name.
+        assertEquals(BlockKind.HTML, highlightAll("<abcdefghijklmnop>\n", Dialect.MARKDOWN)[0].block)
+        // A raw block ends at its closing tag in any case.
+        val raw = highlightAll("<Script>\n*x*\n</SCRIPT>\n*y*", Dialect.MARKDOWN)
+        assertEquals(Block.HTML, raw[1].state.block)
+        assertEquals(Block.HTML, raw[2].state.block)
+        assertEquals(Block.NONE, raw[3].state.block)
+        assertEquals(listOf("EMPHASIS *y*"), tokens("<Script>\n*x*\n</SCRIPT>\n*y*", Dialect.MARKDOWN)[3])
     }
 
     @Test
@@ -192,6 +212,59 @@ class LexerTest {
         val listed = tokens("- item\n\n  ```\n  *code*\n  ```\n  *text*", Dialect.MARKDOWN)
         assertEquals(listOf("CODE_BLOCK *code*"), listed[3])
         assertEquals(listOf("EMPHASIS *text*"), listed[5])
+    }
+
+    @Test
+    fun fencesAlikeShareTheirState() {
+        // Each fence differs from the others in one way: its language, length, character, info, quote, or list.
+        val fences =
+            listOf(
+                "```kotlin\ncode\n```",
+                "```kotlinx\ncode\n```",
+                "````kotlin\ncode\n````",
+                "~~~kotlin\ncode\n~~~",
+                "```\ncode\n```",
+                "> ```kotlin\n> code\n> ```",
+                "- item\n\n  ```kotlin\n  code\n  ```",
+            ).joinToString("\n\n")
+        // Text between the copies ends the list, so that the second copy's fences open as the first's did.
+        val text = "$fences\n\nText\n\n$fences\n"
+        val lines = highlightAll(text, Dialect.MARKDOWN)
+        val code = text.split('\n').withIndex().filter { it.value.endsWith("code") }.map { lines[it.index].state }
+        val (first, second) = code.chunked(code.size / 2)
+        for (i in first.indices) {
+            assertEquals(Block.FENCE, first[i].block)
+            for (j in first.indices) if (i != j) assertNotEquals(first[j], first[i])
+            // A fence like one before it shares its state, rather than allocating one.
+            assertSame(first[i], second[i])
+        }
+    }
+
+    @Test
+    fun fencesKeepTheirLanguagesWhateverTheirNumber() {
+        // More kinds of fence than the lexer keeps states for, in an order that revisits them.
+        val languages = (0 until 300).map { "lang$it" } + (0 until 300).reversed().map { "lang$it" } + "x".repeat(100) + "日本語"
+        val text = languages.joinToString("") { "```$it\ncode\n```\n\n" }
+        val lines = highlightAll(text, Dialect.MARKDOWN)
+        // Each fence is four lines, the second inside it. A language is at most the first 64 bytes of the info string's first word.
+        assertEquals(languages.map { it.take(64) }, lines.filterIndexed { i, _ -> i % 4 == 1 }.map { it.state.language })
+    }
+
+    @Test
+    fun blockStatesAreShared() {
+        val html = highlightAll("<div>\na\n</div>\n\n<div>\nb\n</div>\n", Dialect.MARKDOWN)
+        assertEquals(6, html[1].state.htmlKind)
+        assertSame(html[1].state, html[5].state)
+        val tag = highlightAll("<Chart\n  a={1}\n/>\n\n<Chart\n  b={2}\n/>\n", Dialect.MDX)
+        assertEquals(Block.JSX_TAG, tag[1].state.block)
+        assertSame(tag[1].state, tag[5].state)
+        val expression = highlightAll("{\n  x\n}\n\n{\n  y\n}\n", Dialect.MDX)
+        assertEquals(Block.EXPRESSION, expression[1].state.block)
+        assertSame(expression[1].state, expression[5].state)
+        // An expression open more deeply than states are shared for keeps its depth.
+        val deep = "{".repeat(10) + "\nx\n" + "}".repeat(10) + "\nText *a*\n"
+        assertEquals(10, highlightAll(deep, Dialect.MDX)[1].state.depth)
+        assertEquals(listOf("EMPHASIS *a*"), tokens(deep, Dialect.MDX)[3])
     }
 
     @Test

@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 FILES = ("10mb.md", "500mb.md", "2gb.md")
+QUARTERS = ("line index 1/4", "line index 1/2", "line index 3/4")
 ROUND = re.compile(r"r(\d+)-(.+)")
 
 
@@ -108,7 +109,10 @@ def main(results):
             total = re.search(r"TotalTime: (\d+)", a)
             state = re.search(r"LaunchState: (\w+)", a)
             frame = re.search(r"editor first text frame ([\d.]+) ms after (\w+)", log)
-            index = re.search(r"line index \S+ lines=\d+ bytes=\d+ ms=(\d+)", log)
+            index = re.search(
+                r"line index \S+ lines=\d+ bytes=\d+ ms=(\d+)(?: quarters=(\d+),(\d+),(\d+),\d+)?",
+                log,
+            )
             created = re.search(r"application created \(\+(\d+) ms\)", log)
             if state and state.group(1) != "COLD":
                 issues.append(f"{d.name}/{stem}: launch state {state.group(1)}")
@@ -118,6 +122,10 @@ def main(results):
                 opens[label][(file, "first text frame")].append(float(frame.group(1)))
             if index:
                 opens[label][(file, "line index")].append(int(index.group(1)))
+                # When the scan had read a quarter, a half, and three quarters of the file.
+                if index.group(2):
+                    for i, part in enumerate(QUARTERS):
+                        opens[label][(file, part)].append(int(index.group(i + 2)))
             if created:
                 opens[label][(file, "app created")].append(int(created.group(1)))
             for k, v in mem.items():
@@ -200,6 +208,7 @@ def main(results):
             for metric in (
                 "TotalTime",
                 "first text frame",
+                *QUARTERS,
                 "line index",
                 "app created",
             ):

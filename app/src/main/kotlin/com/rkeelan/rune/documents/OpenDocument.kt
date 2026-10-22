@@ -980,10 +980,14 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         thread(name = "index-$name", priority = Thread.MIN_PRIORITY, isDaemon = true) {
             val started = SystemClock.elapsedRealtime()
             var reported = 0L
+            // When the scan had read each quarter of the file, which shows whether anything slowed it at the start or throughout.
+            val quarters = LongArray(4)
+            var quartersRead = 0
             val built =
                 try {
                     original.buildIndex(progress = { done ->
                         val now = SystemClock.elapsedRealtime()
+                        while (quartersRead < 4 && done * 4 >= size * (quartersRead + 1)) quarters[quartersRead++] = now - started
                         if (now - reported > 250) {
                             reported = now
                             host.main.post { indexed = (done.toDouble() / maxOf(1L, size)).toFloat() }
@@ -995,7 +999,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 }
             if (!built) return@thread
             val ms = SystemClock.elapsedRealtime() - started
-            runeLog("line index $name lines=${original.index!!.newlineCount + 1} bytes=$size ms=$ms")
+            runeLog("line index $name lines=${original.index!!.newlineCount + 1} bytes=$size ms=$ms quarters=${quarters.joinToString(",")}")
             host.main.post {
                 if (released) return@post
                 try {

@@ -63,10 +63,13 @@ internal class LineReader {
         }
     }
 
+    /** Fills the buffer from [start], keeping the bytes from there that it already holds rather than reading them again. */
     private fun refill(tree: PieceTree, start: Long) {
+        val kept = if (start >= bufferStart && start < bufferStart + bufferLength) (bufferStart + bufferLength - start).toInt() else 0
+        if (kept > 0) System.arraycopy(bytes, (start - bufferStart).toInt(), bytes, 0, kept)
         bufferStart = start
         bufferLength = minOf(BUFFER.toLong(), tree.length - start).toInt()
-        read(tree, start, bytes, 0, bufferLength, cached)
+        read(tree, start + kept, bytes, kept, bufferLength - kept, cached)
     }
 
     // Skipping the rest of a long line reads past the pages on screen, so it bypasses the page cache.
