@@ -215,6 +215,49 @@ class AccessTokensTest {
     }
 
     @Test
+    fun `a sign-in whose refresh token cannot be kept fails, and leaves no access token in memory`() {
+        val failing = object : RefreshTokenStore {
+            @Volatile
+            var token: String? = fake.signIn()
+
+            @Volatile
+            var failSaves = false
+
+            override fun load(): String? = token
+
+            override fun save(token: String) {
+                if (failSaves) throw IllegalStateException("Could not encrypt $token")
+                this.token = token
+            }
+
+            override fun wipe() {
+                token = null
+            }
+        }
+        val tokens = AccessTokens(fake.clientId, failing, fake.endpoints)
+        val client = GraphClient(tokens, fake.endpoints)
+        assertTrue(client.root(Cancellation()) is GraphResult.Success)
+        val kept = failing.token
+
+        failing.failSaves = true
+        val code = fake.authorisationCode("v", "com.rkeelan.rune://auth")
+        val result = tokens.redeem(code, "v", "com.rkeelan.rune://auth", Cancellation())
+        assertTrue(result is GraphResult.Failed)
+        val reason = (result as GraphResult.Failed).reason
+        assertTrue(reason.contains("IllegalStateException"))
+        assertFalse(reason.contains("encrypt") || reason.contains("refresh-"))
+        assertEquals(kept, failing.token)
+
+        // Neither the access token the sign-in brought nor the one held before it serves the next call, which refreshes with the
+        // refresh token the store still holds.
+        failing.failSaves = false
+        assertTrue(client.root(Cancellation()) is GraphResult.Success)
+        assertEquals(3, fake.tokenRequests.size)
+        assertEquals("refresh_token", fake.tokenRequests.last().form["grant_type"])
+        assertEquals(kept, fake.tokenRequests.last().form["refresh_token"])
+    }
+
+    @Test
     fun `a sign-in replaces the tokens a refresh in flight would have kept`() {
         val answer = release()
         fake.fail(FakeGraph.Fault.Stall(answer), matches = { isToken(it) && it.form["grant_type"] == "refresh_token" })

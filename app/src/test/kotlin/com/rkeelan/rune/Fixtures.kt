@@ -5,17 +5,22 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.graph.GraphEndpoints
+import com.rkeelan.rune.core.graph.TokenKey
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.Recents
+import com.rkeelan.rune.onedrive.OneDriveAccount
 import org.junit.rules.ExternalResource
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.TimeUnit
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 /** An executor that runs each task at once, on the calling thread, so that tests need not wait for one. */
 class InlineExecutor : AbstractExecutorService() {
@@ -118,3 +123,27 @@ class ComposeActivityRule : ExternalResource() {
         shadowOf(app.packageManager).addOrUpdateActivity(activity)
     }
 }
+
+/** An AES key made in software, as the Android Keystore would make one, which Robolectric lacks. */
+class SoftwareKey : TokenKey {
+    var current: SecretKey? = null
+
+    override fun key(): SecretKey = current ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { current = it }
+
+    override fun delete() {
+        current = null
+    }
+}
+
+/** Where nothing answers, so that a call to Graph or the token endpoint fails at once, offline. */
+val NOWHERE = GraphEndpoints("http://127.0.0.1:9", "http://127.0.0.1:9")
+
+/** The dev flavour's sign-in redirect, which the tests' build has. */
+const val REDIRECT = "${BuildConfig.APPLICATION_ID}://auth"
+
+/**
+ * The sign-in to OneDrive, with its refresh token in [dir] under [key], and Graph and the token endpoint at [endpoints]. It redeems
+ * codes on the calling thread, and leaves what the main thread runs to the test.
+ */
+fun testOneDrive(dir: File, endpoints: GraphEndpoints = NOWHERE, key: TokenKey = SoftwareKey()) =
+    OneDriveAccount(File(dir, "onedrive/refresh-token"), key, REDIRECT, endpoints, InlineExecutor(), Handler(Looper.getMainLooper()))

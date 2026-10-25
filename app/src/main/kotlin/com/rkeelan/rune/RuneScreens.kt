@@ -11,6 +11,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.editor.EditorView
+import com.rkeelan.rune.onedrive.OneDriveAccount
 
 /** What the screens ask the activity to do beyond changing screens. */
 class ScreenActions(
@@ -24,6 +25,8 @@ class ScreenActions(
     val createEditor: (Context) -> EditorView,
     /** Called as the editor view leaves the screen. */
     val editorReleased: (EditorView) -> Unit = {},
+    /** Opens Microsoft's sign-in page over the activity (see [OneDriveAccount.signIn]). */
+    val signIn: () -> Unit = {},
 )
 
 /**
@@ -31,7 +34,7 @@ class ScreenActions(
  * documents' files for changes made elsewhere, and going to the background writes their journals to storage.
  */
 @Composable
-fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, actions: ScreenActions) {
+fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, oneDrive: OneDriveAccount, actions: ScreenActions) {
     val interactions = LocalInteractions.current
     LifecycleEventEffect(Lifecycle.Event.ON_START) { documents.checkForChanges() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { documents.flushJournals() }
@@ -66,6 +69,6 @@ fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, 
             }
         }
 
-        Screen.Settings -> SettingsScreen(onBack = { navigation.back(from = screen) })
+        Screen.Settings -> SettingsScreen(oneDrive, onSignIn = actions.signIn, onBack = { navigation.back(from = screen) })
     }
 }

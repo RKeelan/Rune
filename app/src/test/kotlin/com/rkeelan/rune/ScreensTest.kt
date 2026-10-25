@@ -76,7 +76,7 @@ class ScreensTest {
                 reopen = { opened += it },
                 createEditor = { EditorView(it) },
             )
-        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, actions) } }
+        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, testOneDrive(dir), actions) } }
     }
 
     /** Documents as a new process makes them after Android killed one that had [name] open, with unsaved edits. */

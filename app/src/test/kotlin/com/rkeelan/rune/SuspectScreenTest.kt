@@ -88,7 +88,7 @@ class SuspectScreenTest {
     private fun show(screens: List<Screen>) {
         compose.runOnUiThread { navigation.reset(screens) }
         val actions = ScreenActions(open = {}, new = {}, reopen = {}, createEditor = { context -> EditorView(context).also { editor = it } })
-        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, Closing(documents), actions) } }
+        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, Closing(documents), testOneDrive(dir), actions) } }
     }
 
     private fun selection() = editor.position().let { it.selectionStart to it.selectionEnd }

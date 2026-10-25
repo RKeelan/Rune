@@ -1,0 +1,106 @@
+package com.rkeelan.rune
+
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import com.rkeelan.rune.core.graph.Cancellation
+import com.rkeelan.rune.core.graph.EncryptedTokenFile
+import com.rkeelan.rune.onedrive.OneDriveAccount
+import com.rkeelan.rune.onedrive.TokenEndpoint
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
+import java.io.File
+
+/** Settings' OneDrive row: Sign in or Sign out as the sign-in stands, and why the last sign-in failed. */
+@RunWith(RobolectricTestRunner::class)
+// Robolectric puts Conscrypt first among the security providers, and the JDK refuses to load a cipher from it.
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@Config(qualifiers = "w411dp-h891dp")
+class SettingsScreenTest {
+    @get:Rule(order = 0)
+    val declaresActivity = ComposeActivityRule()
+
+    @get:Rule(order = 1)
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @get:Rule(order = 2)
+    val folder = TemporaryFolder()
+
+    private val endpoint = TokenEndpoint()
+    private val key = SoftwareKey()
+    private lateinit var dir: File
+    private lateinit var tokenFile: File
+    private var signIns = 0
+
+    @Before
+    fun setUp() {
+        dir = folder.newFolder()
+        tokenFile = File(dir, "onedrive/refresh-token")
+    }
+
+    @After
+    fun tearDown() = endpoint.close()
+
+    private fun show(oneDrive: OneDriveAccount) {
+        compose.setContent { MaterialTheme { SettingsScreen(oneDrive, onSignIn = { signIns++ }, onBack = {}) } }
+    }
+
+    /** A sign-in that an earlier process kept, whose refresh token the endpoint never issued, and so refuses. */
+    private fun keptSignIn(): OneDriveAccount {
+        EncryptedTokenFile(tokenFile, key).save("refresh-kept")
+        return testOneDrive(dir, endpoint.endpoints, key)
+    }
+
+    @Test
+    fun `signed out, the row offers Sign in`() {
+        show(testOneDrive(dir, endpoint.endpoints, key))
+        compose.onNodeWithTag("onedrive-status").assertTextEquals("Not signed in")
+        compose.onNodeWithTag("sign-in").assertIsEnabled().performClick()
+        assertEquals(1, signIns)
+    }
+
+    @Test
+    fun `signed in, the row offers Sign out, which signs out at once`() {
+        show(keptSignIn())
+        compose.onNodeWithTag("onedrive-status").assertTextEquals("Signed in")
+        compose.onNodeWithTag("sign-out").performClick()
+        compose.onNodeWithTag("onedrive-status").assertTextEquals("Not signed in")
+        compose.onNodeWithTag("sign-in").assertIsEnabled()
+        assertFalse(tokenFile.exists())
+    }
+
+    @Test
+    fun `a sign-in Microsoft refuses on refreshing turns the row back to Sign in`() {
+        val oneDrive = keptSignIn()
+        show(oneDrive)
+        compose.onNodeWithTag("onedrive-status").assertTextEquals("Signed in")
+        // The endpoint refuses the kept token with invalid_grant.
+        oneDrive.graph.root(Cancellation())
+        compose.onNodeWithTag("onedrive-status").assertTextEquals("Not signed in")
+        compose.onNodeWithTag("sign-in").assertIsEnabled()
+        assertFalse(tokenFile.exists())
+    }
+
+    @Test
+    fun `the row says why the last sign-in failed`() {
+        val oneDrive = testOneDrive(dir, endpoint.endpoints, key)
+        show(oneDrive)
+        compose.onNodeWithTag("onedrive-problem").assertTextEquals("")
+        oneDrive.finishSignIn(Uri.parse("$REDIRECT?code=code-1&state=forged"))
+        compose.onNodeWithTag("onedrive-problem").assertTextEquals(OneDriveAccount.INTERRUPTED)
+    }
+}

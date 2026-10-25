@@ -60,7 +60,9 @@ class AccessTokens(
 
     /**
      * Exchanges the authorisation [code] from sign-in's redirect, with the PKCE [codeVerifier] and the [redirectUri] that asked
-     * for it, for the first tokens, and keeps them.
+     * for it, for the first tokens, and keeps them. It forgets the access token it held, and keeps the new one only once the
+     * store has saved the refresh token, so a store that fails leaves no access token in memory, and the next call goes by what
+     * the store holds.
      */
     fun redeem(code: String, codeVerifier: String, redirectUri: String, cancel: Cancellation): GraphResult<Unit> = graphResult {
         val form = mapOf(
@@ -74,14 +76,16 @@ class AccessTokens(
         val granted = request(form, cancel)
         val refreshToken = granted.refreshToken ?: throw UnreadableAnswerException("The sign-in gave no refresh token")
         synchronized(storeLock) {
+            forget()
+            try {
+                store.save(refreshToken)
+            } catch (e: Exception) {
+                throw asIOException(e, "Could not keep the sign-in")
+            }
             synchronized(lock) {
-                generation++
-                refreshing?.cancel?.cancel()
-                refreshing = null
                 access = granted.accessToken
                 expiresAt = expiry(granted)
             }
-            store.save(refreshToken)
         }
         GraphResult.Success(Unit)
     }
@@ -89,13 +93,18 @@ class AccessTokens(
     /** Forgets the access token and wipes the refresh token. */
     fun signOut() {
         synchronized(storeLock) {
-            synchronized(lock) {
-                generation++
-                refreshing?.cancel?.cancel()
-                refreshing = null
-                access = null
-            }
+            forget()
             store.wipe()
+        }
+    }
+
+    /** Forgets the access token, and ends any refresh in flight, which then keeps nothing it is given. */
+    private fun forget() {
+        synchronized(lock) {
+            generation++
+            refreshing?.cancel?.cancel()
+            refreshing = null
+            access = null
         }
     }
 
@@ -124,12 +133,8 @@ class AccessTokens(
     private fun runRefresh(refresh: Refresh) {
         try {
             refresh.token = refreshed(refresh)
-        } catch (e: IOException) {
-            if (!superseded(refresh)) refresh.failure = e
         } catch (e: Exception) {
-            // The store can throw anything, such as the Keystore's GeneralSecurityException, and its message could quote what it
-            // was given, so only its class is kept.
-            if (!superseded(refresh)) refresh.failure = IOException("Could not refresh the sign-in: ${e.javaClass.simpleName}")
+            if (!superseded(refresh)) refresh.failure = asIOException(e, "Could not refresh the sign-in")
         } finally {
             synchronized(lock) {
                 if (refreshing === refresh) refreshing = null
@@ -164,6 +169,12 @@ class AccessTokens(
         return granted.accessToken
     }
 
+    /**
+     * [e] as an IOException, which [graphResult] reports. The store can throw anything, such as the Keystore's
+     * GeneralSecurityException, and its message could quote what it was given, so of anything else only the class is kept.
+     */
+    private fun asIOException(e: Exception, what: String): IOException = e as? IOException ?: IOException("$what: ${e.javaClass.simpleName}")
+
     private fun superseded(refresh: Refresh): Boolean = synchronized(lock) { generation != refresh.generation }
 
     /** When to refresh an access token, a few minutes before it expires, so that a call seldom meets a 401. */
@@ -181,10 +192,12 @@ class AccessTokens(
     }
 
     private companion object {
-        const val SCOPE = "Files.ReadWrite offline_access"
         const val EXPIRY_MARGIN_MILLIS = 5 * 60 * 1000L
     }
 }
+
+/** What Rune asks for: its user's files, to read and write, and a refresh token, to keep reaching them. */
+internal const val SCOPE = "Files.ReadWrite offline_access"
 
 @Serializable
 internal class WireTokens(

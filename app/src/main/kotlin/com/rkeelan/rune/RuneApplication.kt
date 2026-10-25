@@ -4,10 +4,13 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import com.rkeelan.rune.core.ImeWindowPolicy
+import com.rkeelan.rune.core.graph.GraphEndpoints
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorView
+import com.rkeelan.rune.onedrive.KeystoreTokenKey
+import com.rkeelan.rune.onedrive.OneDriveAccount
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -15,6 +18,10 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Builds the app's objects by hand, and holds those that outlive an activity: the open documents above all. */
 class RuneApplication : Application() {
     lateinit var documents: Documents
+        private set
+
+    /** The sign-in to OneDrive, and the Graph client that goes by it. */
+    lateinit var oneDrive: OneDriveAccount
         private set
 
     /** The threads and storage the documents share. */
@@ -38,6 +45,14 @@ class RuneApplication : Application() {
         val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
         host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
+        oneDrive = OneDriveAccount(
+            tokenFile = File(filesDir, "onedrive/refresh-token"),
+            key = KeystoreTokenKey("onedrive-refresh-token"),
+            redirectUri = "${BuildConfig.APPLICATION_ID}://auth",
+            endpoints = GraphEndpoints(),
+            background = singleThread("onedrive"),
+            main = Handler(Looper.getMainLooper()),
+        )
         runeLog("application created (+${sinceProcessStart()} ms)")
     }
 

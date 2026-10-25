@@ -13,7 +13,9 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -139,6 +141,8 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
     private var clock = Instant.parse("2026-10-25T12:00:00Z")
     private val accessTokens = HashSet<String>()
     private val refreshTokens = HashSet<String>()
+
+    // Each code's S256 challenge and redirect URI.
     private val codes = HashMap<String, Pair<String, String>>()
     private var issued = 0
     private val downloads = HashMap<String, String>()
@@ -179,8 +183,14 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
     fun signIn(): String = synchronized(lock) { "refresh-${++issued}".also(refreshTokens::add) }
 
     /** An authorisation code, as sign-in's redirect brings, that the token endpoint exchanges with [verifier] and [redirectUri]. */
-    fun authorisationCode(verifier: String, redirectUri: String): String =
-        synchronized(lock) { "code-${++issued}".also { codes[it] = verifier to redirectUri } }
+    fun authorisationCode(verifier: String, redirectUri: String): String = authorisationCodeFor(s256(verifier), redirectUri)
+
+    /**
+     * An authorisation code issued for a sign-in that gave [challenge] as its S256 code challenge, as Microsoft's authorise endpoint
+     * issues one, which the token endpoint exchanges with the verifier whose challenge it is and with [redirectUri].
+     */
+    fun authorisationCodeFor(challenge: String, redirectUri: String): String =
+        synchronized(lock) { "code-${++issued}".also { codes[it] = challenge to redirectUri } }
 
     fun isRefreshTokenValid(token: String): Boolean = synchronized(lock) { token in refreshTokens }
 
@@ -486,7 +496,8 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
             "authorization_code" -> {
                 val expected = codes.remove(form["code"]) ?: return tokenError(400, "invalid_grant")
-                if (expected != (form["code_verifier"] to form["redirect_uri"])) return tokenError(400, "invalid_grant")
+                val verifier = form["code_verifier"] ?: return tokenError(400, "invalid_grant")
+                if (expected != (s256(verifier) to form["redirect_uri"])) return tokenError(400, "invalid_grant")
             }
 
             else -> return tokenError(400, "unsupported_grant_type")
@@ -549,6 +560,10 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
                 put("message", "The fake says $code")
             }
         }.toString().toByteArray()
+
+        /** RFC 7636's S256 challenge for [verifier], worked out here rather than by the code under test. */
+        fun s256(verifier: String): String =
+            Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
 
         /** Percent-decodes [s], in which `+` is a plus, as it is in a path. */
         fun decode(s: String): String = URLDecoder.decode(s.replace("+", "%2B"), Charsets.UTF_8)

@@ -5,11 +5,12 @@ import java.net.URISyntaxException
 import java.nio.file.Path
 
 /**
- * Where Graph and the sign-in's token endpoint are: Microsoft's, or a fake Graph server, which serves both at the same paths
- * as Microsoft's from an origin of its own.
+ * Where Graph and the sign-in's authorise and token endpoints are: Microsoft's, or a fake Graph server, which uses the same
+ * paths as Microsoft's from an origin of its own.
  */
 class GraphEndpoints(val graph: String = "https://graph.microsoft.com", val login: String = "https://login.microsoftonline.com") {
     internal val api: String get() = "$graph/v1.0"
+    internal val authorize: String get() = "$login/consumers/oauth2/v2.0/authorize"
     internal val token: String get() = "$login/consumers/oauth2/v2.0/token"
 }
 

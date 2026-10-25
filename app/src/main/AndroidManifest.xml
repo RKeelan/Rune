@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- For Microsoft Graph, and the sign-in's token endpoint. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".RuneApplication"
         android:allowBackup="false"
@@ -29,6 +32,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
                 <data android:mimeType="text/*" />
+            </intent-filter>
+            <!--
+                The redirect that ends a sign-in to OneDrive (see OneDriveAccount). Its scheme is the application ID, so that each
+                flavour has a redirect of its own. The activity is singleTask, so the redirect closes the Custom Tab above it.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${applicationId}" android:host="auth" />
             </intent-filter>
         </activity>
     </application>

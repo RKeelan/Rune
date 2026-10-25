@@ -62,13 +62,14 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 editorReleased = { view -> if (app.editor === view) app.editor = null },
+                signIn = { app.oneDrive.signIn(this) },
             )
         setContent {
             RuneTheme {
                 // Test tags become resource ids in uiautomator dumps, which validation scripts read.
                 Box(Modifier.semantics { testTagsAsResourceId = true }) {
                     CompositionLocalProvider(LocalInteractions provides interactions) {
-                        RuneScreens(navigation, documents, closing, actions)
+                        RuneScreens(navigation, documents, closing, app.oneDrive, actions)
                     }
                 }
             }
@@ -83,6 +84,13 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // A sign-in's redirect arrives in onNewIntent, before this. Returning here without one, as Back from the Custom Tab does,
+        // ends the sign-in, so that no later redirect can answer it.
+        app.oneDrive.abandonSignIn()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putSerializable(SCREENS, ArrayList(navigation.stack))
@@ -90,10 +98,17 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean = interactions.dispatching(ev) { super.dispatchTouchEvent(ev) }
 
-    /** Opens the file another app asked to show, or the dev flavour's launch extras name, with the editor over Home. */
+    /**
+     * Ends the sign-in with its redirect, or opens the file another app asked to show, or the dev flavour's launch extras name,
+     * with the editor over Home.
+     */
     private fun handle(intent: Intent) {
-        applyTuning(intent, app)
         val uri = intent.data
+        if (uri != null && app.oneDrive.isRedirect(uri)) {
+            app.oneDrive.finishSignIn(uri)
+            return
+        }
+        applyTuning(intent, app)
         if ((intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_EDIT) && uri != null) {
             keepAccess(uri)
             open(SafFile(this, uri), OpenAt.Start, fromHome = false)
