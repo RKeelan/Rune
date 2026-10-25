@@ -273,12 +273,10 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             } catch (e: IOException) {
                 failed(attempt, e)
                 return
-            } catch (e: SecurityException) {
-                // A grant that has lapsed, as one from another app's "Open with" does when the app restarts.
-                failed(attempt, e)
-                return
-            } catch (e: IllegalArgumentException) {
-                // A provider that no longer knows the document.
+            } catch (e: RuntimeException) {
+                // A provider can throw anything across Binder: a SecurityException for a grant that has lapsed, as one from another
+                // app's "Open with" does when the app restarts, an IllegalArgumentException for a document it no longer knows, or
+                // another of its own. Left uncaught on this thread, any of them would end the app.
                 failed(attempt, e)
                 return
             } finally {

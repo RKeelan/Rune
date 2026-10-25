@@ -178,6 +178,25 @@ class SavingTest {
     }
 
     @Test
+    fun `a save whose provider fails when asked for the file's stamp says the file is unchanged, and the next save goes ahead`() {
+        val documents = documents(copies = false)
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        slow.failStamps = true
+        notesDocument.save()
+        waitFor("the save to fail") { notesDocument.saveState is SaveState.Failed }
+
+        assertEquals(SaveState.Failed("Could not save notes.md, which is unchanged: the provider failed"), notesDocument.saveState)
+        assertEquals("hello\n", notes.readText())
+        assertTrue(notesDocument.dirty)
+        slow.failStamps = false
+        saveAndWait(notesDocument)
+        assertEquals("hello world\n", notes.readText())
+        assertFalse(notesDocument.dirty)
+    }
+
+    @Test
     fun `a save cancelled while it copies leaves the document unsaved, even undone to the version last saved, until a save finishes`() {
         val documents = documents()
         val slow = slow()

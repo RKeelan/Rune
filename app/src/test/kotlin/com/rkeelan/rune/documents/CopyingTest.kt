@@ -271,6 +271,20 @@ class CopyingTest {
     }
 
     @Test
+    fun `a copy whose provider fails when asked for the file's stamp is discarded, and the document goes on reading the file`() {
+        val documents = threaded()
+        val large = slowReads(largeFile())
+        val document = openAndWait(documents, large)
+        waitFor("the copy to read the file") { large.waitingReads.get() > 0 }
+        large.failStamps = true
+        large.answer()
+
+        waitFor("the copy to stop") { opens.activeCount == 0 && copies(large.key).isEmpty() }
+        assertTrue(document.readsFile)
+        assertFalse("failing to give the stamp is no sign that the file has changed", document.changedOnDisk)
+    }
+
+    @Test
     fun `a save cancels the copy, which leaves nothing behind and is never recorded`() {
         val documents = threaded()
         val large = slowReads(largeFile())

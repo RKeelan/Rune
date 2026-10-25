@@ -712,6 +712,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 if (written) file.stamp(attempt.signal) else null
             } catch (_: OperationCanceledException) {
                 null
+            } catch (e: Exception) {
+                // A provider can throw anything across Binder, and an exception left uncaught on this thread would end the app.
+                // Without the stamp the copy cannot be checked against the file, so it is discarded, and the document goes on reading
+                // the file, as one too large to copy does. Failing to ask is no sign that the file has changed.
+                runeLog("copy of $name discarded: could not ask for the file's stamp: $e")
+                discardCopy(attempt)
+                return
             }
         if (!written || attempt.isCancelled) {
             discardCopy(attempt)
@@ -819,6 +826,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                     file.stamp(attempt.signal)
                 } catch (_: OperationCanceledException) {
                     // Cancel has said what became of the file.
+                    return@execute
+                } catch (e: Exception) {
+                    // A provider can throw anything across Binder, and an exception left uncaught on this thread would end the app.
+                    // Nothing has been written yet.
+                    runeLog("save failed: $name: could not ask for the file's stamp: $e")
+                    failed(attempt, "Could not save ${file.name}, which is unchanged: ${e.message ?: e::class.java.simpleName}")
                     return@execute
                 }
             val changed = !overwrite && before != null && now != null && before.differsFrom(now)

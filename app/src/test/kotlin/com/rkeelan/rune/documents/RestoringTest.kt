@@ -6,6 +6,7 @@ import android.os.Looper
 import com.rkeelan.rune.InlineExecutor
 import com.rkeelan.rune.QueuedExecutor
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.testDocuments
 import org.junit.Assert.assertEquals
@@ -281,6 +282,36 @@ class RestoringTest {
         val reopened = open(documents, file)
         assertEquals("Renamed.md", reopened.name)
         assertEquals(listOf("Renamed.md"), documents.recents.files.map { it.name })
+    }
+
+    @Test
+    fun `a provider that throws when asked for the file, its stamp, or its name fails the open with what it said, and the journal stays`() {
+        // Not copied on opening, so that replaying the journal reads the file.
+        edit(testDocuments(dir, copyLimit = 0), notes)
+        val (documents, root) = afterKill()
+        for (call in listOf("open", "stamp", "describe")) {
+            val failing =
+                object : DocumentFile by PathFile(notes) {
+                    private fun fail(asked: String) {
+                        if (asked == call) throw IllegalStateException("the provider failed to $call")
+                    }
+
+                    override fun open(cancel: CancellationSignal?): ByteSource = PathFile(notes).also { fail("open") }.open(cancel)
+
+                    override fun stamp(cancel: CancellationSignal?): FileStamp? = PathFile(notes).also { fail("stamp") }.stamp(cancel)
+
+                    override fun describe(cancel: CancellationSignal?) = fail("describe")
+                }
+
+            // The open runs on this thread here, so an exception left uncaught on it would fail the test.
+            documents.open(failing) {}
+            main.idle()
+            assertEquals(call, "Could not open notes.md: the provider failed to $call", documents.error)
+            assertEquals(call, listOf(notes.path), documents.restored.map { it.key })
+            assertTrue(call, Journal.exists(journalDirectory(root, notes.path).toPath()))
+        }
+
+        assertEquals("opened again, it has its edits", "edited hello\n", text(open(documents, PathFile(notes))))
     }
 
     @Test

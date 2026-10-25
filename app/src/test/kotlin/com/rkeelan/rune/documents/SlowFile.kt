@@ -27,7 +27,8 @@ import kotlin.concurrent.withLock
  * Once the file is open, [hangStamps], [hangWriteOpens], and [hangWrites] make asking for its stamp, opening it for writing, and
  * each write wait until [answer] as well. If [honoursCancel], a wait that is cancelled gives up at once, as a provider honouring
  * the cancellation signal does; a write never gives up. If [writesWhole], a write goes to a file beside it, renamed over it once
- * the write is closed, so that one that stops part way leaves the file as it was.
+ * the write is closed, so that one that stops part way leaves the file as it was. Once [failStamps] is set, asking for the stamp
+ * throws [IllegalStateException], as a provider can throw anything across Binder.
  */
 class SlowFile(
     private val file: File,
@@ -67,6 +68,9 @@ class SlowFile(
     @Volatile
     var hangWrites = false
 
+    @Volatile
+    var failStamps = false
+
     /** Whether Rune's access to write the file has lapsed, as a temporary grant's does when the app that gave it restarts. */
     @Volatile
     var writeAccessLapsed = false
@@ -100,6 +104,7 @@ class SlowFile(
     }
 
     override fun stamp(cancel: CancellationSignal?): FileStamp {
+        if (failStamps) throw IllegalStateException("the provider failed")
         if (hangStamps || (hangStampsAfterWriting && written)) {
             waitingStamps.incrementAndGet()
             await(cancel)
