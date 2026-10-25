@@ -3,6 +3,7 @@ package com.rkeelan.rune
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import com.rkeelan.rune.documents.DocumentFile
 import java.util.Locale
 
@@ -16,6 +17,8 @@ import java.util.Locale
  * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd cursor --el offset 1234
  * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd type --es text "hello world"
  * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd flush
+ * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd graph --es origin http://10.0.2.2:18787
+ * adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd graph
  * ```
  *
  * - `open`: opens `path` or `uri` at `offset` or `line`, as the launch extras do (see [launchFile]), and shows it once it is open.
@@ -23,6 +26,12 @@ import java.util.Locale
  *   page is not yet read is asked for, and the reply says to send the command again.
  * - `type`: types `text` through the keyboard's connection, as a keyboard's commitText does.
  * - `flush`: writes to storage the journals of the open documents that have been edited, and waits for them.
+ * - `graph`: points the sign-in and Graph at the fake Graph server at `origin`, which `./gradlew :core:fakeGraph` runs on the PC
+ *   (see README.md), or back at Microsoft's without it, until the process ends. The fake's refresh token is kept in a file and
+ *   under a Keystore key of its own, so a token Microsoft issued never goes to the fake, and Microsoft's sign-in is kept
+ *   meanwhile. Pointing anywhere else first deletes the fake's sign-in, with its file and key (see [RuneApplication.useGraph]).
+ *   Android counts 10.0.2.2 as the local network, which Rune reaches only once granted `ACCESS_LOCAL_NETWORK`, and the reply
+ *   says so if it has not been.
  * - `dump`: the open documents, those restored from an earlier process's journals, the journals kept because they could not be
  *   replayed, the editor's version, selection, keyboard window, highlighting, and the text around the cursor, and the directories
  *   that hold journals, with each file in them and its size.
@@ -91,6 +100,15 @@ class DebugReceiver : BroadcastReceiver() {
             "flushed ${edited.size} journals"
         }
 
+        "graph" -> {
+            val origin = intent.getStringExtra("origin")
+            if (origin != null && !ORIGIN.matches(origin)) return "graph needs an origin such as http://10.0.2.2:18787, or none for Microsoft's"
+            app.useGraph(origin)
+            val reply = "Graph is ${origin ?: "Microsoft's"}, and ${if (app.oneDrive.signedIn) "signed in" else "not signed in"}"
+            if (origin == null || app.checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) return reply
+            "$reply. Rune cannot reach the fake until granted the local network: adb shell pm grant ${app.packageName} $LOCAL_NETWORK"
+        }
+
         "dump" -> buildString {
             for (document in app.documents.open) {
                 append("document ${document.name}: dirty=${document.dirty} changedOnDisk=${document.changedOnDisk} ")
@@ -111,6 +129,13 @@ class DebugReceiver : BroadcastReceiver() {
             )
         }
 
-        else -> "unknown command \"$command\"; the commands are open, cursor, type, flush, and dump"
+        else -> "unknown command \"$command\"; the commands are open, cursor, type, flush, graph, and dump"
+    }
+
+    private companion object {
+        /** A scheme, a host, and perhaps a port, with no path. */
+        val ORIGIN = Regex("https?://[^/?#]+")
+
+        const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

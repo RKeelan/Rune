@@ -36,7 +36,7 @@ private fun OneDriveRow(oneDrive: OneDriveAccount, onSignIn: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("OneDrive", style = MaterialTheme.typography.bodyLarge)
+                Text(oneDrive.name, Modifier.testTag("onedrive-name"), style = MaterialTheme.typography.bodyLarge)
                 Text(
                     when {
                         oneDrive.signingIn -> "Signing in…"

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The dev flavour may speak plain HTTP to the PC alone, at 10.0.2.2 from the emulator, where the fake Graph server runs (see
+    README.md). Everything else, and the prod flavour, which has no network security config, is HTTPS only.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

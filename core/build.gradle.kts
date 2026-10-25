@@ -36,6 +36,14 @@ tasks.test {
     systemProperty("http.keepAlive", "false")
 }
 
+// Runs the fake Graph server from the tests on the PC, for the dev flavour on the emulator (see README.md and FakeGraphServer.kt).
+tasks.register<JavaExec>("fakeGraph") {
+    description = "Runs the fake Graph server on the loopback address, port 18787 or -Pport, for the dev flavour on the emulator."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "com.rkeelan.rune.core.graph.FakeGraphServerKt"
+    args(providers.gradleProperty("port").orElse("18787").get())
+}
+
 dependencies {
     implementation(libs.kotlinx.serialization.json)
 

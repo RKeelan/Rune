@@ -145,5 +145,5 @@ const val REDIRECT = "${BuildConfig.APPLICATION_ID}://auth"
  * The sign-in to OneDrive, with its refresh token in [dir] under [key], and Graph and the token endpoint at [endpoints]. It redeems
  * codes on the calling thread, and leaves what the main thread runs to the test.
  */
-fun testOneDrive(dir: File, endpoints: GraphEndpoints = NOWHERE, key: TokenKey = SoftwareKey()) =
-    OneDriveAccount(File(dir, "onedrive/refresh-token"), key, REDIRECT, endpoints, InlineExecutor(), Handler(Looper.getMainLooper()))
+fun testOneDrive(dir: File, endpoints: GraphEndpoints = NOWHERE, key: TokenKey = SoftwareKey(), name: String = "OneDrive") =
+    OneDriveAccount(File(dir, "onedrive/refresh-token"), key, REDIRECT, endpoints, InlineExecutor(), Handler(Looper.getMainLooper()), name)

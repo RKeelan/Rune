@@ -3,6 +3,9 @@ package com.rkeelan.rune
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.core.graph.GraphEndpoints
 import com.rkeelan.rune.documents.DocumentHost
@@ -12,6 +15,7 @@ import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.KeystoreTokenKey
 import com.rkeelan.rune.onedrive.OneDriveAccount
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -20,9 +24,16 @@ class RuneApplication : Application() {
     lateinit var documents: Documents
         private set
 
-    /** The sign-in to OneDrive, and the Graph client that goes by it. */
-    lateinit var oneDrive: OneDriveAccount
-        private set
+    // Snapshot state, so that the screens follow the dev flavour's debug receiver when it points the sign-in elsewhere.
+    private var account: OneDriveAccount? by mutableStateOf(null)
+
+    /** The sign-in to OneDrive, and the Graph client that goes by it: Microsoft's, or a fake Graph server's (see [useGraph]). */
+    val oneDrive: OneDriveAccount get() = checkNotNull(account) { "The application has not been created" }
+
+    // The origin of the fake Graph server that the sign-in goes to, if not Microsoft's.
+    private var fakeGraph: String? = null
+
+    private lateinit var oneDriveThread: ExecutorService
 
     /** The threads and storage the documents share. */
     lateinit var host: DocumentHost
@@ -45,16 +56,61 @@ class RuneApplication : Application() {
         val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
         host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
-        oneDrive = OneDriveAccount(
-            tokenFile = File(filesDir, "onedrive/refresh-token"),
-            key = KeystoreTokenKey("onedrive-refresh-token"),
-            redirectUri = "${BuildConfig.APPLICATION_ID}://auth",
-            endpoints = GraphEndpoints(),
-            background = singleThread("onedrive"),
-            main = Handler(Looper.getMainLooper()),
-        )
+        oneDriveThread = singleThread("onedrive")
+        account = oneDriveAt(null)
         runeLog("application created (+${sinceProcessStart()} ms)")
     }
 
+    /**
+     * Points the sign-in and Graph at the fake Graph server at [fake], an origin such as `http://10.0.2.2:18787`, or back at
+     * Microsoft's if it is null. Only the dev flavour's debug receiver calls this, and only the dev flavour may reach the fake,
+     * since only it allows plain HTTP, to 10.0.2.2 alone. The choice lasts until the process ends.
+     *
+     * The fake's refresh token is kept in a file and under a Keystore key of its own, so a token Microsoft issued is never sent to
+     * it, and Microsoft's sign-in is kept meanwhile. Pointing anywhere else first deletes the fake's sign-in, with its file and
+     * its key. Either way a sign-in in progress is dropped.
+     */
+    fun useGraph(fake: String?) {
+        if (fake == fakeGraph) return
+        val previous = oneDrive
+        previous.abandonSignIn()
+        if (fakeGraph != null) {
+            val place = TokenPlace.of(filesDir, fakeGraph)
+            previous.tokens.signOut()
+            KeystoreTokenKey(place.alias).delete()
+            place.file.parentFile?.delete()
+        }
+        fakeGraph = fake
+        account = oneDriveAt(fake)
+        runeLog("Graph is ${fake ?: "Microsoft's"}")
+    }
+
+    private fun oneDriveAt(fake: String?): OneDriveAccount {
+        val place = TokenPlace.of(filesDir, fake)
+        return OneDriveAccount(
+            tokenFile = place.file,
+            key = KeystoreTokenKey(place.alias),
+            redirectUri = "${BuildConfig.APPLICATION_ID}://auth",
+            endpoints = if (fake == null) GraphEndpoints() else GraphEndpoints(fake, fake),
+            background = oneDriveThread,
+            main = Handler(Looper.getMainLooper()),
+            name = if (fake == null) "OneDrive" else "Fake OneDrive at $fake",
+        )
+    }
+
     private fun singleThread(name: String) = Executors.newSingleThreadExecutor { Thread(it, name).apply { isDaemon = true } }
+}
+
+/**
+ * Where a sign-in keeps its refresh token: [file], encrypted under the Keystore key [alias]. Microsoft's and a fake Graph
+ * server's are kept apart, so a token Microsoft issued is never read by a sign-in that sends it to the fake.
+ */
+internal class TokenPlace(val file: File, val alias: String) {
+    companion object {
+        /** Where the sign-in to the fake Graph server at [fake], or to Microsoft's if it is null, keeps its refresh token. */
+        fun of(filesDir: File, fake: String?): TokenPlace = when (fake) {
+            null -> TokenPlace(File(filesDir, "onedrive/refresh-token"), "onedrive-refresh-token")
+            else -> TokenPlace(File(filesDir, "fake-graph/refresh-token"), "fake-graph-refresh-token")
+        }
+    }
 }

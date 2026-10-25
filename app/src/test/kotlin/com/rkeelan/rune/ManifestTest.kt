@@ -4,15 +4,21 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.xmlpull.v1.XmlPullParser
+import java.io.File
 
-/** What the manifest promises the sign-in: the redirect reaches the activity, Graph can be reached, and nothing is backed up. */
+/**
+ * What the manifest promises the sign-in: the redirect reaches the activity, Graph can be reached over HTTPS, and plain HTTP only
+ * by the dev flavour, to the fake Graph server, and nothing is backed up.
+ */
 @RunWith(RobolectricTestRunner::class)
 class ManifestTest {
     private val context = RuntimeEnvironment.getApplication()
@@ -60,5 +66,40 @@ class ManifestTest {
             "root", "file", "database", "sharedpref", "external", "device_root", "device_file", "device_database", "device_sharedpref",
         )
         assertEquals(mapOf("cloud-backup" to every, "device-transfer" to every), excluded)
+    }
+
+    @Test
+    fun `the dev flavour may speak plain HTTP to 10_0_2_2 alone`() {
+        assertTrue(File("src/dev/AndroidManifest.xml").readText().contains("android:networkSecurityConfig=\"@xml/network_security_config\""))
+        val parser = context.resources.getXml(R.xml.network_security_config)
+        val seen = ArrayList<String>()
+        while (parser.next() != XmlPullParser.END_DOCUMENT) {
+            when (parser.eventType) {
+                XmlPullParser.START_TAG -> seen += when (parser.name) {
+                    "network-security-config" -> "config"
+                    "base-config", "domain-config" -> "${parser.name} cleartext=${parser.getAttributeValue(null, "cleartextTrafficPermitted")}"
+                    "domain" -> "domain subdomains=${parser.getAttributeValue(null, "includeSubdomains")}"
+                    else -> throw AssertionError("Unexpected <${parser.name}>")
+                }
+
+                XmlPullParser.TEXT -> if (parser.text.isNotBlank()) seen += parser.text.trim()
+            }
+        }
+        assertEquals(listOf("config", "base-config cleartext=false", "domain-config cleartext=true", "domain subdomains=false", "10.0.2.2"), seen)
+    }
+
+    @Test
+    fun `every other flavour and build type speaks HTTPS alone, and never to the local network`() {
+        // Since Android 9, an app with no network security config allowing it cannot speak plain HTTP.
+        assertTrue(context.applicationInfo.targetSdkVersion >= Build.VERSION_CODES.P)
+        val sets = File("src").listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith("dev") && !it.name.startsWith("test") }
+        assertTrue(sets.any { it.name == "main" })
+        for (set in sets) {
+            val manifest = File(set, "AndroidManifest.xml").takeIf { it.exists() }?.readText().orEmpty()
+            for (forbidden in listOf("networkSecurityConfig", "usesCleartextTraffic", "ACCESS_LOCAL_NETWORK")) {
+                assertFalse("${set.name} has $forbidden", manifest.contains(forbidden))
+            }
+            assertFalse(set.name, File(set, "res/xml/network_security_config.xml").exists())
+        }
     }
 }

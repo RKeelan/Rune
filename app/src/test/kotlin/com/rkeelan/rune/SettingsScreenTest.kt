@@ -96,6 +96,12 @@ class SettingsScreenTest {
     }
 
     @Test
+    fun `the row names the Graph it signs in to`() {
+        show(testOneDrive(dir, endpoint.endpoints, key, name = "Fake OneDrive at http://10.0.2.2:18787"))
+        compose.onNodeWithTag("onedrive-name").assertTextEquals("Fake OneDrive at http://10.0.2.2:18787")
+    }
+
+    @Test
     fun `the row says why the last sign-in failed`() {
         val oneDrive = testOneDrive(dir, endpoint.endpoints, key)
         show(oneDrive)

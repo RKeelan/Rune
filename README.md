@@ -31,6 +31,17 @@ $env:ANDROID_SERIAL = "emulator-5554"
 
 `installProdRelease` installs the prod flavour. To open files by path in the dev flavour, grant it storage access with `adb shell appops set com.rkeelan.rune.dev MANAGE_EXTERNAL_STORAGE allow`.
 
+## A fake OneDrive
+
+`./gradlew :core:fakeGraph` runs a fake of Microsoft Graph and its sign-in on the PC, at port 18787 (`-Pport=` for another), with a small drive of folders and files. It listens on the loopback address only, which the emulator reaches at `10.0.2.2`, and prints each request it is sent. Point the dev flavour at it, and back at Microsoft's, with the debug receiver:
+
+```powershell
+adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd graph --es origin http://10.0.2.2:18787
+adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd graph
+```
+
+Android counts `10.0.2.2` as the local network, which an app reaches only with a permission. Grant it to Rune once after installing, with `adb shell pm grant com.rkeelan.rune.dev android.permission.ACCESS_LOCAL_NETWORK`, and allow Chrome when it asks. Settings then names the fake in place of OneDrive. Sign in there, and tap Sign in on the fake's page. The choice lasts until Rune's process ends, so send the command again after installing or restarting the app. The fake's sign-in is kept apart from Microsoft's, so no real token reaches it, and pointing back at Microsoft deletes it. Only `dev` may reach the fake, since only it allows plain HTTP, and only to `10.0.2.2`. Stop the Gradle task to stop the fake.
+
 ## Scripts
 
 `scripts/` drives the emulator or the phone over adb, and each script's header describes its use.

@@ -13,6 +13,7 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
@@ -23,9 +24,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * A fake of Microsoft Graph and of the `consumers` token endpoint, serving one personal drive held in memory at the same paths
- * as Microsoft's, from [origin]. It listens on [address], by default the loopback address and a free port; the emulator reaches
- * the PC's loopback address at 10.0.2.2.
+ * A fake of Microsoft Graph and of the `consumers` authority's sign-in, serving one personal drive held in memory at the same
+ * paths as Microsoft's, from [origin]. It listens on [address], by default the loopback address and a free port, and accepts the
+ * app registered as [clientId], with the redirect URIs in [redirectUris]. It gives its own address as its origin, in the URLs it
+ * hands out, unless given [advertisedOrigin], since the emulator reaches the PC's loopback address at 10.0.2.2 (see
+ * `FakeGraphServer.kt`).
+ *
+ * Its authorise endpoint serves a page with Sign in and Decline, rather than redirecting at once, because a browser may refuse
+ * to hand a redirect to an app unless a tap led to it. Sign in issues a code bound to the request's S256 challenge, which the
+ * token endpoint exchanges only with the verifier whose challenge it is.
  *
  * It answers as Graph's documentation says Graph does, and stricter where that catches more: a refresh token it has accepted
  * once is refused, so a client that keeps an old one fails. Its drive gives IDs as Graph has: item IDs start with the drive's ID
@@ -40,8 +47,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A test can make the next requests that match fail, stall, or lose their answer (see [Fault] and [fail]), and reads what was
  * asked of it in [requests]. Its tokens are labels such as `access-1`, not credentials.
  */
-class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLoopbackAddress(), 0)) : Closeable {
-    val clientId = "fake-client"
+class FakeGraph(
+    address: InetSocketAddress = InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+    val clientId: String = "fake-client",
+    private val advertisedOrigin: String? = null,
+) : Closeable {
+    /** The redirect URIs registered for the app, as they are for Rune's: each flavour's application ID as the scheme. */
+    val redirectUris = setOf("com.rkeelan.rune://auth", "com.rkeelan.rune.dev://auth")
 
     /** The drive's ID as its item IDs start with it, and its 16 digits in lower case, as the key holds it. */
     val driveId = "0ABCDEF123456789"
@@ -52,7 +64,7 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
     private val server: HttpServer = HttpServer.create(address, 0)
 
-    val origin: String get() = "http://${server.address.address.hostAddress}:${server.address.port}"
+    val origin: String get() = advertisedOrigin ?: "http://${server.address.address.hostAddress}:${server.address.port}"
     val endpoints: GraphEndpoints get() = GraphEndpoints(origin, origin)
 
     /** The most items a page of a listing holds, whatever the client asks for. */
@@ -89,8 +101,16 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
         fun header(name: String): String? = headers[name.lowercase()]
     }
 
-    /** What has been asked of the fake, in order. */
+    /** What has been asked of the fake, in order, while [recording]. */
     val requests: MutableList<Recorded> = Collections.synchronizedList(ArrayList())
+
+    /** Whether [requests] records what is asked, which a fake that runs for long turns off, since it would keep every upload. */
+    @Volatile
+    var recording = true
+
+    /** Told of each request as it arrives. */
+    @Volatile
+    var onRequest: (Recorded) -> Unit = {}
 
     val tokenRequests: List<Recorded> get() = synchronized(requests) { requests.filter { it.path == TOKEN_PATH } }
     val graphRequests: List<Recorded> get() = synchronized(requests) { requests.filter { it.path.startsWith("/v1.0/") } }
@@ -250,7 +270,8 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
                 exchange.requestHeaders.entries.associate { (name, values) -> name.lowercase() to values.first() },
                 exchange.requestBody.readAllBytes(),
             )
-            requests += recorded
+            if (recording) requests += recorded
+            onRequest(recorded)
             val fault = takeFault(recorded)
             when (fault) {
                 is Fault.Drop -> return exchange.close()
@@ -319,6 +340,13 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
     private fun route(request: Recorded): Answer {
         if (request.path == TOKEN_PATH && request.method == "POST") return token(request.form)
+        if (request.method == "GET") {
+            when (request.path) {
+                AUTHORIZE_PATH -> return authorize(request.query)
+                "$AUTHORIZE_PATH/approve" -> return approve(request.query)
+                "$AUTHORIZE_PATH/decline" -> return decline(request.query)
+            }
+        }
         // A pre-authenticated URL takes no access token.
         if (request.path.startsWith("/download/") || request.path.startsWith("/upload/")) {
             if (request.header("Authorization") != null) return Answer(401, graphError("unauthenticated"))
@@ -485,6 +513,64 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
         return Answer(206, content.copyOfRange(start.toInt(), content.size), headers, "application/octet-stream")
     }
 
+    /**
+     * The sign-in page for an authorise request, or an error. As at Microsoft's, a request whose app or redirect URI is not
+     * registered gets an error page, since its redirect URI cannot be trusted, and any other mistake is sent to the redirect URI
+     * as an error.
+     */
+    private fun authorize(query: Map<String, String>): Answer {
+        refusal(query)?.let { return it }
+        // Each button sends the request on again, from fields that hold its parameters.
+        val fields = query.entries.joinToString("") { (name, value) -> "<input type='hidden' name='${html(name)}' value='${html(value)}'>" }
+        val page = """
+            <!doctype html>
+            <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Fake OneDrive</title>
+            <style>body{font:18px sans-serif;margin:2em}button{font-size:1.2em;padding:.8em;margin:.5em 0;width:100%}</style>
+            </head><body>
+            <h1>Fake OneDrive</h1>
+            <p>Signs in to the fake drive. Nothing here is Microsoft's.</p>
+            <form action="$AUTHORIZE_PATH/approve" method="get">$fields<button>Sign in</button></form>
+            <form action="$AUTHORIZE_PATH/decline" method="get">$fields<button>Decline</button></form>
+            </body></html>
+        """.trimIndent()
+        return Answer(200, page.toByteArray(), contentType = "text/html; charset=utf-8")
+    }
+
+    /** Sign in on the page: a code bound to the request's challenge and redirect URI, sent to the redirect URI. */
+    private fun approve(query: Map<String, String>): Answer {
+        refusal(query)?.let { return it }
+        val redirectUri = query.getValue("redirect_uri")
+        return redirect(redirectUri, query, "code" to authorisationCodeFor(query.getValue("code_challenge"), redirectUri))
+    }
+
+    /** Decline on the page, which Microsoft answers with `access_denied`. */
+    private fun decline(query: Map<String, String>): Answer {
+        refusal(query)?.let { return it }
+        return redirect(query.getValue("redirect_uri"), query, "error" to "access_denied")
+    }
+
+    /** Why the fake will not sign in for [query], as an error page or a redirect with an error, or null if it will. */
+    private fun refusal(query: Map<String, String>): Answer? {
+        if (query["client_id"] != clientId) return errorPage("unauthorized_client: the app is not registered")
+        val redirectUri = query["redirect_uri"]
+        if (redirectUri == null || redirectUri !in redirectUris) return errorPage("invalid_request: the redirect_uri is not registered for the app")
+        val scope = query["scope"].orEmpty().split(' ')
+        val valid = query["response_type"] == "code" && query["code_challenge_method"] == "S256" &&
+            query["code_challenge"].orEmpty().matches(CHALLENGE) && "Files.ReadWrite" in scope && "offline_access" in scope
+        return if (valid) null else redirect(redirectUri, query, "error" to "invalid_request")
+    }
+
+    /** Sends the browser to [redirectUri] with [parameters] and the request's `state`. */
+    private fun redirect(redirectUri: String, query: Map<String, String>, vararg parameters: Pair<String, String>): Answer {
+        val all = parameters.toList() + listOfNotNull(query["state"]?.let { "state" to it })
+        val location = redirectUri + "?" + all.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, Charsets.UTF_8)}" }
+        return Answer(302, headers = mapOf("Location" to location))
+    }
+
+    private fun errorPage(message: String) =
+        Answer(400, "<!doctype html><title>Sign-in error</title><p>${html(message)}</p>".toByteArray(), contentType = "text/html; charset=utf-8")
+
     private fun token(form: Map<String, String>): Answer = synchronized(lock) {
         if (form["client_id"] != clientId) return tokenError(401, "invalid_client")
         when (form["grant_type"]) {
@@ -546,6 +632,10 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
     private companion object {
         const val TOKEN_PATH = "/consumers/oauth2/v2.0/token"
+        const val AUTHORIZE_PATH = "/consumers/oauth2/v2.0/authorize"
+
+        /** An S256 challenge: a SHA-256 in base64url, without padding. */
+        val CHALLENGE = Regex("[A-Za-z0-9_-]{43}")
 
         val CREATE = Regex("/drives/([^/]+)/items/([^/:]+):/([^/]+):/content")
         val SESSION = Regex("/drives/([^/]+)/items/([^/:]+)/createUploadSession")
@@ -564,6 +654,9 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
         /** RFC 7636's S256 challenge for [verifier], worked out here rather than by the code under test. */
         fun s256(verifier: String): String =
             Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
+
+        /** [text] escaped for HTML, in text or in an attribute in either kind of quotes. */
+        fun html(text: String): String = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 
         /** Percent-decodes [s], in which `+` is a plus, as it is in a path. */
         fun decode(s: String): String = URLDecoder.decode(s.replace("+", "%2B"), Charsets.UTF_8)

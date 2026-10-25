@@ -10,7 +10,14 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
-    <application>
+    <!--
+        Reaches the fake Graph server on the PC at 10.0.2.2, which Android counts as the local network, once granted with
+        `adb shell pm grant com.rkeelan.rune.dev android.permission.ACCESS_LOCAL_NETWORK`.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
+    <!-- Plain HTTP to the fake Graph server on the PC, and to nothing else (see network_security_config.xml). -->
+    <application android:networkSecurityConfig="@xml/network_security_config">
         <!--
             Debug commands over adb (see DebugReceiver). adb's shell reaches only exported receivers, so this one is exported,
             but only senders holding DUMP, which the shell has and ordinary apps cannot get, may send to it.

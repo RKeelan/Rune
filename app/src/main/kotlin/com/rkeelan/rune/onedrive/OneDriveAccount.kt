@@ -42,6 +42,8 @@ class OneDriveAccount(
     private val endpoints: GraphEndpoints,
     private val background: Executor,
     private val main: Handler,
+    /** What Settings calls it: "OneDrive", or a fake Graph server's name. */
+    val name: String = "OneDrive",
 ) {
     private val store: EncryptedTokenFile = EncryptedTokenFile(tokenFile, key) { held -> main.post { signedIn = held } }
 
