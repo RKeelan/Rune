@@ -173,7 +173,7 @@ class AccessTokens(
     private fun request(form: Map<String, String>, cancel: Cancellation): WireTokens {
         val body = form.entries.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, Charsets.UTF_8)}" }.toByteArray()
         val headers = mapOf("Content-Type" to "application/x-www-form-urlencoded", "Accept" to "application/json")
-        val response = http.sendThrottled("POST", endpoints.token, headers, body, cancel)
+        val response = http.sendThrottled("POST", endpoints.token, headers, RequestBody.of(body), cancel)
         if (response.isSuccess) return decode<WireTokens>(response.body)
         val error = errorCode(response.body)
         if (response.status in 400..401 && (error == "invalid_grant" || error == "interaction_required")) throw SignInNeededException()

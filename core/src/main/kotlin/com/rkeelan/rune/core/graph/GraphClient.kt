@@ -2,6 +2,7 @@ package com.rkeelan.rune.core.graph
 
 import java.net.URI
 import java.net.URISyntaxException
+import java.nio.file.Path
 
 /**
  * Where Graph and the sign-in's token endpoint are: Microsoft's, or a fake Graph server, which serves both at the same paths
@@ -18,7 +19,7 @@ class GraphEndpoints(val graph: String = "https://graph.microsoft.com", val logi
  * or a 503 is sent again once the wait its `Retry-After` asks for has passed.
  */
 class GraphClient(private val tokens: AccessTokens, private val endpoints: GraphEndpoints = GraphEndpoints(), timeouts: GraphTimeouts = GraphTimeouts()) {
-    private val http = Http(timeouts)
+    internal val http = Http(timeouts)
 
     /** The drive's root folder. */
     fun root(cancel: Cancellation): GraphResult<GraphItem> = graphResult {
@@ -52,16 +53,45 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
      */
     fun createEmptyFile(folder: ItemRef, name: String, cancel: Cancellation): GraphResult<GraphItem> = graphResult {
         val url = "${itemUrl(folder)}:/${encodeSegment(name)}:/content?@microsoft.graph.conflictBehavior=fail"
-        GraphResult.Success(decode<WireItem>(call("PUT", url, cancel, ByteArray(0), "text/plain").body).toItem(folder.driveId))
+        GraphResult.Success(decode<WireItem>(call("PUT", url, cancel, RequestBody.of(ByteArray(0)), "text/plain").body).toItem(folder.driveId))
     }
 
-    private fun itemUrl(ref: ItemRef) = "${endpoints.api}/drives/${encodeSegment(ref.driveId)}/items/${encodeSegment(ref.itemId)}"
+    /**
+     * Downloads the file [ref] names into [into], which it creates or empties, and returns its stamp as the download began and
+     * once it was complete. Once Graph has given the file's size, and before any of its bytes arrive, it hands [began] the
+     * [DownloadSource] that reads the download as it arrives (see [Download]).
+     */
+    fun download(ref: ItemRef, into: Path, cancel: Cancellation, began: (DownloadSource) -> Unit = {}): GraphResult<Downloaded> =
+        Download(this, ref, into, cancel).run(began)
+
+    /**
+     * Uploads [from] over the file [ref] names, replacing it whole or not at all, and returns the file as it then is. With [ifMatch],
+     * the file's recorded `cTag`, OneDrive replaces it only if its tag is still that one, and otherwise the upload returns
+     * [GraphResult.PreconditionFailed]; without it, as for Overwrite, it replaces the file whatever its tag. It tells [progress]
+     * how many of the file's bytes Graph has received (see [Upload]). The file it returns has its new `cTag` in its stamp, unless
+     * Graph's answer gave none and a fetch of the item then failed, when the stamp has no tag.
+     */
+    fun upload(ref: ItemRef, from: Path, ifMatch: String?, cancel: Cancellation, progress: (Long, Long) -> Unit = { _, _ -> }): GraphResult<GraphItem> =
+        Upload(this, ref, from, ifMatch, cancel, progress).run()
+
+    internal fun itemUrl(ref: ItemRef) = "${endpoints.api}/drives/${encodeSegment(ref.driveId)}/items/${encodeSegment(ref.itemId)}"
+
+    /** The item [ref] names, with the fields an item gives, and its pre-authenticated download URL if it is a file. */
+    internal fun fetch(ref: ItemRef, cancel: Cancellation): WireItem =
+        decode(call("GET", "${itemUrl(ref)}?\$select=$ITEM_FIELDS,@microsoft.graph.downloadUrl", cancel).body)
 
     /**
      * Sends a request to Graph with an access token, and returns its answer if it is a success. A 401 refreshes the token and
      * sends the request once more; another throws [SignInNeededException]. Any other failure throws [StatusException].
      */
-    private fun call(method: String, url: String, cancel: Cancellation, body: ByteArray? = null, contentType: String? = null): HttpResponse {
+    internal fun call(
+        method: String,
+        url: String,
+        cancel: Cancellation,
+        body: RequestBody? = null,
+        contentType: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): HttpResponse {
         var token = tokens.token(cancel)
         var refreshed = false
         while (true) {
@@ -69,6 +99,7 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
                 put("Authorization", "Bearer $token")
                 put("Accept", "application/json")
                 contentType?.let { put("Content-Type", it) }
+                putAll(extraHeaders)
             }
             val response = http.sendThrottled(method, url, headers, body, cancel)
             if (response.status != 401) {
@@ -92,7 +123,7 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
 
     private fun portOf(uri: URI): Int = if (uri.port >= 0) uri.port else uri.toURL().defaultPort
 
-    private companion object {
+    internal companion object {
         const val ITEM_FIELDS = "id,name,size,lastModifiedDateTime,cTag,folder,file,parentReference"
         const val PAGE_SIZE = 200
 

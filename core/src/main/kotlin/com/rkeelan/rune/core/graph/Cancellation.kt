@@ -7,8 +7,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * What a Cancel button holds of a call to Graph, or a run of calls made one after another. [cancel] ends the call: it
- * disconnects the call's connection and wakes a wait for `Retry-After`, and the call returns [GraphResult.Cancelled].
+ * What a Cancel button holds of a call to Graph, or of a run of calls, such as a download's. [cancel] ends the call: it
+ * disconnects each connection the call has open and wakes a wait for `Retry-After`, and the call returns [GraphResult.Cancelled].
  *
  * Cancel never interrupts a thread, since interrupting a thread blocked in a read of a `FileChannel` closes the channel, and a
  * call's thread may also be reading a file. Nor does it wait for the connection to close: it disconnects on a thread of its
@@ -20,22 +20,22 @@ import kotlin.concurrent.thread
 class Cancellation {
     private val lock = Any()
 
-    // The connection of the call in progress, guarded by lock.
-    private var connection: HttpURLConnection? = null
+    // The connections of the calls in progress, guarded by lock. A download asks for an item while its own answer is open.
+    private val connections = ArrayList<HttpURLConnection>(1)
 
     private val cancelled = CountDownLatch(1)
 
     val isCancelled: Boolean get() = cancelled.count == 0L
 
-    /** Ends the call in progress, and any made with this cancellation afterwards, without waiting for either. */
+    /** Ends the calls in progress, and any made with this cancellation afterwards, without waiting for them. */
     fun cancel() {
-        val current: HttpURLConnection?
+        val current: List<HttpURLConnection>
         synchronized(lock) {
             if (isCancelled) return
             cancelled.countDown()
-            current = connection
+            current = connections.toList()
         }
-        if (current != null) disconnectAside(current)
+        current.forEach(::disconnectAside)
     }
 
     /** Throws [CancelledException] if cancelled. */
@@ -43,17 +43,17 @@ class Cancellation {
         if (isCancelled) throw CancelledException()
     }
 
-    /** Makes [connection] the one [cancel] disconnects, or throws [CancelledException] if already cancelled. */
+    /** Makes [connection] one that [cancel] disconnects, or throws [CancelledException] if already cancelled. */
     internal fun attach(connection: HttpURLConnection) {
         synchronized(lock) {
             check()
-            this.connection = connection
+            connections += connection
         }
     }
 
     internal fun detach(connection: HttpURLConnection) {
         synchronized(lock) {
-            if (this.connection === connection) this.connection = null
+            connections.removeAll { it === connection }
         }
     }
 

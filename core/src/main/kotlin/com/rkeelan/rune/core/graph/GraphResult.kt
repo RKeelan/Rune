@@ -27,6 +27,18 @@ sealed interface GraphResult<out T> {
     data object Cancelled : GraphResult<Nothing>
 
     /**
+     * The file changed on OneDrive while it was downloading: on resuming, Graph gave it a tag or a size other than the ones the
+     * download began with, so the rest of the version it began with cannot be fetched.
+     */
+    data object ChangedDuringDownload : GraphResult<Nothing>
+
+    /**
+     * An upload's last fragment was sent and its answer lost, and Graph could not be asked afterwards whether the file holds it.
+     * An upload replaces the file whole or not at all, so the file is either as it was or as uploaded.
+     */
+    data object Unconfirmed : GraphResult<Nothing>
+
+    /**
      * Anything else: no network, a connection that dropped or stalled, a status Graph gave no other meaning, or an answer Rune
      * could not read. [reason] is for the log, not the screen, and never holds a token or a pre-authenticated URL. [status] is
      * Graph's status, if it answered, and [offline] says whether the network or the server could not be reached at all.
@@ -43,6 +55,15 @@ internal class UnreadableAnswerException(message: String) : IOException(message)
 /** Graph, or the token endpoint, answered [status], which is not a success, with [code] as its error's code. */
 internal class StatusException(val status: Int, val code: String?) : IOException(if (code == null) "Answered $status" else "Answered $status ($code)")
 
+/** A resumed download found the file changed (see [GraphResult.ChangedDuringDownload]). */
+internal class ChangedDuringDownloadException : IOException("Changed during the download")
+
+/** See [GraphResult.Unconfirmed]. */
+internal class UnconfirmedException(cause: IOException) : IOException("Unconfirmed: ${describe(cause)}")
+
+/** Whether [e] says the network, or the server, could not be reached at all. */
+internal fun isOffline(e: IOException): Boolean = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException
+
 /** Runs [block], turning what it throws into the result that says so. */
 internal inline fun <T> graphResult(block: () -> GraphResult<T>): GraphResult<T> = try {
     block()
@@ -50,6 +71,10 @@ internal inline fun <T> graphResult(block: () -> GraphResult<T>): GraphResult<T>
     GraphResult.Cancelled
 } catch (_: SignInNeededException) {
     GraphResult.SignInNeeded
+} catch (_: ChangedDuringDownloadException) {
+    GraphResult.ChangedDuringDownload
+} catch (_: UnconfirmedException) {
+    GraphResult.Unconfirmed
 } catch (e: StatusException) {
     when (e.status) {
         404 -> GraphResult.NotFound
@@ -58,7 +83,7 @@ internal inline fun <T> graphResult(block: () -> GraphResult<T>): GraphResult<T>
         else -> GraphResult.Failed(e.message!!, e.status)
     }
 } catch (e: IOException) {
-    GraphResult.Failed(describe(e), offline = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException)
+    GraphResult.Failed(describe(e), offline = isOffline(e))
 }
 
 /**

@@ -4,9 +4,11 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -27,6 +29,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * once is refused, so a client that keeps an old one fails. Its drive gives IDs as Graph has: item IDs start with the drive's ID
  * in upper case, and items name their drive by [givenDriveId], with its leading zero dropped (see [OneDriveKey]). It accepts a
  * drive ID in any of these forms.
+ *
+ * A file downloads from a pre-authenticated URL, given in a fetch of its item, which serves the file as it is when asked rather
+ * than the version the URL was given for, the worst Graph's documentation allows, with an `ETag` for the version it serves. A
+ * file uploads through a session, which
+ * commits it whole once the last fragment arrives. Neither URL accepts an access token, as Graph warns an upload's may not.
  *
  * A test can make the next requests that match fail, stall, or lose their answer (see [Fault] and [fail]), and reads what was
  * asked of it in [requests]. Its tokens are labels such as `access-1`, not credentials.
@@ -62,6 +69,18 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
     @Volatile
     var expiresIn = 3599L
 
+    /** Whether a download ignores `Range` and sends the whole file, as Graph's documentation allows. */
+    @Volatile
+    var ignoreRange = false
+
+    /** Whether each download URL gives an `ETag` of its own, rather than one for the version it serves. */
+    @Volatile
+    var etagPerUrl = false
+
+    /** Whether a session checks its `If-Match` again when the last fragment commits it, as well as when it is created. */
+    @Volatile
+    var recheckIfMatchAtCommit = false
+
     class Recorded(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>, val body: ByteArray) {
         val form: Map<String, String> get() = parseQuery(body.decodeToString())
 
@@ -89,6 +108,12 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
         /** Drops the connection without doing what the request asks. */
         data object Drop : Fault
+
+        /** Does [action], as another device might meanwhile, and drops the connection without doing what the request asks. */
+        class DropAfter(val action: () -> Unit) : Fault
+
+        /** Answers its status and the first [bytes] of its body, and drops the connection, at once or once [release] is counted down. */
+        class Cut(val bytes: Int, val release: CountDownLatch? = null) : Fault
     }
 
     private class Pending(val matches: (Recorded) -> Boolean, var times: Int, val fault: Fault)
@@ -116,6 +141,14 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
     private val refreshTokens = HashSet<String>()
     private val codes = HashMap<String, Pair<String, String>>()
     private var issued = 0
+    private val downloads = HashMap<String, String>()
+
+    private class Session(val itemId: String, val ifMatch: String?) {
+        val received = ByteArrayOutputStream()
+        var total = -1L
+    }
+
+    private val sessions = HashMap<String, Session>()
 
     val rootId: String
 
@@ -154,6 +187,36 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
     /** Makes every access token issued so far expire, so that Graph answers 401 to each. */
     fun expireAccessTokens() = synchronized(lock) { accessTokens.clear() }
 
+    /** Replaces the file's content, as another device might, which gives it a new `cTag`. */
+    fun write(id: String, content: ByteArray) {
+        synchronized(lock) {
+            items.getValue(id).apply {
+                this.content = content
+                version++
+                modified = tick()
+            }
+        }
+    }
+
+    fun delete(id: String) {
+        synchronized(lock) { items.remove(id) }
+    }
+
+    /** Makes every download URL given so far expire. */
+    fun expireDownloadUrls() = synchronized(lock) { downloads.clear() }
+
+    /** Makes every upload session expire, discarding what each received. */
+    fun expireSessions() = synchronized(lock) { sessions.clear() }
+
+    /** The upload sessions that are neither committed, deleted, nor expired. */
+    val openSessions: Int get() = synchronized(lock) { sessions.size }
+
+    /** The file's `cTag` as it is now. */
+    fun cTagOf(id: String): String = synchronized(lock) { "\"c:{$id},${items.getValue(id).version}\"" }
+
+    /** The quickXorHash of what the file holds. */
+    fun hashOf(id: String): String = QuickXorHash().apply { update(item(id)!!.content) }.base64()
+
     private fun add(parent: String?, name: String, isFolder: Boolean, content: ByteArray): Item = synchronized(lock) {
         val id = "$driveId!s${(nextId++).toString(16).padStart(32, '0')}"
         Item(id, name, parent, isFolder, content, version = 1, modified = tick()).also { items[id] = it }
@@ -161,7 +224,12 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
     private fun tick(): Instant = clock.also { clock = clock.plusSeconds(1) }
 
-    private class Answer(val status: Int, val body: ByteArray = ByteArray(0), val headers: Map<String, String> = emptyMap())
+    private class Answer(
+        val status: Int,
+        val body: ByteArray = ByteArray(0),
+        val headers: Map<String, String> = emptyMap(),
+        val contentType: String = "application/json",
+    )
 
     private fun handle(exchange: HttpExchange) {
         try {
@@ -176,6 +244,11 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
             val fault = takeFault(recorded)
             when (fault) {
                 is Fault.Drop -> return exchange.close()
+
+                is Fault.DropAfter -> {
+                    fault.action()
+                    return exchange.close()
+                }
 
                 is Fault.Status -> return respond(exchange, statusAnswer(fault))
 
@@ -199,6 +272,18 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
                     exchange.close()
                 }
 
+                is Fault.Cut -> {
+                    answer.headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
+                    exchange.sendResponseHeaders(answer.status, answer.body.size.toLong())
+                    exchange.responseBody.write(answer.body, 0, minOf(fault.bytes, answer.body.size))
+                    exchange.responseBody.flush()
+                    fault.release?.let {
+                        stalledLatch.countDown()
+                        it.await()
+                    }
+                    exchange.close()
+                }
+
                 else -> respond(exchange, answer)
             }
         } catch (_: Exception) {
@@ -214,7 +299,7 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
     private fun respond(exchange: HttpExchange, answer: Answer) {
         answer.headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
-        if (answer.body.isNotEmpty()) exchange.responseHeaders.add("Content-Type", "application/json")
+        if (answer.body.isNotEmpty()) exchange.responseHeaders.add("Content-Type", answer.contentType)
         exchange.sendResponseHeaders(answer.status, if (answer.body.isEmpty()) -1 else answer.body.size.toLong())
         exchange.responseBody.use { it.write(answer.body) }
     }
@@ -224,6 +309,11 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
 
     private fun route(request: Recorded): Answer {
         if (request.path == TOKEN_PATH && request.method == "POST") return token(request.form)
+        // A pre-authenticated URL takes no access token.
+        if (request.path.startsWith("/download/") || request.path.startsWith("/upload/")) {
+            if (request.header("Authorization") != null) return Answer(401, graphError("unauthenticated"))
+            return if (request.path.startsWith("/download/")) download(request) else uploadSession(request)
+        }
         if (!request.path.startsWith("/v1.0/")) return Answer(404, graphError("itemNotFound"))
         val token = request.header("Authorization")?.removePrefix("Bearer ")
         if (synchronized(lock) { token !in accessTokens }) return Answer(401, graphError("InvalidAuthenticationToken"), mapOf("WWW-Authenticate" to "Bearer"))
@@ -232,6 +322,16 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
             val (drive, parent, name) = match.destructured
             if (request.method != "PUT") return Answer(405)
             return create(drive, decode(parent), decode(name), request)
+        }
+        SESSION.matchEntire(path)?.let { match ->
+            val (drive, id) = match.destructured
+            if (request.method != "POST") return Answer(405)
+            return createSession(drive, decode(id), request)
+        }
+        CONTENT.matchEntire(path)?.let { match ->
+            val (drive, id) = match.destructured
+            if (request.method != "PUT") return Answer(405)
+            return replace(drive, decode(id), request)
         }
         CHILDREN.matchEntire(path)?.let { match ->
             val (drive, id) = match.destructured
@@ -292,6 +392,89 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
         return json(201, itemJson(item))
     }
 
+    /** Whether [ifMatch], if given, is the item's `cTag` or its `eTag`, either of which `If-Match` takes. */
+    private fun matches(item: Item, ifMatch: String?) = ifMatch == null || ifMatch == cTagOf(item.id) || ifMatch == "\"{${item.id}},${item.version}\""
+
+    /** A simple upload of an existing file's content, as an empty file is saved. */
+    private fun replace(drive: String, id: String, request: Recorded): Answer {
+        val item = synchronized(lock) {
+            val item = itemIn(drive, id) ?: return Answer(404, graphError("itemNotFound"))
+            if (!matches(item, request.header("If-Match"))) return Answer(412, graphError("preconditionFailed"))
+            item.apply {
+                content = request.body
+                version++
+                modified = tick()
+            }
+        }
+        return json(200, itemJson(item))
+    }
+
+    private fun createSession(drive: String, id: String, request: Recorded): Answer = synchronized(lock) {
+        val item = itemIn(drive, id) ?: return Answer(404, graphError("itemNotFound"))
+        val ifMatch = request.header("If-Match")
+        if (!matches(item, ifMatch)) return Answer(412, graphError("preconditionFailed"))
+        val session = "s${++issued}"
+        sessions[session] = Session(item.id, ifMatch)
+        json(
+            200,
+            buildJsonObject {
+                put("uploadUrl", "$origin/upload/$session")
+                put("expirationDateTime", clock.plusSeconds(3600).toString())
+                put("nextExpectedRanges", JsonArray(listOf(JsonPrimitive("0-"))))
+            },
+        )
+    }
+
+    private fun expecting(session: Session) = buildJsonObject {
+        put("expirationDateTime", clock.plusSeconds(3600).toString())
+        put("nextExpectedRanges", JsonArray(listOf(JsonPrimitive("${session.received.size()}-"))))
+    }
+
+    private fun uploadSession(request: Recorded): Answer = synchronized(lock) {
+        val id = request.path.removePrefix("/upload/")
+        val session = sessions[id] ?: return Answer(404, graphError("itemNotFound"))
+        when (request.method) {
+            "GET" -> return json(200, expecting(session))
+
+            "DELETE" -> {
+                sessions.remove(id)
+                return Answer(204)
+            }
+
+            "PUT" -> Unit
+
+            else -> return Answer(405)
+        }
+        val range = FRAGMENT_RANGE.matchEntire(request.header("Content-Range").orEmpty()) ?: return Answer(400, graphError("invalidRange"))
+        val (first, last, total) = range.destructured.toList().map(String::toLong)
+        val received = session.received.size().toLong()
+        if (session.total >= 0 && session.total != total) return Answer(400, graphError("invalidRange"))
+        if (first < received) return Answer(416, graphError("rangeAlreadyReceived"))
+        if (first > received || last - first + 1 != request.body.size.toLong()) return Answer(400, graphError("invalidRange"))
+        if (last + 1 < total && request.body.size % (320 * 1024) != 0) return Answer(400, graphError("fragmentSizeNotMultiple"))
+        session.total = total
+        session.received.write(request.body)
+        if (session.received.size() < total) return json(202, expecting(session))
+        sessions.remove(id)
+        val item = items[session.itemId] ?: return Answer(404, graphError("itemNotFound"))
+        if (recheckIfMatchAtCommit && !matches(item, session.ifMatch)) return Answer(412, graphError("preconditionFailed"))
+        item.content = session.received.toByteArray()
+        item.version++
+        item.modified = tick()
+        json(201, itemJson(item))
+    }
+
+    private fun download(request: Recorded): Answer {
+        val token = request.path.removePrefix("/download/")
+        val item = synchronized(lock) { downloads[token]?.let { items[it] } } ?: return Answer(401, graphError("unauthenticated"))
+        val (content, etag) = synchronized(lock) { item.content to "\"${if (etagPerUrl) token else item.id}.${item.version}\"" }
+        val start = request.header("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toLongOrNull()
+        if (start == null || ignoreRange) return Answer(200, content, mapOf("ETag" to etag), "application/octet-stream")
+        if (start >= content.size) return Answer(416)
+        val headers = mapOf("Content-Range" to "bytes $start-${content.size - 1}/${content.size}", "ETag" to etag)
+        return Answer(206, content.copyOfRange(start.toInt(), content.size), headers, "application/octet-stream")
+    }
+
     private fun token(form: Map<String, String>): Answer = synchronized(lock) {
         if (form["client_id"] != clientId) return tokenError(401, "invalid_client")
         when (form["grant_type"]) {
@@ -337,7 +520,12 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
         if (item.isFolder) {
             putJsonObject("folder") { put("childCount", synchronized(lock) { items.values.count { it.parentId == item.id } }) }
         } else {
-            putJsonObject("file") { put("mimeType", "text/plain") }
+            putJsonObject("file") {
+                put("mimeType", "text/plain")
+                putJsonObject("hashes") { put("quickXorHash", QuickXorHash().apply { update(item.content) }.base64()) }
+            }
+            val token = synchronized(lock) { "d${++issued}".also { downloads[it] = item.id } }
+            put("@microsoft.graph.downloadUrl", "$origin/download/$token")
         }
     }
 
@@ -349,6 +537,9 @@ class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLo
         const val TOKEN_PATH = "/consumers/oauth2/v2.0/token"
 
         val CREATE = Regex("/drives/([^/]+)/items/([^/:]+):/([^/]+):/content")
+        val SESSION = Regex("/drives/([^/]+)/items/([^/:]+)/createUploadSession")
+        val CONTENT = Regex("/drives/([^/]+)/items/([^/:]+)/content")
+        val FRAGMENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+)")
         val CHILDREN = Regex("/drives/([^/]+)/items/([^/:]+)/children")
         val ITEM = Regex("/drives/([^/]+)/items/([^/:]+)")
 

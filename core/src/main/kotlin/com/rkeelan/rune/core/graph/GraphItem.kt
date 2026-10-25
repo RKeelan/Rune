@@ -61,6 +61,8 @@ internal class WireItem(
     val folder: WireFolder? = null,
     val file: WireFile? = null,
     val parentReference: WireReference? = null,
+    // A credential, like the access token: never logged.
+    @SerialName("@microsoft.graph.downloadUrl") val downloadUrl: String? = null,
 ) {
     /** The item, whose drive is [driveId] if Graph names none. */
     fun toItem(driveId: String): GraphItem {

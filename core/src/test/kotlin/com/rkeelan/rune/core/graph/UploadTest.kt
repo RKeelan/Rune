@@ -1,0 +1,252 @@
+package com.rkeelan.rune.core.graph
+
+import com.rkeelan.rune.core.eventually
+import com.rkeelan.rune.core.returnsAtOnce
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
+import kotlin.random.Random
+
+/**
+ * Saving to OneDrive through an upload session: replacing the file only while its tag is the one recorded, resuming a dropped
+ * fragment, learning from the file's hash whether a save whose last answer was lost took effect, and deleting the session on
+ * Cancel and on failure, so that the file is left as it was.
+ */
+class UploadTest {
+    private val fake = FakeGraph()
+    private val tokens = AccessTokens(fake.clientId, MemoryStore(fake.signIn()), fake.endpoints)
+    private val client = GraphClient(tokens, fake.endpoints)
+    private val directory = Files.createTempDirectory("upload-test")
+    private val from = directory.resolve("saved")
+    private val releases = ArrayList<CountDownLatch>()
+
+    private val fragment = 320 * 1024
+    private val old = "The file as it was\n".toByteArray()
+    private val file = fake.addFile(fake.rootId, "Log.md", old)
+    private val ref = ItemRef(fake.givenDriveId, file)
+    private val recorded = fake.cTagOf(file)
+
+    // Three whole fragments and part of a fourth.
+    private val bytes = Random(3).nextBytes(3 * fragment + 1000)
+    private val lastStart = 3L * fragment
+
+    @After
+    fun tearDown() {
+        releases.forEach { it.countDown() }
+        fake.close()
+        directory.toFile().deleteRecursively()
+    }
+
+    private fun release() = CountDownLatch(1).also(releases::add)
+
+    private fun upload(
+        content: ByteArray = bytes,
+        ifMatch: String? = recorded,
+        cancel: Cancellation = Cancellation(),
+        progress: (Long, Long) -> Unit = { _, _ -> },
+    ): GraphResult<GraphItem> {
+        Files.write(from, content)
+        return Upload(client, ref, from, ifMatch, cancel, progress, fragmentSize = fragment, firstWaitMillis = 10).run()
+    }
+
+    private fun isFragment(request: FakeGraph.Recorded) = request.method == "PUT" && request.path.startsWith("/upload/")
+
+    private fun isFragmentFrom(start: Long) = { request: FakeGraph.Recorded ->
+        isFragment(request) &&
+            request.header("Content-Range")!!.startsWith("bytes $start-")
+    }
+
+    private fun isSession(request: FakeGraph.Recorded) = request.path.startsWith("/upload/")
+
+    private fun isCreate(request: FakeGraph.Recorded) = request.path.endsWith("/createUploadSession")
+
+    private val fragments get() = fake.requests.filter(::isFragment)
+
+    private fun content() = fake.item(file)!!.content
+
+    private fun <T> success(result: GraphResult<T>): T {
+        assertTrue("Expected success, got $result", result is GraphResult.Success)
+        return (result as GraphResult.Success).value
+    }
+
+    @Test
+    fun `uploads a file in fragments, only while its tag is the one recorded, and gives its new stamp`() {
+        val saved = success(upload())
+        assertArrayEquals(bytes, content())
+        assertEquals(fake.cTagOf(file), saved.stamp.tag)
+        assertNotEquals(recorded, saved.stamp.tag)
+        assertEquals(bytes.size.toLong(), saved.stamp.size)
+        assertEquals(recorded, fake.requests.single(::isCreate).header("If-Match"))
+        val total = bytes.size
+        assertEquals(
+            listOf("bytes 0-327679/$total", "bytes 327680-655359/$total", "bytes 655360-983039/$total", "bytes 983040-${total - 1}/$total"),
+            fragments.map { it.header("Content-Range") },
+        )
+        assertTrue(fake.requests.filter(::isSession).none { it.header("Authorization") != null })
+        assertEquals(0, fake.openSessions)
+    }
+
+    @Test
+    fun `the client's own fragments are 10 MiB, a multiple of 320 KiB`() {
+        assertEquals(10 * 1024 * 1024, Upload.FRAGMENT_SIZE)
+        assertEquals(0, Upload.FRAGMENT_SIZE % (320 * 1024))
+        Files.write(from, bytes)
+        assertTrue(client.upload(ref, from, recorded, Cancellation()) is GraphResult.Success)
+        assertArrayEquals(bytes, content())
+    }
+
+    @Test
+    fun `tells how much Graph has received as it goes`() {
+        val told = ArrayList<Pair<Long, Long>>()
+        success(upload { done, total -> told += done to total })
+        val total = bytes.size.toLong()
+        assertEquals(listOf(fragment.toLong(), 2L * fragment, lastStart, total).map { it to total }, told)
+    }
+
+    @Test
+    fun `a file changed since its tag was recorded is not replaced`() {
+        fake.write(file, "Changed elsewhere\n".toByteArray())
+        assertEquals(GraphResult.PreconditionFailed, upload())
+        assertArrayEquals("Changed elsewhere\n".toByteArray(), content())
+        assertTrue(fragments.isEmpty())
+    }
+
+    @Test
+    fun `Overwrite replaces the file whatever its tag`() {
+        fake.write(file, "Changed elsewhere\n".toByteArray())
+        success(upload(ifMatch = null))
+        assertArrayEquals(bytes, content())
+        assertEquals(null, fake.requests.single(::isCreate).header("If-Match"))
+    }
+
+    @Test
+    fun `a file deleted from OneDrive is not found`() {
+        fake.delete(file)
+        assertEquals(GraphResult.NotFound, upload())
+    }
+
+    @Test
+    fun `a dropped fragment resumes from where the session expects the next byte`() {
+        fake.fail(FakeGraph.Fault.Drop, matches = isFragmentFrom(fragment.toLong()))
+        success(upload())
+        assertArrayEquals(bytes, content())
+        assertTrue(fake.requests.any { it.method == "GET" && isSession(it) })
+        assertEquals(2, fragments.count(isFragmentFrom(fragment.toLong())))
+    }
+
+    @Test
+    fun `a 503 for a fragment waits as Graph asks, then resumes`() {
+        fake.fail(FakeGraph.Fault.Status(503, retryAfter = "0", code = "serviceNotAvailable"), matches = isFragmentFrom(fragment.toLong()))
+        success(upload())
+        assertArrayEquals(bytes, content())
+    }
+
+    @Test
+    fun `a lost answer to the last fragment is confirmed by the file's hash`() {
+        fake.fail(FakeGraph.Fault.LoseAnswer, matches = isFragmentFrom(lastStart))
+        val saved = success(upload())
+        assertArrayEquals(bytes, content())
+        assertEquals(fake.cTagOf(file), saved.stamp.tag)
+        assertEquals(fake.hashOf(file), saved.quickXorHash)
+    }
+
+    @Test
+    fun `a last fragment that never arrived is sent again, since the session still expects it`() {
+        fake.fail(FakeGraph.Fault.Drop, matches = isFragmentFrom(lastStart))
+        success(upload())
+        assertArrayEquals(bytes, content())
+        assertEquals(2, fragments.count(isFragmentFrom(lastStart)))
+    }
+
+    @Test
+    fun `after a lost answer, a change from another device is told from the save`() {
+        val elsewhere = "Changed elsewhere\n".toByteArray()
+        fake.fail(
+            FakeGraph.Fault.DropAfter {
+                fake.write(file, elsewhere)
+                fake.expireSessions()
+            },
+            matches = isFragmentFrom(lastStart),
+        )
+        assertEquals(GraphResult.PreconditionFailed, upload())
+        assertArrayEquals(elsewhere, content())
+    }
+
+    @Test
+    fun `after a lost answer, a save that did not take effect leaves the file as it was`() {
+        fake.fail(FakeGraph.Fault.DropAfter { fake.expireSessions() }, matches = isFragmentFrom(lastStart))
+        assertTrue(upload() is GraphResult.Failed)
+        assertArrayEquals(old, content())
+    }
+
+    @Test
+    fun `a lost answer that Graph cannot be asked about is unconfirmed`() {
+        fake.fail(FakeGraph.Fault.LoseAnswer, matches = isFragmentFrom(lastStart))
+        fake.fail(FakeGraph.Fault.Drop, times = 10, matches = { it.method == "GET" && it.path.startsWith("/v1.0/") })
+        assertEquals(GraphResult.Unconfirmed, upload())
+    }
+
+    @Test
+    fun `if OneDrive checks the tag again as the last fragment commits, a change made during the upload is reported`() {
+        fake.recheckIfMatchAtCommit = true
+        fake.fail(FakeGraph.Fault.DropAfter { fake.write(file, "Changed elsewhere\n".toByteArray()) }, matches = isFragmentFrom(fragment.toLong()))
+        assertEquals(GraphResult.PreconditionFailed, upload())
+        assertArrayEquals("Changed elsewhere\n".toByteArray(), content())
+    }
+
+    @Test
+    fun `Cancel during a stalled fragment returns at once, and deletes the session`() {
+        fake.fail(FakeGraph.Fault.Stall(release()), matches = isFragmentFrom(fragment.toLong()))
+        val cancel = Cancellation()
+        var result: GraphResult<GraphItem>? = null
+        val uploading = thread(isDaemon = true) { result = upload(cancel = cancel) }
+        fake.awaitStall()
+        returnsAtOnce("Cancel") { cancel.cancel() }
+        uploading.join(5_000)
+        assertEquals(GraphResult.Cancelled, result)
+        eventually("the session's deletion") { fake.requests.any { it.method == "DELETE" && isSession(it) } }
+        assertEquals(0, fake.openSessions)
+        assertArrayEquals(old, content())
+    }
+
+    @Test
+    fun `a fragment Graph refuses fails the upload, and deletes the session`() {
+        fake.fail(FakeGraph.Fault.Status(400, code = "invalidRequest"), matches = isFragmentFrom(fragment.toLong()))
+        val result = upload()
+        assertTrue(result is GraphResult.Failed && result.status == 400)
+        assertEquals(0, fake.openSessions)
+        assertArrayEquals(old, content())
+    }
+
+    @Test
+    fun `an upload that makes no progress gives up, and deletes the session`() {
+        fake.fail(FakeGraph.Fault.Drop, times = 100, matches = isFragmentFrom(fragment.toLong()))
+        assertTrue(upload() is GraphResult.Failed)
+        assertEquals(0, fake.openSessions)
+        assertArrayEquals(old, content())
+    }
+
+    @Test
+    fun `an empty document is saved with a single PUT, only while the file's tag is the one recorded`() {
+        val saved = success(upload(ByteArray(0)))
+        assertEquals(0, content().size)
+        assertEquals(fake.cTagOf(file), saved.stamp.tag)
+        val put = fake.requests.single { it.method == "PUT" }
+        assertTrue(put.path.endsWith("/content"))
+        assertEquals(recorded, put.header("If-Match"))
+        assertTrue(fake.requests.none(::isCreate))
+    }
+
+    @Test
+    fun `an empty document is not saved over a file changed since its tag was recorded`() {
+        fake.write(file, "Changed elsewhere\n".toByteArray())
+        assertEquals(GraphResult.PreconditionFailed, upload(ByteArray(0)))
+        assertArrayEquals("Changed elsewhere\n".toByteArray(), content())
+    }
+}

@@ -26,8 +26,13 @@ interface ByteSource : Closeable {
  * was opened from, whose recorded [OriginalIdentity] it then compares with the file's current one, or one of Rune's private
  * files. [position] is where the read failed and [expectedSize] the size the source had when opened, or -1 if unknown.
  */
-class SourceChangedException(message: String, val source: ByteSource? = null, val position: Long = -1, val expectedSize: Long = -1, cause: Throwable? = null) :
-    IOException(message, cause)
+open class SourceChangedException(
+    message: String,
+    val source: ByteSource? = null,
+    val position: Long = -1,
+    val expectedSize: Long = -1,
+    cause: Throwable? = null,
+) : IOException(message, cause)
 
 /**
  * A [ByteSource] over a [FileChannel], read with positional reads rather than mapped, because a mapped file that another process
