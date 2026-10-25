@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -16,6 +17,8 @@ import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
 
 /** A file's size and last-modified time, which tell whether it has changed since it was opened. Either is null if unknown. */
 data class FileStamp(val size: Long?, val lastModified: Long?) {
@@ -54,8 +57,23 @@ interface DocumentFile {
     /** The file's stamp as it is now, or null if it cannot be found. */
     fun stamp(cancel: CancellationSignal? = null): FileStamp?
 
-    /** Opens the file for writing from its start, truncated, as saving needs. */
-    fun openForWriting(cancel: CancellationSignal? = null): Writing
+    /**
+     * Whether [write] replaces the file whole or not at all, so that a write that stops part way, failed or cancelled, leaves the
+     * file as it was. A file opened for writing with truncation, as a SAF file is, is not written whole: a write that stops part
+     * way can leave it empty, or holding part of what was written.
+     */
+    val writesWhole: Boolean get() = false
+
+    /**
+     * Writes [from] over the file, as saving does, and returns the file's stamp afterwards, or null if it cannot be found. Tells
+     * [progress] how much it has written, and once the file holds the whole of [from], that it is written, before it asks for the
+     * stamp. Once [cancel] is cancelled, it makes no further call to the provider and no further write, and throws
+     * [OperationCanceledException]; a provider that honours the signal can throw it sooner.
+     *
+     * A write that throws [FileUnchangedException] has left the file as it was. Any other that stops part way can leave it partial,
+     * unless the file [writesWhole].
+     */
+    fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp?
 
     companion object {
         /** The file that [key], a content URI or a path, names. */
@@ -65,6 +83,18 @@ interface DocumentFile {
         fun nameOf(key: String): String = if (key.startsWith("content:")) SafFile.nameFrom(key.toUri()) else File(key).name
     }
 }
+
+/** What [DocumentFile.write] tells of how far it has got. */
+interface WriteProgress {
+    /** [done] of the [total] bytes have been written. */
+    fun wrote(done: Long, total: Long)
+
+    /** The file holds the whole of what was written, and the write asks for the file's new stamp next. */
+    fun written()
+}
+
+/** A write that failed before it changed the file, such as one refused for want of access, and left the file as it was. */
+class FileUnchangedException(cause: Throwable) : IOException(cause.message, cause)
 
 /** A file from another app, through the Storage Access Framework. */
 class SafFile(context: Context, val uri: Uri) : DocumentFile {
@@ -107,9 +137,21 @@ class SafFile(context: Context, val uri: Uri) : DocumentFile {
         null
     }
 
-    override fun openForWriting(cancel: CancellationSignal?): Writing {
-        // "wt" rather than "w": on some providers "w" does not truncate, leaving the end of a longer old file in place.
-        val descriptor = resolver.openFileDescriptor(uri, "wt", cancel) ?: throw FileNotFoundException("No file descriptor for $uri")
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp? = writeThrough(from, cancel, progress, ::openForWriting)
+
+    /**
+     * Opens the file for writing from its start, truncated. Android checks Rune's access to the file in the provider's process, in
+     * `ContentProvider.Transport`, before the provider's own `openFile` or `openDocument` runs, so the [SecurityException] of a
+     * grant that has lapsed comes before the provider has truncated anything.
+     */
+    private fun openForWriting(cancel: CancellationSignal): Writing {
+        val descriptor =
+            try {
+                // "wt" rather than "w": on some providers "w" does not truncate, leaving the end of a longer old file in place.
+                resolver.openFileDescriptor(uri, "wt", cancel)
+            } catch (e: SecurityException) {
+                throw FileUnchangedException(e)
+            } ?: throw FileNotFoundException("No file descriptor for $uri")
         return Writing(ParcelFileDescriptor.AutoCloseOutputStream(descriptor)) { why -> descriptor.closeWithError(why) }
     }
 
@@ -157,11 +199,54 @@ class PathFile(private val file: File) : DocumentFile {
 
     override fun stamp(cancel: CancellationSignal?): FileStamp? = if (file.exists()) FileStamp(file.length(), file.lastModified()) else null
 
-    override fun openForWriting(cancel: CancellationSignal?): Writing = Writing(file.outputStream())
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp? = writeThrough(from, cancel, progress) {
+        // A file that cannot be opened is not truncated either.
+        val out =
+            try {
+                file.outputStream()
+            } catch (e: IOException) {
+                throw FileUnchangedException(e)
+            }
+        Writing(out)
+    }
 }
 
 /**
- * A file open for writing, from [DocumentFile.openForWriting]. Closing it keeps what was written; [abandon] closes it with an
+ * Writes [from] over this file, as [DocumentFile.write] describes, through the stream [open] gives, which is opened for writing
+ * from the file's start, truncated. A write cancelled or failed part way closes the stream with an error ([Writing.abandon]).
+ */
+internal fun DocumentFile.writeThrough(from: Path, cancel: CancellationSignal, progress: WriteProgress, open: (CancellationSignal) -> Writing): FileStamp? {
+    val total = Files.size(from)
+    cancel.throwIfCanceled()
+    open(cancel).use { out ->
+        try {
+            Files.newInputStream(from).use { input ->
+                val buffer = ByteArray(1 shl 20)
+                var done = 0L
+                while (true) {
+                    if (cancel.isCanceled) {
+                        out.abandon("Saving was cancelled")
+                        throw OperationCanceledException()
+                    }
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    done += n
+                    progress.wrote(done, total)
+                }
+            }
+        } catch (e: IOException) {
+            out.abandon("Saving failed: $e")
+            throw e
+        }
+    }
+    progress.written()
+    cancel.throwIfCanceled()
+    return stamp(cancel)
+}
+
+/**
+ * A file open for writing, which [writeThrough] writes. Closing it keeps what was written; [abandon] closes it with an
  * error instead, which tells a provider that gave a reliable pipe that the write did not finish, so that it need not keep what
  * arrived. Other files are simply closed.
  */

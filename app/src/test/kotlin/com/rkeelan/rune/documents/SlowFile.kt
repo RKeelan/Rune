@@ -8,6 +8,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.channels.ClosedChannelException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -22,7 +25,8 @@ import kotlin.concurrent.withLock
  * closing a `FileChannel` does.
  * Once the file is open, [hangStamps], [hangWriteOpens], and [hangWrites] make asking for its stamp, opening it for writing, and
  * each write wait until [answer] as well. If [honoursCancel], a wait that is cancelled gives up at once, as a provider honouring
- * the cancellation signal does; a write never gives up.
+ * the cancellation signal does; a write never gives up. If [writesWhole], a write goes to a file beside it, renamed over it once
+ * the write is closed, so that one that stops part way leaves the file as it was.
  */
 class SlowFile(
     private val file: File,
@@ -30,6 +34,7 @@ class SlowFile(
     private val hangReads: Boolean = false,
     private val honoursCancel: Boolean = false,
     private val hangReadsFrom: Long = 0,
+    override val writesWhole: Boolean = false,
 ) : DocumentFile {
     override val key = "content://slow/${file.name}"
     override val name: String = file.name
@@ -60,6 +65,10 @@ class SlowFile(
 
     @Volatile
     var hangWrites = false
+
+    /** Whether Rune's access to write the file has lapsed, as a temporary grant's does when the app that gave it restarts. */
+    @Volatile
+    var writeAccessLapsed = false
 
     /** Whether a read at a position waits until [answer], as well as those [hangReads] makes wait, such as reads on one thread. */
     @Volatile
@@ -97,9 +106,15 @@ class SlowFile(
         return FileStamp(file.length(), file.lastModified())
     }
 
-    override fun openForWriting(cancel: CancellationSignal?): Writing {
-        // Truncated first, as a provider can before it stops answering.
-        val out = FileOutputStream(file)
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp? = writeThrough(from, cancel, progress, ::openForWriting)
+
+    private fun openForWriting(cancel: CancellationSignal?): Writing {
+        // As SafFile reports the SecurityException Android raises before the provider is asked.
+        if (writeAccessLapsed) throw FileUnchangedException(SecurityException("Permission Denial: writing $key"))
+        // Unless written whole, truncated first, as a provider can before it stops answering.
+        val target = if (writesWhole) File(file.path + ".partial") else file
+        val out = FileOutputStream(target)
+        var abandoned = false
         if (hangWriteOpens) {
             waitingWriteOpens.incrementAndGet()
             try {
@@ -123,10 +138,13 @@ class SlowFile(
 
                 override fun close() {
                     out.close()
+                    if (target != file) {
+                        if (abandoned) target.delete() else Files.move(target.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
                     written = true
                 }
             },
-        )
+        ) { abandoned = true }
     }
 
     private fun await(cancel: CancellationSignal?) {

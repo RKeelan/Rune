@@ -268,6 +268,55 @@ class SavingTest {
     }
 
     @Test
+    fun `a save whose access to the file has lapsed says so, and leaves the file and every version's saved state as they were`() {
+        val documents = documents()
+        val slow = slow()
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        saveAndWait(notesDocument)
+        type(notesDocument, 12, "!")
+        slow.writeAccessLapsed = true
+        notesDocument.save()
+        waitFor("the save to fail") { notesDocument.saveState is SaveState.Failed }
+
+        assertEquals(SaveState.Failed(OpenDocument.noAccessToSave("notes.md")), notesDocument.saveState)
+        assertEquals("hello world\n", notes.readText())
+        undo(notesDocument)
+        assertFalse("the file still holds the version last saved", notesDocument.dirty)
+
+        // As the app being killed now would leave its storage.
+        notesDocument.flushJournal()
+        notesDocument.document.journal!!.flushInBackground().get()
+        val root = folder.newFolder()
+        File(dir, "private").copyRecursively(File(root, "private"))
+        val recovered = openAndWait(documents(root), SlowFile(notes, hangOpen = false))
+        assertEquals("hello world\n", text(recovered))
+        assertFalse("the journal does not count the file as incomplete", recovered.dirty)
+    }
+
+    @Test
+    fun `a save to a file written whole, cancelled while it writes, leaves the file and every version's saved state as they were`() {
+        val documents = documents()
+        val slow = SlowFile(notes, hangOpen = false, writesWhole = true).also { slowFiles += it }
+        val notesDocument = openAndWait(documents, slow)
+        type(notesDocument, 5, " world")
+        saveAndWait(notesDocument)
+        type(notesDocument, 12, "!")
+        slow.hangWrites = true
+        notesDocument.save()
+        waitFor("the write") { slow.waitingWrites.get() == 1 }
+
+        notesDocument.cancelSave()
+        assertCancelled(notesDocument, "notes.md is unchanged")
+        undo(notesDocument)
+        assertFalse("the file still holds the version last saved", notesDocument.dirty)
+
+        slow.answer()
+        waitForAbandonedThread()
+        assertEquals("hello world\n", notes.readText())
+    }
+
+    @Test
     fun `closing a document whose save is stuck before the copy is refused, and the save finishes when its provider answers`() {
         val documents = documents()
         val slow = slow()

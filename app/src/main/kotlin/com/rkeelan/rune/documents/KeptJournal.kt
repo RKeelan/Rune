@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.Journal
 import java.io.File
+import java.nio.file.Path
 
 /**
  * A journal that could not be replayed, set aside in a directory of its own (see [DocumentHost.KEPT]), where nothing deletes it
@@ -94,5 +95,5 @@ class RecoveredFile(private val kept: KeptJournal) : DocumentFile {
 
     override fun stamp(cancel: CancellationSignal?): FileStamp? = file.stamp(cancel)
 
-    override fun openForWriting(cancel: CancellationSignal?): Writing = file.openForWriting(cancel)
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp? = file.write(from, cancel, progress)
 }

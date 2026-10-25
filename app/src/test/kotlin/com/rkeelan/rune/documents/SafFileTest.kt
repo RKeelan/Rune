@@ -9,9 +9,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -19,13 +21,17 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
-/** A file from a provider that never answers an open: what [SafFile] asks it, and that it passes on the cancellation signal. */
+/**
+ * A file from a provider that never answers an open, and refuses to open it for writing: what [SafFile] asks it, that it passes on
+ * the cancellation signal, and what it makes of a refusal.
+ */
 @RunWith(RobolectricTestRunner::class)
 class SafFileTest {
     private val uri = Uri.parse("content://$AUTHORITY/document/7")
@@ -62,13 +68,34 @@ class SafFileTest {
         assertEquals(1, HangingProvider.queries.get())
     }
 
+    @Test
+    fun `a write refused for want of access leaves the file unchanged, and says so`() {
+        val file = SafFile(RuntimeEnvironment.getApplication(), uri)
+        val from = Files.createTempFile("saved", ".md").also { Files.writeString(it, "hello\n") }
+        var written = false
+        val progress =
+            object : WriteProgress {
+                override fun wrote(done: Long, total: Long) = Unit
+
+                override fun written() {
+                    written = true
+                }
+            }
+
+        val thrown = assertThrows(FileUnchangedException::class.java) { file.write(from, CancellationSignal(), progress) }
+        assertTrue("${thrown.cause}", thrown.cause is SecurityException)
+        assertFalse(written)
+        Files.delete(from)
+    }
+
     private companion object {
         const val AUTHORITY = "com.rkeelan.rune.test.hanging"
     }
 }
 
 /**
- * A provider that knows one file's name but never answers an open of it, until the open is cancelled. A read is opened through
+ * A provider that knows one file's name but never answers an open of it, until the open is cancelled, and refuses to open it for
+ * writing. A read is opened through
  * [openTypedAssetFile], which, as a DocumentsProvider does, takes the cancellation signal; ContentProvider's own drops it.
  */
 class HangingProvider : ContentProvider() {
@@ -87,6 +114,9 @@ class HangingProvider : ContentProvider() {
         val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME)
         return MatrixCursor(columns).apply { addRow(columns.map { if (it == OpenableColumns.DISPLAY_NAME) "Log.md" else null }) }
     }
+
+    /** Refuses to open the file for writing, as Android does once Rune's grant has lapsed. */
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = throw SecurityException("Permission Denial: writing $uri")
 
     override fun getType(uri: Uri) = "text/markdown"
 
