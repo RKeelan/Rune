@@ -29,8 +29,9 @@ sealed interface ListedDocument {
 
 /**
  * A document an earlier process had open, whose journal holds its edits and undo history. Home lists it among the open documents
- * until it is opened, which opens its file and replays the journal, or closed, which deletes the journal. It holds no file, so
- * nothing asks its provider anything until it is opened.
+ * until it is opened, which replays the journal, or closed, which deletes the journal. It holds no file, so nothing asks its
+ * provider anything until it is opened, and opening it opens the file only if the journal needs it: a journal that records a copy
+ * of the file or a save replays from Rune's own files.
  */
 @Stable
 class RestoredDocument internal constructor(override val key: String, override val name: String, override val location: String) : ListedDocument {

@@ -9,9 +9,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.JournalStatus
-import com.rkeelan.rune.core.readFully
+import com.rkeelan.rune.core.PieceTree
+import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.runeLog
 import com.rkeelan.rune.sinceProcessStart
 import java.io.IOException
@@ -37,7 +39,9 @@ sealed interface OpenAt {
  *
  * Each open runs on a thread of its own, because a provider can take any time to answer, or never answer at all. Nothing waits
  * for an open, and none is timed out, since a provider still downloading a large file from the cloud is slow but not stuck;
- * instead Home offers to cancel it. A cancelled open is forgotten, and whatever it opens afterwards is closed unseen.
+ * instead Home offers to cancel it. A cancelled open is forgotten, and whatever it opens afterwards is closed unseen. An open asks
+ * the provider for the file only if the file's journal needs it: a journal that records a copy of the file or a save replays from
+ * Rune's own files, so its document opens without the network, and after the file's grant has lapsed.
  *
  * A file has at most one document, open or closing, at a time, because a document's journal is in a directory named for its file.
  * Work on that directory runs in the order it was asked for: removing what earlier processes left and finding the journals they
@@ -227,28 +231,42 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /**
      * Opens [attempt]'s file, reads its first screen, and lists it, unless the open is cancelled first. Runs on a thread of its
      * own, which may wait on the file's provider for as long as the provider takes.
+     *
+     * The open first waits for the work asked for before on the file's journal directory, such as a close deleting its journal, so
+     * that the journal it looks at is the one it replays. It asks the provider for the file, its stamp, and its name only if that
+     * journal reads the file ([DocumentHost.readsFile]). Otherwise the document, once listed, asks for the name and stamp on its own
+     * file thread ([OpenDocument.describeFile]), and failing to get them stops nothing.
      */
     private fun load(attempt: Opening) {
         val file = attempt.file
         var raw: ByteSource? = null
+        var readsFile = true
+        var waited = 0L
         val document =
             try {
-                val source = file.open(attempt.signal)
-                raw = source
-                val stamp = file.stamp(attempt.signal)
-                // Here rather than on the main thread, before Home and the recent files show the name.
-                file.describe(attempt.signal)
-                val start = resolve(source, attempt.at, attempt::isCancelled)
+                val waiting = SystemClock.elapsedRealtime()
                 attempt.after.join()
+                waited = SystemClock.elapsedRealtime() - waiting
+                readsFile = host.readsFile(file.key)
+                var stamp: FileStamp? = null
+                if (readsFile) {
+                    raw = file.open(attempt.signal)
+                    stamp = file.stamp(attempt.signal)
+                    // Here rather than on the main thread, before Home and the recent files show the name.
+                    file.describe(attempt.signal)
+                }
                 if (!attempt.beginJournal()) {
                     runeLog("${file.key} opened ${attempt.waitedMillis()} ms after its open was cancelled, and was closed")
                     return
                 }
                 try {
-                    OpenDocument(file, host, source, stamp, start).also { raw = null }
+                    OpenDocument(file, host, raw, stamp).also { raw = null }
                 } finally {
                     attempt.journalDone.complete(Unit)
                 }
+            } catch (e: JournalSetAsideException) {
+                setAside(attempt, e)
+                return
             } catch (e: OperationCanceledException) {
                 if (attempt.isCancelled) runeLog("opening ${file.key} stopped when it was cancelled") else failed(attempt, e)
                 return
@@ -270,10 +288,16 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             }
         try {
             document.openedAt = attempt.requested
+            // Through the document rather than the file, whose offsets differ from the document's once a journal has been replayed.
+            document.position = EditorPosition.at(resolve(document.document.tree, attempt.at, attempt::isCancelled))
             document.loadFirstScreen()
         } catch (e: IOException) {
             document.abandon()
             failed(attempt, e)
+            return
+        } catch (_: OperationCanceledException) {
+            runeLog("opening ${file.key} stopped when it was cancelled")
+            document.abandon()
             return
         }
         if (attempt.isCancelled) {
@@ -281,7 +305,10 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             document.abandon()
             return
         }
-        runeLog("opened ${file.name} in ${file.location} size=${document.document.length} ms=${attempt.waitedMillis()}")
+        runeLog(
+            "opened ${file.name} in ${file.location} size=${document.document.length} ms=${attempt.waitedMillis()} " +
+                "journalWaitMs=$waited readsFile=$readsFile",
+        )
         host.main.post {
             if (opening[file.key] !== attempt) {
                 // Cancelled since.
@@ -300,7 +327,26 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             // After the document is listed, so that the editor's first frame never waits for the copy.
             document.startCopy()
             document.recoveryFailure?.let { error = it }
+            if (!readsFile) document.describeFile { if (!host.isPrivate(file.key)) recents.renamed(file) }
             attempt.onOpened(document)
+        }
+    }
+
+    /**
+     * Lists the journal [e] set aside, which needed no file but could not be replayed, as one Home offers to recover the edits
+     * from, in place of its restored document, and says why the file did not open. The file was not opened, so it opens without the
+     * journal when next asked for. The journal is listed even if the open was cancelled, since it has been set aside regardless.
+     */
+    private fun setAside(attempt: Opening, e: JournalSetAsideException) {
+        val file = attempt.file
+        runeLog("could not open ${file.key} after ${attempt.waitedMillis()} ms, since its journal was set aside in ${e.directory}: ${e.message}")
+        host.main.post {
+            restored.removeAll { it.key == file.key }
+            kept.add(0, KeptJournal(e.directory, file.name))
+            if (opening[file.key] !== attempt) return@post
+            opening.remove(file.key)
+            openingChanged()
+            error = e.message
         }
     }
 
@@ -316,10 +362,13 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             // A file that never opened has only a stand-in for its name, unless it has been opened before.
             val name = recents.files.firstOrNull { it.key == file.key }?.name ?: file.name
             error =
-                if (e is SecurityException) {
-                    "No access to $name; open it again from its app or with Open"
-                } else {
-                    "Could not open $name: ${e.message ?: e::class.java.simpleName}"
+                when {
+                    e !is SecurityException -> "Could not open $name: ${e.message ?: e::class.java.simpleName}"
+
+                    // A file with a journal is a restored document, whose edits stay in the journal until it is closed.
+                    restoredFor(file.key) != null -> noAccessToOpenRestored(name)
+
+                    else -> "No access to $name; open it again from its app or with Open"
                 }
         }
     }
@@ -513,25 +562,31 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /** The journals earlier processes left, and those they kept. */
     private class Found(val journals: List<FoundJournal>, val kept: List<FoundJournal>)
 
-    private companion object {
+    internal companion object {
         /**
-         * The byte offset [at] names in [source]. A line is found by counting newlines from the start, off the main thread, until
-         * the line is found or [cancelled].
+         * What Home says when a restored document's file cannot be opened for want of access, as when the grant from another app's
+         * "Open in another app" has lapsed. Its edits stay in its journal.
          */
-        fun resolve(source: ByteSource, at: OpenAt, cancelled: () -> Boolean): Long = when (at) {
+        fun noAccessToOpenRestored(name: String): String = "No access to $name. Its edits are kept: send it to Rune again from its app, or choose it with Open."
+
+        /**
+         * The byte offset [at] names in [tree], a document's text. A line is found by counting newlines from the start, off the
+         * main thread, keeping none of the pages read, until the line is found or [cancelled].
+         */
+        private fun resolve(tree: PieceTree, at: OpenAt, cancelled: () -> Boolean): Long = when (at) {
             OpenAt.Start -> 0L
 
-            is OpenAt.Offset -> at.offset.coerceIn(0, source.size)
+            is OpenAt.Offset -> at.offset.coerceIn(0, tree.length)
 
             is OpenAt.Line -> {
                 var remaining = at.line
                 var position = 0L
                 val chunk = ByteArray(1 shl 20)
                 var found = if (remaining <= 0) 0L else -1L
-                while (found < 0 && position < source.size) {
+                while (found < 0 && position < tree.length) {
                     if (cancelled()) throw OperationCanceledException()
-                    val n = minOf(chunk.size.toLong(), source.size - position).toInt()
-                    readFully(source, position, chunk, 0, n)
+                    val n = minOf(chunk.size.toLong(), tree.length - position).toInt()
+                    tree.readThrough(position, chunk, 0, n)
                     for (i in 0 until n) {
                         if (chunk[i] == '\n'.code.toByte() && --remaining == 0L) {
                             found = position + i + 1
@@ -540,7 +595,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                     }
                     position += n
                 }
-                if (found < 0) source.size else found
+                if (found < 0) tree.length else found
             }
         }
     }

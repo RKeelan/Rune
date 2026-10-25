@@ -103,8 +103,14 @@ class MainActivity : ComponentActivity() {
         open(DocumentFile.of(this, launch.key), launch.at, fromHome = false)
     }
 
-    /** The file [key] names, or the text recovered from the kept journal whose key it is. */
-    private fun fileFor(key: String): DocumentFile = app.documents.recoveredFile(key) ?: DocumentFile.of(this, key)
+    /**
+     * The file [key] names, going by the name the recent files remember for it, or the text recovered from the kept journal whose
+     * key it is.
+     */
+    private fun fileFor(key: String): DocumentFile {
+        val documents = app.documents
+        return documents.recoveredFile(key) ?: DocumentFile.of(this, key, documents.recents.files.firstOrNull { it.key == key }?.name)
+    }
 
     /** Opens a file from the system's pickers, keeping access to it so that it reopens from Home after a restart. */
     private fun openPicked(uri: Uri) {

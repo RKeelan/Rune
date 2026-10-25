@@ -17,20 +17,37 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
 
 /**
- * What identifies the version of a file that a document was read from: its URI, and its size and last-modified time when it was
- * opened or last saved. The app compares the recorded identity with the file's current one before saving and on returning to
- * the foreground; a difference means another app or device changed the file.
+ * A file's size and last-modified time, and its content tag if it has one, which tell whether it has changed since it was opened.
+ * A content tag, such as a OneDrive file's `cTag`, changes with the file's content but not with a rename. Any of them is null if
+ * unknown.
  */
-data class OriginalIdentity(val uri: String, val size: Long, val lastModified: Long) {
+data class FileStamp(val size: Long?, val lastModified: Long?, val tag: String? = null) {
+    /**
+     * Whether [other] differs in anything both stamps know: the size, and then the content tags where both have one, or else the
+     * last-modified times.
+     */
+    fun differsFrom(other: FileStamp): Boolean {
+        if (size != null && other.size != null && size != other.size) return true
+        if (tag != null && other.tag != null) return tag != other.tag
+        return lastModified != null && other.lastModified != null && lastModified != other.lastModified
+    }
+}
+
+/**
+ * What identifies the version of a file that a document was read from: its URI, and its size, last-modified time, and content tag
+ * when it was opened or last saved (see [FileStamp]). The time and the tag are null if unknown. The app compares the recorded
+ * identity with the file's current one before saving and on returning to the foreground; a difference means another app or device
+ * changed the file.
+ */
+data class OriginalIdentity(val uri: String, val size: Long, val lastModified: Long?, val tag: String? = null) {
+    /** The file's stamp as this identity records it. */
+    val stamp: FileStamp get() = FileStamp(size, lastModified, tag)
+
     /** Whether [current], read from the file now, shows the file unchanged since this identity was recorded. */
     fun matches(current: OriginalIdentity): Boolean = this == current
 
-    /**
-     * Whether [current], read from the file now, shows the file changed since this identity was recorded: its size differs, or its
-     * last-modified time does where both are known. A last-modified time recorded as -1 is not known.
-     */
-    fun differsFrom(current: OriginalIdentity): Boolean =
-        size != current.size || (lastModified >= 0 && current.lastModified >= 0 && lastModified != current.lastModified)
+    /** Whether [current], read from the file now, shows the file changed since this identity was recorded (see [FileStamp.differsFrom]). */
+    fun differsFrom(current: OriginalIdentity): Boolean = stamp.differsFrom(current.stamp)
 }
 
 /** A journal that cannot be replayed: its log is not a journal, or names a file that is missing or the wrong size. */
@@ -341,6 +358,13 @@ class Journal private constructor(
             }
             return JournalStatus(isModified(records), suspect)
         }
+
+        /**
+         * Whether [recover] reads the file the journal in [directory] was made for, as it does unless the journal records a save or
+         * a copy of the file, after which the document's originals are the journal's own files. Works from the log alone, read as
+         * [recover] reads it. Throws [JournalException] if the log does not start with a journal's first record, whole.
+         */
+        fun readsFile(directory: Path): Boolean = readRecords(directory).none { it.type == SAVE_END || it.type == COPY }
 
         /** Whether the version the journal in [directory] ends at differs from the one last saved (see [status]). */
         fun isModified(directory: Path): Boolean = isModified(readRecords(directory))
@@ -728,18 +752,34 @@ class Journal private constructor(
             }
         }
 
+        /**
+         * Writes [identity]: its URI, its size, its last-modified time, or -1 if that is not known, and its content tag only if it
+         * has one, so that the record of a file without a tag ends at its time. An identity ends every record that holds one, so
+         * [readIdentity] takes whatever follows the time as the tag.
+         */
         private fun DataOutputStream.writeIdentity(identity: OriginalIdentity) {
-            val uri = identity.uri.toByteArray(Charsets.UTF_8)
-            writeInt(uri.size)
-            write(uri)
+            writeString(identity.uri)
             writeLong(identity.size)
-            writeLong(identity.lastModified)
+            writeLong(identity.lastModified ?: -1)
+            identity.tag?.let { writeString(it) }
         }
 
         private fun readIdentity(data: DataInputStream): OriginalIdentity {
-            val uri = ByteArray(data.readInt()).also { data.readFully(it) }
-            return OriginalIdentity(String(uri, Charsets.UTF_8), data.readLong(), data.readLong())
+            val uri = data.readString()
+            val size = data.readLong()
+            val lastModified = data.readLong().takeIf { it >= 0 }
+            val tag = if (data.available() > 0) data.readString() else null
+            return OriginalIdentity(uri, size, lastModified, tag)
         }
+
+        /** [string] in UTF-8, after its length in bytes. */
+        private fun DataOutputStream.writeString(string: String) {
+            val bytes = string.toByteArray(Charsets.UTF_8)
+            writeInt(bytes.size)
+            write(bytes)
+        }
+
+        private fun DataInputStream.readString(): String = String(ByteArray(readInt()).also { readFully(it) }, Charsets.UTF_8)
     }
 }
 

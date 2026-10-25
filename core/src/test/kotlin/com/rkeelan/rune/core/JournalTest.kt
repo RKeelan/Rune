@@ -10,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -477,6 +478,51 @@ class JournalTest {
         val recovered = recoverCopy(directory, file, expectOriginalRead = false)
         recovered.undo(0)
         assertEquals(initial, text(recovered.tree))
+    }
+
+    @Test
+    fun aFileWithAContentTagIsComparedByItsSizeAndTagRatherThanItsTime() {
+        val file = root.resolve("user.txt")
+        Files.write(file, bytes("start"))
+        val tagged = OriginalIdentity("onedrive:drive/item", 5, 1, "c:1")
+        assertFalse("a new time with the same tag", tagged.differsFrom(tagged.copy(lastModified = 2)))
+        assertTrue("a new tag with the same time", tagged.differsFrom(tagged.copy(tag = "c:2")))
+        assertTrue("a new size", tagged.differsFrom(tagged.copy(size = 6)))
+        assertTrue("an untagged file's time", tagged.copy(tag = null).differsFrom(tagged.copy(tag = null, lastModified = 2)))
+        assertFalse("an unknown time", tagged.copy(tag = null).differsFrom(tagged.copy(tag = null, lastModified = null)))
+
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, tagged, PagePool(pageSize, maxPages))
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replace(5, 0, bytes(" one"), 5)
+        journal.close()
+        assertEquals(tagged, Journal.peek(directory))
+
+        val touched = Journal.recover(directory, PagePool(pageSize, maxPages), current = tagged.copy(lastModified = 2)) { openSource(file) }
+        documents.add(touched)
+        assertFalse("only the time changed", touched.suspect)
+        assertEquals(tagged, touched.journal!!.identity)
+        touched.abandon()
+        val changed = Journal.recover(directory, PagePool(pageSize, maxPages), current = tagged.copy(tag = "c:2")) { openSource(file) }
+        documents.add(changed)
+        assertTrue("the tag changed", changed.suspect)
+        assertEquals(tagged.copy(tag = "c:2"), changed.journal!!.identity)
+    }
+
+    @Test
+    fun theRecordOfAnIdentityWithoutATagEndsAtItsTime() {
+        val uri = "content://docs/Log.md"
+        for ((identity, length) in listOf(
+            OriginalIdentity(uri, 5, null) to 1 + 4 + uri.length + 16,
+            OriginalIdentity(uri, 5, 1, "c:1") to 1 + 4 + uri.length + 16 + 4 + 3,
+        )) {
+            val directory = Files.createTempDirectory(root, "journal")
+            Journal.create(directory, identity, PagePool(pageSize, maxPages)).close()
+            val log = Files.readAllBytes(directory.resolve("log"))
+            assertEquals("$identity", length, ByteBuffer.wrap(log).getInt(8))
+            assertEquals(identity, Journal.peek(directory))
+        }
     }
 
     @Test

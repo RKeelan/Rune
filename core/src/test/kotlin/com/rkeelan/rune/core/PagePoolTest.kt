@@ -165,7 +165,7 @@ class PagePoolTest {
         val file = root.resolve("user.txt")
         val initial = "abcdefghij".map { it.toString().repeat(PAGE) }.joinToString("")
         Files.write(file, initial.toByteArray())
-        val journal = Journal.create(root.resolve("journal"), OriginalIdentity("user.txt", initial.length.toLong(), -1), pool)
+        val journal = Journal.create(root.resolve("journal"), OriginalIdentity("user.txt", initial.length.toLong(), null), pool)
         val document = Document(Buffers(OriginalBuffer(PageCache(FileChannelByteSource.open(file), pool))), journal = journal)
         documents.add(document)
         // A replacement, whose bytes the save moves to the archive.

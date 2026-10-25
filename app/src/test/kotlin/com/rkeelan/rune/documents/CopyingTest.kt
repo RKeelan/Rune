@@ -213,7 +213,7 @@ class CopyingTest {
     }
 
     @Test
-    fun `a journal whose copy is missing is kept, and the file opens without it`() {
+    fun `a journal whose copy is missing is kept and listed in place of its document, and the file then opens without it`() {
         val documents = testDocuments(dir)
         val document = openFile(documents, dir, "notes.md", "hello\n")
         type(document, 5, " world")
@@ -221,11 +221,23 @@ class CopyingTest {
         val root = afterKill()
         copies(document.key, root).single().delete()
 
-        val (after, again) = reopen(root)
-        assertTrue(after.error.orEmpty(), after.error.orEmpty().startsWith("Could not restore the unsaved edits to notes.md"))
-        assertEquals("hello\n", text(again))
+        // The journal needs no file, so the file is not opened to open without it.
+        val after = testDocuments(root)
+        main.idle()
+        assertEquals(listOf(notes.path), after.restored.map { it.key })
+        var opened: OpenDocument? = null
+        after.open(PathFile(notes)) { opened = it }
+        main.idle()
+        assertNull(opened)
+        assertTrue(after.error.orEmpty(), after.error.orEmpty().startsWith("Could not reopen notes.md with its unsaved edits: "))
+        assertTrue(after.restored.isEmpty())
         val kept = File(root, "private").listFiles().orEmpty().filter { it.name.startsWith(journalDirectory(document.key, root).name + "-kept-") }
         assertTrue("the edits are kept", Journal.exists(kept.single().toPath()))
+        assertEquals(listOf(kept.single()), after.kept.map { it.directory })
+
+        after.open(PathFile(notes)) { opened = it }
+        main.idle()
+        assertEquals("hello\n", text(opened!!))
     }
 
     @Test

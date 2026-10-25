@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import java.io.File
 import java.nio.file.Path

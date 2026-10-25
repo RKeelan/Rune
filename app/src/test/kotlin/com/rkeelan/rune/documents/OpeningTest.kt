@@ -253,7 +253,8 @@ class OpeningTest {
 
     @Test
     fun `a restored document whose open is cancelled stays listed, with its journal`() {
-        val before = documents()
+        // Not copied on opening, so that replaying the journal reads the file.
+        val before = documents(copies = false)
         val edited = openAndWait(before, slow(notes, hangOpen = false))
         type(edited, 5, " world")
         flush(edited)
@@ -276,6 +277,29 @@ class OpeningTest {
         val again = openAndWait(documents, slow(notes, hangOpen = false))
         assertEquals("hello world\n", text(again))
         assertTrue(documents.restored.isEmpty())
+    }
+
+    @Test
+    fun `a restored document whose journal records a copy opens without asking its provider for the file, which may never answer`() {
+        val before = documents()
+        val edited = openAndWait(before, slow(notes, hangOpen = false))
+        waitFor("the copy") { !edited.readsFile }
+        type(edited, 5, " world")
+        flush(edited)
+        // The app's storage as the app being killed now would leave it.
+        val root = folder.newFolder()
+        File(dir, "private").copyRecursively(File(root, "private"))
+
+        val documents = documents(root)
+        waitFor("the journal to be found") { documents.restored.isNotEmpty() }
+        val hanging = slow(notes).apply { hangStamps = true }
+        val reopened = openAndWait(documents, hanging)
+        assertEquals("hello world\n", text(reopened))
+        assertTrue(reopened.dirty)
+        assertFalse(reopened.readsFile)
+        assertTrue("the provider was not asked for the file", hanging.sources.isEmpty())
+        assertTrue(documents.restored.isEmpty())
+        waitFor("the file's stamp to be asked for once the document is listed") { hanging.waitingStamps.get() == 1 }
     }
 
     @Test

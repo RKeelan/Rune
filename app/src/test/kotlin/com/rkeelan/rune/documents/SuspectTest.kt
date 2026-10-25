@@ -148,7 +148,10 @@ class SuspectTest {
         val document = open(documents)
         assertEquals("hi\n", text(document))
         assertFalse(document.suspect)
-        assertEquals("Could not restore the unsaved edits to notes.md: it has changed since, too much for them to be put back", documents.error)
+        assertEquals(
+            "Could not reopen notes.md with its unsaved edits: it has changed since, too much for them to be put back. They are kept, listed as Edits not put back.",
+            documents.error,
+        )
         assertEquals("notes.md", documents.kept.single().name)
     }
 }

@@ -4,6 +4,7 @@ import android.os.CancellationSignal
 import android.os.Looper
 import android.os.OperationCanceledException
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.FileStamp
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream

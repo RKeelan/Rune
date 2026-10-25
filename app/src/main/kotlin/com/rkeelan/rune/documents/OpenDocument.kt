@@ -18,6 +18,7 @@ import com.rkeelan.rune.core.Difference
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.EditsDoNotFitException
 import com.rkeelan.rune.core.FileChannelByteSource
+import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.OriginalIdentity
@@ -138,6 +139,21 @@ class DocumentHost(
         FoundJournal(key, directory)
     }
 
+    /**
+     * Whether opening the file [key] names reads the file: it has no journal, or one whose replay reads it, recording neither a
+     * copy of the file nor a save ([Journal.readsFile]). A journal that cannot be read counts as reading the file, since replaying
+     * it fails, and the file then opens without it. Reads the journal, so call it off the main thread, once the work on the
+     * journal's directory asked for before is done.
+     */
+    fun readsFile(key: String): Boolean {
+        val directory = journalDirectory(key).toPath()
+        return try {
+            !Journal.exists(directory) || Journal.readsFile(directory)
+        } catch (_: IOException) {
+            true
+        }
+    }
+
     /** Deletes the journal of the file [key] names, and the private copies its saves made. */
     fun deleteJournal(key: String) {
         val directory = journalDirectory(key)
@@ -198,10 +214,12 @@ class FoundJournal(val key: String, val directory: File, val recovered: String? 
  * document, its undo history, and its journal last until it is closed.
  */
 @Stable
-class OpenDocument internal constructor(val file: DocumentFile, private val host: DocumentHost, raw: ByteSource, stamp: FileStamp?, start: Long) :
-    ListedDocument {
+class OpenDocument internal constructor(val file: DocumentFile, private val host: DocumentHost, raw: ByteSource?, stamp: FileStamp?) : ListedDocument {
     override val key: String get() = file.key
-    override val name: String get() = file.name
+
+    /** The file's name as it was when the document opened, and as [describeFile] finds it afterwards. */
+    override var name: String by mutableStateOf(file.name)
+        private set
     override val location: String get() = file.location
 
     /** Markdown and MDX are set in a proportional font, which suits prose; everything else in a monospaced one. */
@@ -209,7 +227,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     // Declared before [document], since opening it can set them.
 
-    /** The file's stamp when it was opened or last saved. */
+    /** The file's stamp when it was opened or last saved, or for a document opened without its file, as its journal records it. */
     private var stamp: FileStamp? = stamp
 
     private val reader: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "pages-$name").apply { isDaemon = true } }
@@ -244,8 +262,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             onFailed = { cache, e -> host.main.post { if (!released && cache === document.buffers.original?.cache) onChangedOnDisk("read failed: $e") } },
         )
 
-    /** The file the document was opened from, read until a copy of it or a save makes a file of Rune's own its original. */
-    private val fileSource: ByteSource = closesWhenIdle(raw)
+    /**
+     * The file the document was opened from, read until a copy of it or a save makes a file of Rune's own its original. Null if
+     * the document opened without its file, as one whose journal records a copy or a save does.
+     */
+    private val fileSource: ByteSource? = raw?.let(::closesWhenIdle)
 
     /**
      * Whether the document reads the file it was opened from, as it does until a copy made on opening (see [startCopy]) or a save
@@ -268,7 +289,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     override var suspect by mutableStateOf(false)
         private set
 
-    /** Why the unsaved edits kept for the file could not be restored, if they could not; the file opens without them. */
+    /**
+     * Why the unsaved edits kept for the file could not be restored, if they could not. A document that opened with its file opens
+     * without them; one that did not fails to open ([JournalSetAsideException]).
+     */
     var recoveryFailure: String? = null
         private set
 
@@ -276,7 +300,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var keptDirectory: File? = null
         private set
 
-    val document: Document = openDocument(raw)
+    val document: Document = openDocument()
 
     /** The flavour of Markdown the file is highlighted as, or null for a file that is not highlighted. */
     private val dialect: Dialect? = Dialect.forFileName(file.typeName)
@@ -293,8 +317,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** The revision last reported to the highlighter. */
     private var reportedRevision = document.revision
 
-    /** Where the editor was, so that it returns there; it opens at [start]. */
-    var position: EditorPosition = EditorPosition.at(start.coerceIn(0, document.length))
+    /** Where the editor was, so that it returns there. It opens at the start, unless the open asked for somewhere else. */
+    var position: EditorPosition = EditorPosition.at(0)
 
     /** The editor view showing this document, if one is. */
     var listener: DocumentListener? = null
@@ -340,11 +364,22 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var openedAt = SystemClock.elapsedRealtimeNanos()
         internal set
 
-    /** Replays the journal an earlier process left for the file, or starts one if there is none to replay. */
-    private fun openDocument(raw: ByteSource): Document {
+    /**
+     * Replays the journal an earlier process left for the file, or starts one if there is none to replay. A journal that needed no
+     * file but could not be replayed has been set aside, and the file was not opened to open without it, so this throws
+     * [JournalSetAsideException].
+     */
+    private fun openDocument(): Document {
         val directory = journalDir.toPath()
-        if (Journal.exists(directory)) recover(raw, directory)?.let { return it }
-        val identity = OriginalIdentity(key, raw.size, stamp?.lastModified ?: -1)
+        if (Journal.exists(directory)) recover(directory)?.let { return it }
+        if (fileSource == null) {
+            val kept = keptDirectory ?: throw IOException("$name was not opened, and has no journal to replay")
+            throw JournalSetAsideException(
+                kept,
+                recoveryFailure ?: "Could not reopen $name with its unsaved edits. They are kept, listed as Edits not put back.",
+            )
+        }
+        val identity = OriginalIdentity(key, fileSource.size, stamp?.lastModified, stamp?.tag)
         val journal = Journal.create(directory, identity, pages, openSaved = ::openSaved)
         return Document(Buffers(OriginalBuffer(PageCache(fileSource, pages))), journal = journal)
     }
@@ -354,17 +389,17 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * as when the file has changed since it was made, is moved aside and kept, never deleted; [recoveryFailure] says so, and this
      * returns null for the file to open without it.
      */
-    private fun recover(raw: ByteSource, directory: Path): Document? {
+    private fun recover(directory: Path): Document? {
         val started = SystemClock.elapsedRealtime()
         val opened = ArrayList<ByteSource>()
         var readsTheFile = false
         val document =
             try {
                 // A file changed since the journal last read it has the journal replayed onto it as it now is.
-                val current = OriginalIdentity(key, raw.size, stamp?.lastModified ?: -1)
+                val current = fileSource?.let { OriginalIdentity(key, it.size, stamp?.lastModified, stamp?.tag) }
                 Journal.recover(directory, pages, openSaved = { openSaved(it).also(opened::add) }, current = current) {
                     readsTheFile = true
-                    fileSource
+                    fileSource ?: throw IOException("the journal reads the file, which was not opened")
                 }
             } catch (e: Exception) {
                 opened.forEach { runCatching { it.close() } }
@@ -378,15 +413,15 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                         is EditsDoNotFitException -> "it has changed since, too much for them to be put back"
                         else -> e.message ?: e::class.java.simpleName
                     }
-                recoveryFailure = "Could not restore the unsaved edits to $name: $why"
+                recoveryFailure = "Could not reopen $name with its unsaved edits: $why. They are kept, listed as Edits not put back."
                 return null
             }
         // The file as it is now, which a journal that no longer reads it need not match.
         val now = stamp
-        stamp = document.journal!!.identity.toStamp()
+        stamp = document.journal!!.identity.stamp
         // After a save, or once the file has been copied, the original is a file in the journal's directory, and the file is not read.
         if (!readsTheFile) {
-            fileSource.close()
+            fileSource?.close()
             readsFile = false
             if (now != null && stamp?.differsFrom(now) == true) fileChanged = true
         }
@@ -575,15 +610,47 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
+     * Asks for the file's name and stamp on the document's file thread, for a document that opened without its file, as one whose
+     * journal records a copy or a save does. Until then it goes by the name the recent files remember, or a stand-in from its key; a
+     * name that differs is shown from then on, and [onRenamed] hears of it. A change to the file is found as on returning to the
+     * foreground ([checkForChanges]). A provider that fails to answer, or answers nothing, changes nothing.
+     */
+    internal fun describeFile(onRenamed: () -> Unit) {
+        fileThread.execute {
+            try {
+                file.describe()
+            } catch (e: Exception) {
+                // A provider can throw anything across Binder, and an exception left uncaught on this thread would end the app.
+                runeLog("could not ask for the name of $name: $e")
+                return@execute
+            }
+            val described = file.name
+            host.main.post {
+                if (released || described == name) return@post
+                name = described
+                onRenamed()
+            }
+        }
+        checkForChanges()
+    }
+
+    /**
      * Checks the file's stamp, as on returning to the foreground. While the document reads the file, a change is treated as
      * [onChangedOnDisk] treats it. Once it reads a file of Rune's own, a change only sets [fileChanged], since the text shown is
-     * still whole, and the next save asks before overwriting the change.
+     * still whole, and the next save asks before overwriting the change. A stamp that cannot be had changes nothing.
      */
     internal fun checkForChanges() {
         if (saving != null || changedOnDisk) return
         val before = stamp ?: return
         fileThread.execute {
-            val now = file.stamp() ?: return@execute
+            val now =
+                try {
+                    file.stamp()
+                } catch (e: Exception) {
+                    // A provider can throw anything across Binder, and an exception left uncaught on this thread would end the app.
+                    runeLog("could not ask for the stamp of $name: $e")
+                    null
+                } ?: return@execute
             if (!before.differsFrom(now)) return@execute
             host.main.post {
                 if (stamp != before || released) return@post
@@ -910,7 +977,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** Records that the file holds the version [save] saved, with its [stamp] if that is known. */
     private fun saved(save: Save, stamp: FileStamp?) {
         saving = null
-        document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified ?: -1))
+        document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified, stamp?.tag))
         this.stamp = stamp
         fileChanged = false
         suspect = document.suspect
@@ -1093,8 +1160,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 }
 
-/** The stamp this identity records, in which a last-modified time recorded as -1 is not known. */
-private fun OriginalIdentity.toStamp() = FileStamp(size, lastModified.takeIf { it >= 0 })
+/**
+ * A journal set aside in [directory] because it could not be replayed, as when a copy of the file it records is missing, for a
+ * document whose file was not opened, since the journal needed none. Home lists the journal for its edits to be recovered, and
+ * the file opens without it when next asked for.
+ */
+internal class JournalSetAsideException(val directory: File, message: String) : IOException(message)
 
 /** How far a save has got, in order. */
 private enum class Stage {

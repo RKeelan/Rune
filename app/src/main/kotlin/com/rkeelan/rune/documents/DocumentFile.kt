@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.FileStamp
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
@@ -19,13 +20,6 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
-
-/** A file's size and last-modified time, which tell whether it has changed since it was opened. Either is null if unknown. */
-data class FileStamp(val size: Long?, val lastModified: Long?) {
-    /** Whether [other] differs in anything both stamps know. */
-    fun differsFrom(other: FileStamp): Boolean = (size != null && other.size != null && size != other.size) ||
-        (lastModified != null && other.lastModified != null && lastModified != other.lastModified)
-}
 
 /**
  * A file Rune can open: one from the Storage Access Framework, or, in the dev flavour, one named by its path. [key] names it in
@@ -39,7 +33,10 @@ data class FileStamp(val size: Long?, val lastModified: Long?) {
 interface DocumentFile {
     val key: String
 
-    /** The file's name, such as "Log.md". A file from a provider has a stand-in, from its URI, until [describe] has asked for it. */
+    /**
+     * The file's name, such as "Log.md". A file from a provider goes by the name it was last known by, as the recent files remember
+     * it, or else a stand-in from its URI, until [describe] has asked for it.
+     */
     val name: String
 
     /** Where the file is, such as "Download/rune-test" or "OneDrive", which never needs the provider. */
@@ -54,7 +51,7 @@ interface DocumentFile {
     /** Opens the file for positional reads. */
     fun open(cancel: CancellationSignal? = null): ByteSource
 
-    /** The file's stamp as it is now, or null if it cannot be found. */
+    /** The file's stamp as it is now, or null if it cannot be found or asked for now, as without access to it. */
     fun stamp(cancel: CancellationSignal? = null): FileStamp?
 
     /**
@@ -76,8 +73,9 @@ interface DocumentFile {
     fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp?
 
     companion object {
-        /** The file that [key], a content URI or a path, names. */
-        fun of(context: Context, key: String): DocumentFile = if (key.startsWith("content:")) SafFile(context, key.toUri()) else PathFile(File(key))
+        /** The file that [key], a content URI or a path, names, which goes by [name], the name it was last known by, if that is known. */
+        fun of(context: Context, key: String, name: String? = null): DocumentFile =
+            if (key.startsWith("content:")) SafFile(context, key.toUri(), name) else PathFile(File(key))
 
         /** The name of the file [key] names as far as the key tells it, which for a content URI is a stand-in until its provider is asked. */
         fun nameOf(key: String): String = if (key.startsWith("content:")) SafFile.nameFrom(key.toUri()) else File(key).name
@@ -96,8 +94,11 @@ interface WriteProgress {
 /** A write that failed before it changed the file, such as one refused for want of access, and left the file as it was. */
 class FileUnchangedException(cause: Throwable) : IOException(cause.message, cause)
 
-/** A file from another app, through the Storage Access Framework. */
-class SafFile(context: Context, val uri: Uri) : DocumentFile {
+/**
+ * A file from another app, through the Storage Access Framework, which goes by [lastName], the name it was last known by, if that
+ * is known, until [describe] asks its provider.
+ */
+class SafFile(context: Context, val uri: Uri, private val lastName: String? = null) : DocumentFile {
     private val resolver: ContentResolver = context.contentResolver
     private val packageManager = context.packageManager
 
@@ -106,7 +107,7 @@ class SafFile(context: Context, val uri: Uri) : DocumentFile {
     @Volatile
     private var displayName: String? = null
 
-    override val name: String get() = displayName ?: nameFrom(uri)
+    override val name: String get() = displayName ?: lastName ?: nameFrom(uri)
 
     override val location: String by lazy { folderOf(uri) ?: providerLabel() }
 

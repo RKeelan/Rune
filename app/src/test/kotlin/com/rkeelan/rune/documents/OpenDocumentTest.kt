@@ -210,11 +210,27 @@ class OpenDocumentTest {
         assertEquals("hi\n", text(again))
         assertFalse(again.dirty)
         assertFalse(again.canUndo)
-        assertTrue(after.error.orEmpty(), after.error.orEmpty().startsWith("Could not restore the unsaved edits to notes.md"))
+        assertTrue(after.error.orEmpty(), after.error.orEmpty().startsWith("Could not reopen notes.md with its unsaved edits: "))
         val kept = File(root, "private").listFiles().orEmpty().filter { it.name.startsWith(journalDirectory(root).name + "-kept-") }
         assertEquals(1, kept.size)
         assertTrue("the kept journal is whole", Journal.exists(kept.single().toPath()))
         assertFalse("the new journal has nothing in it yet", Journal.exists(journalDirectory(root).toPath()))
+    }
+
+    @Test
+    fun `opening at a line finds the line in the document as its journal left it, not in the file`() {
+        file.writeText("a\nb\nc\n")
+        val edited = open(testDocuments(dir))
+        type(edited, 0, "xx\n")
+        edited.document.journal!!.flush()
+        val root = afterKill()
+
+        val documents = testDocuments(root)
+        var opened: OpenDocument? = null
+        documents.open(PathFile(file), OpenAt.Line(1)) { opened = it }
+        main.idle()
+        assertEquals("xx\na\nb\nc\n", text(opened!!))
+        assertEquals("the start of \"a\", the document's second line", 3L, opened.position.jump)
     }
 
     @Test
@@ -279,7 +295,7 @@ class OpenDocumentTest {
     @Test
     fun `undoing back to the text as opened leaves no unsaved edits, whatever the line index did meanwhile`() {
         val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
-        val notes = OpenDocument(PathFile(file), host, PathFile(file).open(), PathFile(file).stamp(), 0)
+        val notes = OpenDocument(PathFile(file), host, PathFile(file).open(), PathFile(file).stamp())
         // An edit before the line index is built, so that the version it undoes to has its line counts filled in afterwards.
         type(notes, 0, "x")
         notes.startIndex()

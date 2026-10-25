@@ -66,6 +66,11 @@ class SafFileTest {
         file.describe()
         assertEquals("Log.md", file.name)
         assertEquals(1, HangingProvider.queries.get())
+
+        val known = SafFile(RuntimeEnvironment.getApplication(), uri, "Notes.md")
+        assertEquals("the name it was last known by", "Notes.md", known.name)
+        known.describe()
+        assertEquals("Log.md", known.name)
     }
 
     @Test

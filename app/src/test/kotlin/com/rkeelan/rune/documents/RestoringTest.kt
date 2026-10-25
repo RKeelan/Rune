@@ -181,7 +181,8 @@ class RestoringTest {
 
     @Test
     fun `a restored document whose file is gone stays listed, with its journal`() {
-        val before = edit(testDocuments(dir), notes)
+        // Not copied on opening, so that replaying the journal reads the file.
+        val before = edit(testDocuments(dir, copyLimit = 0), notes)
         val (documents, root) = afterKill()
         // As the killed process would have, so that the file can be deleted.
         before.abandon()
@@ -195,8 +196,9 @@ class RestoringTest {
     }
 
     @Test
-    fun `a restored document whose access has lapsed says how to open it again, and keeps its journal`() {
-        edit(testDocuments(dir), notes)
+    fun `a restored document whose access has lapsed says its edits are kept and how to open it again, and keeps its journal`() {
+        // Not copied on opening, so that replaying the journal reads the file.
+        edit(testDocuments(dir, copyLimit = 0), notes)
         val (documents, root) = afterKill()
         val lapsed =
             object : DocumentFile by PathFile(notes) {
@@ -208,11 +210,77 @@ class RestoringTest {
 
         documents.open(lapsed) {}
         main.idle()
-        assertEquals("No access to notes.md; open it again from its app or with Open", documents.error)
+        assertEquals("No access to notes.md. Its edits are kept: send it to Rune again from its app, or choose it with Open.", documents.error)
         assertEquals(listOf(notes.path), documents.restored.map { it.key })
         assertTrue(Journal.exists(journalDirectory(root, notes.path).toPath()))
 
         assertEquals("opened again, it has its edits", "edited hello\n", text(open(documents, PathFile(notes))))
+    }
+
+    @Test
+    fun `a restored document whose journal records a copy opens though its access has lapsed, and finds a change to its file once listed`() {
+        val before = edit(testDocuments(dir), notes)
+        assertFalse("the file was copied on opening", before.readsFile)
+        val (documents, _) = afterKill()
+        var describedOnceListed: Boolean? = null
+        val lapsed =
+            object : DocumentFile by PathFile(notes) {
+                // The stand-in a provider's file has until its provider is asked for its name, which the journal's open never does.
+                override val name = "document-1234"
+
+                override fun open(cancel: CancellationSignal?): ByteSource = throw SecurityException("Permission Denial")
+
+                override fun describe(cancel: CancellationSignal?) {
+                    describedOnceListed = documents.find(key) != null
+                }
+            }
+        notes.writeText("changed elsewhere\n")
+
+        val reopened = open(documents, lapsed)
+        assertEquals("edited hello\n", text(reopened))
+        assertTrue(reopened.dirty)
+        assertNull(documents.error)
+        assertEquals("the provider is asked for the name only once the document is listed", true, describedOnceListed)
+        assertTrue("the file's stamp no longer matches the journal's", reopened.fileChanged)
+        assertFalse(reopened.changedOnDisk)
+    }
+
+    @Test
+    fun `a restored document opened without its file opens though its provider throws when asked for the name and stamp`() {
+        edit(testDocuments(dir), notes)
+        val (documents, _) = afterKill()
+        val failing =
+            object : DocumentFile by PathFile(notes) {
+                override fun describe(cancel: CancellationSignal?) = throw IllegalStateException("the provider failed")
+
+                override fun stamp(cancel: CancellationSignal?) = throw IllegalStateException("the provider failed")
+            }
+
+        // The document's file thread runs on this one here, so an exception left uncaught on it would fail the test.
+        val reopened = open(documents, failing)
+        assertEquals("edited hello\n", text(reopened))
+        assertEquals("notes.md", reopened.name)
+        assertFalse(reopened.fileChanged)
+        assertNull(documents.error)
+    }
+
+    @Test
+    fun `a restored document opened without its file goes by its name among the recent files until its provider gives another`() {
+        edit(testDocuments(dir), notes)
+        val (documents, _) = afterKill()
+        var renamed = false
+        val file =
+            object : DocumentFile by PathFile(notes) {
+                override val name get() = if (renamed) "Renamed.md" else "notes.md"
+
+                override fun describe(cancel: CancellationSignal?) {
+                    renamed = true
+                }
+            }
+
+        val reopened = open(documents, file)
+        assertEquals("Renamed.md", reopened.name)
+        assertEquals(listOf("Renamed.md"), documents.recents.files.map { it.name })
     }
 
     @Test

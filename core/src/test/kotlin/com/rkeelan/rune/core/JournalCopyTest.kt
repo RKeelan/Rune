@@ -120,12 +120,37 @@ class JournalCopyTest {
             val copy = Files.createTempDirectory(root, "cut")
             Files.list(directory).use { it.toList() }.forEach { Files.copy(it, copy.resolve(it.fileName)) }
             FileChannel.open(copy.resolve("log"), StandardOpenOption.WRITE).use { it.truncate(cut) }
+            assertTrue("cut at $cut", Journal.readsFile(copy))
             val recovered = Journal.recover(copy, PagePool(pageSize, maxPages)) { openSource(file) }.also(documents::add)
             assertEquals("cut at $cut", "hello big world\n", text(recovered))
             val left = Files.list(copy).use { files -> files.toList() }.filter { it.fileName.toString().startsWith("original-") }
             assertEquals("the copy no record names is deleted", emptyList<Path>(), left)
             recovered.abandon()
         }
+    }
+
+    @Test
+    fun replayingReadsTheFileUntilTheJournalRecordsACopyOrASave() {
+        val document = open("hello world\n")
+        edit(document, 5, 0, " big")
+        document.journal!!.flush()
+        assertTrue(Journal.readsFile(directory))
+        adoptCopy(document)
+        document.journal!!.flush()
+        assertFalse(Journal.readsFile(directory))
+        assertEquals("hello big world\n", text(recoverWithoutFile()))
+
+        val saved = root.resolve("saved")
+        Files.write(file, bytes("hello\n"))
+        val journal = Journal.create(saved, identity(file), PagePool(pageSize, maxPages))
+        val unsaved = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), { clock }, journal).also(documents::add)
+        edit(unsaved, 5, 0, " world")
+        val save = unsaved.beginSave()
+        assertTrue(save.write())
+        unsaved.finishSave(save)
+        journal.flush()
+        assertFalse(Journal.readsFile(saved))
+        assertEquals("hello world\n", text(recoverWithoutFile(saved)))
     }
 
     @Test

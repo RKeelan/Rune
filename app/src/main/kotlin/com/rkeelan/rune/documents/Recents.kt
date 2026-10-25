@@ -33,6 +33,9 @@ class Recents(private val file: File, private val writer: Executor, private val 
         update(listOf(entry) + files.filter { it.key != document.key })
     }
 
+    /** Records [document]'s name as it now is, as when its provider has been asked for it, without moving it. */
+    fun renamed(document: DocumentFile) = update(files.map { if (it.key == document.key) it.copy(name = document.name) else it })
+
     /** Forgets [key], as for a file that can no longer be opened. */
     fun forget(key: String) = update(files.filter { it.key != key })
 

@@ -40,7 +40,7 @@ class LineCountTest {
     private fun document(): Document {
         val original = OriginalBuffer(PageCache(MemorySource(text.toByteArray()), pool))
         assertTrue(original.buildIndex())
-        val journal = Journal.create(root.resolve("journal"), OriginalIdentity("file", text.length.toLong(), -1), pool)
+        val journal = Journal.create(root.resolve("journal"), OriginalIdentity("file", text.length.toLong(), null), pool)
         return Document(Buffers(original), journal = journal).also(documents::add)
     }
 
