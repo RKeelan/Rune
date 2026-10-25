@@ -1,0 +1,370 @@
+package com.rkeelan.rune.core.graph
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.io.Closeable
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.time.Instant
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * A fake of Microsoft Graph and of the `consumers` token endpoint, serving one personal drive held in memory at the same paths
+ * as Microsoft's, from [origin]. It listens on [address], by default the loopback address and a free port; the emulator reaches
+ * the PC's loopback address at 10.0.2.2.
+ *
+ * It answers as Graph's documentation says Graph does, and stricter where that catches more: a refresh token it has accepted
+ * once is refused, so a client that keeps an old one fails. Its drive gives IDs as Graph has: item IDs start with the drive's ID
+ * in upper case, and items name their drive by [givenDriveId], with its leading zero dropped (see [OneDriveKey]). It accepts a
+ * drive ID in any of these forms.
+ *
+ * A test can make the next requests that match fail, stall, or lose their answer (see [Fault] and [fail]), and reads what was
+ * asked of it in [requests]. Its tokens are labels such as `access-1`, not credentials.
+ */
+class FakeGraph(address: InetSocketAddress = InetSocketAddress(InetAddress.getLoopbackAddress(), 0)) : Closeable {
+    val clientId = "fake-client"
+
+    /** The drive's ID as its item IDs start with it, and its 16 digits in lower case, as the key holds it. */
+    val driveId = "0ABCDEF123456789"
+    val normalDriveId = "0abcdef123456789"
+
+    /** The drive's ID as Graph names it in an item's parent reference and in the drive's own ID. */
+    val givenDriveId = "ABCDEF123456789"
+
+    private val server: HttpServer = HttpServer.create(address, 0)
+
+    val origin: String get() = "http://${server.address.address.hostAddress}:${server.address.port}"
+    val endpoints: GraphEndpoints get() = GraphEndpoints(origin, origin)
+
+    /** The most items a page of a listing holds, whatever the client asks for. */
+    @Volatile
+    var pageSize = 200
+
+    /** The origin the next page of a listing is said to be at, if not the fake's own. */
+    @Volatile
+    var nextLinkOrigin: String? = null
+
+    /** The error each refresh is refused with, such as `invalid_grant`, or null to grant it. */
+    @Volatile
+    var refusal: String? = null
+
+    /** How long an access token lasts, in seconds, as the token endpoint says. */
+    @Volatile
+    var expiresIn = 3599L
+
+    class Recorded(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>, val body: ByteArray) {
+        val form: Map<String, String> get() = parseQuery(body.decodeToString())
+
+        fun header(name: String): String? = headers[name.lowercase()]
+    }
+
+    /** What has been asked of the fake, in order. */
+    val requests: MutableList<Recorded> = Collections.synchronizedList(ArrayList())
+
+    val tokenRequests: List<Recorded> get() = synchronized(requests) { requests.filter { it.path == TOKEN_PATH } }
+    val graphRequests: List<Recorded> get() = synchronized(requests) { requests.filter { it.path.startsWith("/v1.0/") } }
+
+    sealed interface Fault {
+        /** Answers [status], with [retryAfter] in `Retry-After` if given, and Graph's error with [code]. */
+        class Status(val status: Int, val retryAfter: String? = null, val code: String = "fault") : Fault
+
+        /** Answers only once [release] is counted down. */
+        class Stall(val release: CountDownLatch) : Fault
+
+        /** Answers its status and half its body, waits until [release] is counted down, and drops the connection. */
+        class StallBody(val release: CountDownLatch) : Fault
+
+        /** Does what the request asks and drops the connection without answering, so that the answer is lost. */
+        data object LoseAnswer : Fault
+
+        /** Drops the connection without doing what the request asks. */
+        data object Drop : Fault
+    }
+
+    private class Pending(val matches: (Recorded) -> Boolean, var times: Int, val fault: Fault)
+
+    private val faults = ArrayList<Pending>()
+    private val stalledLatch = CountDownLatch(1)
+
+    /** Makes the next [times] requests that [matches] meet [fault]. */
+    fun fail(fault: Fault, times: Int = 1, matches: (Recorded) -> Boolean = { true }) {
+        synchronized(faults) { faults += Pending(matches, times, fault) }
+    }
+
+    /** Waits for a request to stall, and fails if none does. */
+    fun awaitStall() = check(stalledLatch.await(5, TimeUnit.SECONDS)) { "No request stalled" }
+
+    // The drive and the tokens, guarded by lock.
+    private val lock = Any()
+
+    class Item(val id: String, var name: String, val parentId: String?, val isFolder: Boolean, var content: ByteArray, var version: Int, var modified: Instant)
+
+    private val items = LinkedHashMap<String, Item>()
+    private var nextId = 0
+    private var clock = Instant.parse("2026-10-25T12:00:00Z")
+    private val accessTokens = HashSet<String>()
+    private val refreshTokens = HashSet<String>()
+    private val codes = HashMap<String, Pair<String, String>>()
+    private var issued = 0
+
+    val rootId: String
+
+    init {
+        rootId = add(null, "root", isFolder = true, content = ByteArray(0)).id
+        server.executor = Executors.newCachedThreadPool { runnable -> Thread(runnable, "fake-graph").apply { isDaemon = true } }
+        server.createContext("/") { exchange -> handle(exchange) }
+        server.start()
+    }
+
+    private val closed = AtomicBoolean()
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) server.stop(0)
+    }
+
+    val root: ItemRef get() = ItemRef(givenDriveId, rootId)
+
+    fun addFolder(parent: String, name: String): String = add(parent, name, isFolder = true, content = ByteArray(0)).id
+
+    fun addFile(parent: String, name: String, content: ByteArray): String = add(parent, name, isFolder = false, content = content).id
+
+    fun item(id: String): Item? = synchronized(lock) { items[id] }
+
+    fun childNames(folder: String): List<String> = synchronized(lock) { items.values.filter { it.parentId == folder }.map { it.name } }
+
+    /** A refresh token the token endpoint accepts, as a sign-in leaves. */
+    fun signIn(): String = synchronized(lock) { "refresh-${++issued}".also(refreshTokens::add) }
+
+    /** An authorisation code, as sign-in's redirect brings, that the token endpoint exchanges with [verifier] and [redirectUri]. */
+    fun authorisationCode(verifier: String, redirectUri: String): String =
+        synchronized(lock) { "code-${++issued}".also { codes[it] = verifier to redirectUri } }
+
+    fun isRefreshTokenValid(token: String): Boolean = synchronized(lock) { token in refreshTokens }
+
+    /** Makes every access token issued so far expire, so that Graph answers 401 to each. */
+    fun expireAccessTokens() = synchronized(lock) { accessTokens.clear() }
+
+    private fun add(parent: String?, name: String, isFolder: Boolean, content: ByteArray): Item = synchronized(lock) {
+        val id = "$driveId!s${(nextId++).toString(16).padStart(32, '0')}"
+        Item(id, name, parent, isFolder, content, version = 1, modified = tick()).also { items[id] = it }
+    }
+
+    private fun tick(): Instant = clock.also { clock = clock.plusSeconds(1) }
+
+    private class Answer(val status: Int, val body: ByteArray = ByteArray(0), val headers: Map<String, String> = emptyMap())
+
+    private fun handle(exchange: HttpExchange) {
+        try {
+            val recorded = Recorded(
+                exchange.requestMethod,
+                exchange.requestURI.rawPath,
+                parseQuery(exchange.requestURI.rawQuery.orEmpty()),
+                exchange.requestHeaders.entries.associate { (name, values) -> name.lowercase() to values.first() },
+                exchange.requestBody.readAllBytes(),
+            )
+            requests += recorded
+            val fault = takeFault(recorded)
+            when (fault) {
+                is Fault.Drop -> return exchange.close()
+
+                is Fault.Status -> return respond(exchange, statusAnswer(fault))
+
+                is Fault.Stall -> {
+                    stalledLatch.countDown()
+                    fault.release.await()
+                }
+
+                else -> Unit
+            }
+            val answer = route(recorded)
+            when (fault) {
+                is Fault.LoseAnswer -> exchange.close()
+
+                is Fault.StallBody -> {
+                    exchange.sendResponseHeaders(answer.status, answer.body.size.toLong())
+                    exchange.responseBody.write(answer.body, 0, answer.body.size / 2)
+                    exchange.responseBody.flush()
+                    stalledLatch.countDown()
+                    fault.release.await()
+                    exchange.close()
+                }
+
+                else -> respond(exchange, answer)
+            }
+        } catch (_: Exception) {
+            exchange.close()
+        }
+    }
+
+    private fun takeFault(recorded: Recorded): Fault? = synchronized(faults) {
+        val pending = faults.firstOrNull { it.times > 0 && it.matches(recorded) } ?: return null
+        pending.times--
+        pending.fault
+    }
+
+    private fun respond(exchange: HttpExchange, answer: Answer) {
+        answer.headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
+        if (answer.body.isNotEmpty()) exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(answer.status, if (answer.body.isEmpty()) -1 else answer.body.size.toLong())
+        exchange.responseBody.use { it.write(answer.body) }
+    }
+
+    private fun statusAnswer(fault: Fault.Status): Answer =
+        Answer(fault.status, graphError(fault.code), fault.retryAfter?.let { mapOf("Retry-After" to it) } ?: emptyMap())
+
+    private fun route(request: Recorded): Answer {
+        if (request.path == TOKEN_PATH && request.method == "POST") return token(request.form)
+        if (!request.path.startsWith("/v1.0/")) return Answer(404, graphError("itemNotFound"))
+        val token = request.header("Authorization")?.removePrefix("Bearer ")
+        if (synchronized(lock) { token !in accessTokens }) return Answer(401, graphError("InvalidAuthenticationToken"), mapOf("WWW-Authenticate" to "Bearer"))
+        val path = request.path.removePrefix("/v1.0")
+        CREATE.matchEntire(path)?.let { match ->
+            val (drive, parent, name) = match.destructured
+            if (request.method != "PUT") return Answer(405)
+            return create(drive, decode(parent), decode(name), request)
+        }
+        CHILDREN.matchEntire(path)?.let { match ->
+            val (drive, id) = match.destructured
+            return children(drive, decode(id), request.query)
+        }
+        ITEM.matchEntire(path)?.let { match ->
+            val (drive, id) = match.destructured
+            val item = itemIn(drive, decode(id)) ?: return Answer(404, graphError("itemNotFound"))
+            return json(200, itemJson(item))
+        }
+        return when (path) {
+            "/me/drive" -> json(200, buildJsonObject { put("id", givenDriveId) })
+            "/me/drive/root" -> json(200, itemJson(item(rootId)!!))
+            else -> Answer(404, graphError("itemNotFound"))
+        }
+    }
+
+    private fun itemIn(drive: String, id: String): Item? = if (OneDriveKey.driveId(decode(drive)) != normalDriveId) null else item(id)
+
+    private fun children(drive: String, id: String, query: Map<String, String>): Answer {
+        val folder = itemIn(drive, id) ?: return Answer(404, graphError("itemNotFound"))
+        val all = synchronized(lock) { items.values.filter { it.parentId == folder.id } }
+        val size = minOf(query["\$top"]?.toIntOrNull() ?: 200, pageSize)
+        val start = query["\$skiptoken"]?.toIntOrNull() ?: 0
+        val page = all.drop(start).take(size)
+        return json(
+            200,
+            buildJsonObject {
+                put("value", JsonArray(page.map(::itemJson)))
+                if (start + size < all.size) {
+                    val rest = query.filterKeys { it != "\$skiptoken" }.entries.joinToString("&") { (k, v) -> "$k=$v" }
+                    put("@odata.nextLink", "${nextLinkOrigin ?: origin}/v1.0/drives/$drive/items/$id/children?$rest&\$skiptoken=${start + size}")
+                }
+            },
+        )
+    }
+
+    private fun create(drive: String, parentId: String, name: String, request: Recorded): Answer {
+        val parent = itemIn(drive, parentId) ?: return Answer(404, graphError("itemNotFound"))
+        // Graph's default for a PUT is to replace an item of the same name.
+        val behaviour = request.query["@microsoft.graph.conflictBehavior"] ?: "replace"
+        val item = synchronized(lock) {
+            val existing = items.values.firstOrNull { it.parentId == parent.id && it.name.equals(name, ignoreCase = true) }
+            when {
+                existing == null -> add(parent.id, name, isFolder = false, content = request.body)
+
+                behaviour == "fail" -> return Answer(409, graphError("nameAlreadyExists"))
+
+                behaviour == "replace" && !existing.isFolder -> existing.apply {
+                    content = request.body
+                    version++
+                    modified = tick()
+                }
+
+                else -> return Answer(409, graphError("nameAlreadyExists"))
+            }
+        }
+        return json(201, itemJson(item))
+    }
+
+    private fun token(form: Map<String, String>): Answer = synchronized(lock) {
+        if (form["client_id"] != clientId) return tokenError(401, "invalid_client")
+        when (form["grant_type"]) {
+            "refresh_token" -> {
+                val presented = form["refresh_token"]
+                refusal?.let { return tokenError(400, it) }
+                if (presented == null || !refreshTokens.remove(presented)) return tokenError(400, "invalid_grant")
+            }
+
+            "authorization_code" -> {
+                val expected = codes.remove(form["code"]) ?: return tokenError(400, "invalid_grant")
+                if (expected != (form["code_verifier"] to form["redirect_uri"])) return tokenError(400, "invalid_grant")
+            }
+
+            else -> return tokenError(400, "unsupported_grant_type")
+        }
+        val access = "access-${++issued}".also(accessTokens::add)
+        val offline = form["scope"].orEmpty().split(' ').contains("offline_access")
+        json(
+            200,
+            buildJsonObject {
+                put("token_type", "Bearer")
+                put("expires_in", expiresIn)
+                put("scope", form["scope"].orEmpty())
+                put("access_token", access)
+                if (offline) put("refresh_token", "refresh-${++issued}".also(refreshTokens::add))
+            },
+        )
+    }
+
+    private fun itemJson(item: Item): JsonObject = buildJsonObject {
+        put("id", item.id)
+        put("name", item.name)
+        put("size", item.content.size)
+        put("lastModifiedDateTime", item.modified.toString())
+        put("eTag", "\"{${item.id}},${item.version}\"")
+        if (!item.isFolder) put("cTag", "\"c:{${item.id}},${item.version}\"")
+        putJsonObject("parentReference") {
+            put("driveId", givenDriveId)
+            put("driveType", "personal")
+            item.parentId?.let { put("id", it) }
+        }
+        if (item.isFolder) {
+            putJsonObject("folder") { put("childCount", synchronized(lock) { items.values.count { it.parentId == item.id } }) }
+        } else {
+            putJsonObject("file") { put("mimeType", "text/plain") }
+        }
+    }
+
+    private fun json(status: Int, body: JsonObject) = Answer(status, body.toString().toByteArray())
+
+    private fun tokenError(status: Int, error: String) = json(status, buildJsonObject { put("error", error) })
+
+    private companion object {
+        const val TOKEN_PATH = "/consumers/oauth2/v2.0/token"
+
+        val CREATE = Regex("/drives/([^/]+)/items/([^/:]+):/([^/]+):/content")
+        val CHILDREN = Regex("/drives/([^/]+)/items/([^/:]+)/children")
+        val ITEM = Regex("/drives/([^/]+)/items/([^/:]+)")
+
+        fun graphError(code: String): ByteArray = buildJsonObject {
+            putJsonObject("error") {
+                put("code", code)
+                put("message", "The fake says $code")
+            }
+        }.toString().toByteArray()
+
+        /** Percent-decodes [s], in which `+` is a plus, as it is in a path. */
+        fun decode(s: String): String = URLDecoder.decode(s.replace("+", "%2B"), Charsets.UTF_8)
+
+        fun parseQuery(query: String): Map<String, String> = query.split('&').filter { it.isNotEmpty() }.associate { pair ->
+            val name = pair.substringBefore('=')
+            URLDecoder.decode(name, Charsets.UTF_8) to URLDecoder.decode(pair.substringAfter('=', ""), Charsets.UTF_8)
+        }
+    }
+}

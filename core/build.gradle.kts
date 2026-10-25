@@ -1,9 +1,11 @@
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-// Pure Kotlin: the document storage and IME window arithmetic, tested on the JVM. It must never depend on Android.
+// Pure Kotlin: the document storage, the IME window arithmetic, and Microsoft Graph's client, tested on the JVM. It must never
+// depend on Android.
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ktlint)
 }
 
@@ -31,5 +33,7 @@ tasks.test {
 }
 
 dependencies {
+    implementation(libs.kotlinx.serialization.json)
+
     testImplementation(libs.junit)
 }
