@@ -66,9 +66,11 @@ class GraphClientTest {
         val notes = items.single()
         assertTrue(notes.isFolder)
         assertNull(notes.stamp.tag)
+        assertEquals(1, notes.childCount)
 
         val log = success(client.children(notes.ref, Cancellation())).single()
         assertFalse(log.isFolder)
+        assertNull(log.childCount)
         assertEquals("Log.md", log.name)
         assertEquals(FileStamp(1234L, fake.item(file)!!.modified.toEpochMilli(), "\"c:{$file},1\""), log.stamp)
         assertEquals(ItemRef(fake.givenDriveId, file), log.ref)

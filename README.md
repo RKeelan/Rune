@@ -40,7 +40,7 @@ adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --e
 adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd graph
 ```
 
-Android counts `10.0.2.2` as the local network, which an app reaches only with a permission. Grant it to Rune once after installing, with `adb shell pm grant com.rkeelan.rune.dev android.permission.ACCESS_LOCAL_NETWORK`, and allow Chrome when it asks. Settings then names the fake in place of OneDrive. Sign in there, and tap Sign in on the fake's page. The choice lasts until Rune's process ends, so send the command again after installing or restarting the app. The fake's sign-in is kept apart from Microsoft's, so no real token reaches it, and pointing back at Microsoft deletes it. Only `dev` may reach the fake, since only it allows plain HTTP, and only to `10.0.2.2`. Stop the Gradle task to stop the fake.
+Android counts `10.0.2.2` as the local network, which an app reaches only with a permission. Grant it to Rune once after installing, with `adb shell pm grant com.rkeelan.rune.dev android.permission.ACCESS_LOCAL_NETWORK`, and allow Chrome when it asks. Settings then names the fake in place of OneDrive. Sign in there, and tap Sign in on the fake's page, and Open on Home then lists the fake's drive as OneDrive. The choice lasts until Rune's process ends, so send the command again after installing or restarting the app. The fake's sign-in is kept apart from Microsoft's, as are the listings the picker keeps of each, so no real token reaches the fake, and pointing back at Microsoft deletes the fake's sign-in and listings. Only `dev` may reach the fake, since only it allows plain HTTP, and only to `10.0.2.2`. Stop the Gradle task to stop the fake.
 
 ## Scripts
 

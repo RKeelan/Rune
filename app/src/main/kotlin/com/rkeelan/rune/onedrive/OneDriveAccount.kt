@@ -15,6 +15,7 @@ import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.EncryptedTokenFile
 import com.rkeelan.rune.core.graph.GraphClient
 import com.rkeelan.rune.core.graph.GraphEndpoints
+import com.rkeelan.rune.core.graph.GraphItem
 import com.rkeelan.rune.core.graph.GraphResult
 import com.rkeelan.rune.core.graph.SignIn
 import com.rkeelan.rune.core.graph.SignInAnswer
@@ -25,7 +26,8 @@ import java.util.concurrent.Executor
 
 /**
  * Rune's sign-in to OneDrive: the tokens Graph's calls carry, with the refresh token kept in [tokenFile] encrypted under [key],
- * and the sign-in in progress, if any. Its state is read on the main thread, and Settings shows it.
+ * and the sign-in in progress, if any, and the folder listings the picker keeps, in [kept], beside the token. Its state is read on
+ * the main thread, and Settings and the picker show it.
  *
  * A sign-in opens Microsoft's page in a Custom Tab, never a WebView, so that the password is typed into the browser rather than
  * into Rune. It ends when the browser is sent to [redirectUri], which the activity hands to [finishSignIn], and the code it
@@ -44,15 +46,28 @@ class OneDriveAccount(
     private val main: Handler,
     /** What Settings calls it: "OneDrive", or a fake Graph server's name. */
     val name: String = "OneDrive",
+    /** The single thread that reads and writes the kept listings. */
+    files: Executor = background,
+    /** Where folders are listed, which may wait on the network for as long as the call's timeouts allow. */
+    private val calls: Executor = background,
 ) {
     private val store: EncryptedTokenFile = EncryptedTokenFile(tokenFile, key) { held -> main.post { signedIn = held } }
 
     val tokens = AccessTokens(CLIENT_ID, store, endpoints)
     val graph = GraphClient(tokens, endpoints)
 
+    /** The folder listings the picker keeps, and the last folder entered, in the directory that holds the refresh token. */
+    val kept = KeptListings(checkNotNull(tokenFile.parentFile), files, main)
+
     /** Whether a refresh token is kept. It stops being kept when Microsoft refuses it or it cannot be decrypted, as well as on Sign out. */
     var signedIn: Boolean by mutableStateOf(store.exists)
         private set
+
+    /**
+     * Whether the sign-in has gone other than by Sign out, as when Microsoft refused it, so that the picker still shows the listings
+     * it kept and asks to sign in again.
+     */
+    val expired: Boolean get() = !signedIn && kept.holdsListings
 
     /** Whether the code a sign-in brought is being redeemed. */
     var signingIn: Boolean by mutableStateOf(false)
@@ -120,12 +135,51 @@ class OneDriveAccount(
         runeLog("sign-in abandoned")
     }
 
-    /** Forgets the tokens. Microsoft cannot revoke a refresh token on its own, so this deletes only Rune's copy. */
+    /**
+     * Forgets the tokens, and deletes the listings the picker kept. Microsoft cannot revoke a refresh token on its own, so this
+     * deletes only Rune's copy.
+     */
     fun signOut() {
         problem = null
         signedIn = false
         background.execute(tokens::signOut)
+        kept.clear()
         runeLog("signed out")
+    }
+
+    /**
+     * Lists [folder] on the listing threads, and tells [done], on the main thread, what came of it: what the folder holds, in the
+     * order Graph gave it. The root is found first, since its ID is not known until Graph gives it. Whatever the call throws is
+     * caught there and reported as a failure, so that nothing escapes the thread.
+     */
+    fun list(folder: FolderStep, cancel: Cancellation, done: (GraphResult<List<GraphItem>>) -> Unit) {
+        calls.execute {
+            val started = System.nanoTime()
+            val result = try {
+                listNow(folder, cancel)
+            } catch (e: Exception) {
+                // Only the class: a message could quote a URL.
+                GraphResult.Failed(e.javaClass.simpleName)
+            }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            // A failure's reason never holds a token or a pre-authenticated URL (see GraphResult.Failed).
+            runeLog(
+                when (result) {
+                    is GraphResult.Success -> "listed ${folder.name}: ${result.value.size} items in $millis ms"
+                    is GraphResult.Failed -> "listing ${folder.name} failed after $millis ms: ${result.reason}${if (result.offline) " (offline)" else ""}"
+                    else -> "listing ${folder.name} after $millis ms: $result"
+                },
+            )
+            main.post { done(result) }
+        }
+    }
+
+    // Every result but Success holds no value, so any other the root call gives is the listing's.
+    @Suppress("UNCHECKED_CAST")
+    private fun listNow(folder: FolderStep, cancel: Cancellation): GraphResult<List<GraphItem>> {
+        folder.ref?.let { return graph.children(it, cancel) }
+        val root = graph.root(cancel)
+        return if (root is GraphResult.Success) graph.children(root.value.ref, cancel) else root as GraphResult<List<GraphItem>>
     }
 
     private fun redeem(signIn: SignIn, code: SignInAnswer.Code) {

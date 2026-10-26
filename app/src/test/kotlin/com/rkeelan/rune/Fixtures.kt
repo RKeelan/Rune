@@ -18,6 +18,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -142,8 +143,24 @@ val NOWHERE = GraphEndpoints("http://127.0.0.1:9", "http://127.0.0.1:9")
 const val REDIRECT = "${BuildConfig.APPLICATION_ID}://auth"
 
 /**
- * The sign-in to OneDrive, with its refresh token in [dir] under [key], and Graph and the token endpoint at [endpoints]. It redeems
- * codes on the calling thread, and leaves what the main thread runs to the test.
+ * The sign-in to OneDrive, with its refresh token and the picker's listings in [dir] under [key], and Graph and the token endpoint
+ * at [endpoints]. It redeems codes and reads and writes the listings on the calling thread, lists folders on [calls], and leaves
+ * what the main thread runs to the test.
  */
-fun testOneDrive(dir: File, endpoints: GraphEndpoints = NOWHERE, key: TokenKey = SoftwareKey(), name: String = "OneDrive") =
-    OneDriveAccount(File(dir, "onedrive/refresh-token"), key, REDIRECT, endpoints, InlineExecutor(), Handler(Looper.getMainLooper()), name)
+fun testOneDrive(
+    dir: File,
+    endpoints: GraphEndpoints = NOWHERE,
+    key: TokenKey = SoftwareKey(),
+    name: String = "OneDrive",
+    calls: Executor = InlineExecutor(),
+) = OneDriveAccount(
+    File(dir, "onedrive/refresh-token"),
+    key,
+    REDIRECT,
+    endpoints,
+    InlineExecutor(),
+    Handler(Looper.getMainLooper()),
+    name,
+    files = InlineExecutor(),
+    calls = calls,
+)

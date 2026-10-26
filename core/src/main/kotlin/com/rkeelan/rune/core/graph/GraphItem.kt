@@ -15,9 +15,18 @@ data class ItemRef(val driveId: String, val itemId: String) {
 /**
  * A file or folder in OneDrive, with what the picker shows of it and what stamps a file. [stamp] holds its size, its last-modified
  * time in milliseconds since the epoch, and its `cTag` as its tag, which changes with a file's content and not with a rename;
- * Graph gives a folder no `cTag`. [quickXorHash] is the only hash Graph gives for every file in a personal OneDrive.
+ * Graph gives a folder no `cTag`. [quickXorHash] is the only hash Graph gives for every file in a personal OneDrive. [childCount]
+ * is how many items a folder holds, and null for a file.
  */
-data class GraphItem(val ref: ItemRef, val name: String, val isFolder: Boolean, val parent: ItemRef?, val stamp: FileStamp, val quickXorHash: String?)
+data class GraphItem(
+    val ref: ItemRef,
+    val name: String,
+    val isFolder: Boolean,
+    val parent: ItemRef?,
+    val stamp: FileStamp,
+    val quickXorHash: String?,
+    val childCount: Int? = null,
+)
 
 /**
  * The key of a file in OneDrive, `onedrive:<driveId>/<itemId>`, by which its journal is found, so that the same file always
@@ -74,6 +83,7 @@ internal class WireItem(
             parent = parentReference?.id?.let { ItemRef(drive, it) },
             stamp = FileStamp(size, lastModifiedDateTime?.let(::epochMillis), cTag),
             quickXorHash = file?.hashes?.quickXorHash,
+            childCount = folder?.childCount,
         )
     }
 }

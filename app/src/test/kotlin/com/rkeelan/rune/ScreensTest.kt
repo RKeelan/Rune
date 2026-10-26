@@ -71,12 +71,14 @@ class ScreensTest {
     private fun show() {
         val actions =
             ScreenActions(
-                open = {},
+                openOnPhone = {},
                 new = {},
                 reopen = { opened += it },
                 createEditor = { EditorView(it) },
             )
-        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, testOneDrive(dir), actions) } }
+        val oneDrive = testOneDrive(dir)
+        val picker = Picker(navigation) { oneDrive }
+        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, picker, oneDrive, actions) } }
     }
 
     /** Documents as a new process makes them after Android killed one that had [name] open, with unsaved edits. */

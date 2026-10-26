@@ -35,6 +35,12 @@ class RuneApplication : Application() {
 
     private lateinit var oneDriveThread: ExecutorService
 
+    // Reads and writes the listings the picker keeps.
+    private lateinit var listingsThread: ExecutorService
+
+    // List folders, each call on a thread of its own, so that one waiting on the network holds up no other.
+    private lateinit var listingThreads: ExecutorService
+
     /** The threads and storage the documents share. */
     lateinit var host: DocumentHost
         private set
@@ -57,6 +63,9 @@ class RuneApplication : Application() {
         host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
         oneDriveThread = singleThread("onedrive")
+        listingsThread = singleThread("onedrive-listings")
+        val listed = AtomicInteger()
+        listingThreads = Executors.newCachedThreadPool { Thread(it, "onedrive-list-${listed.incrementAndGet()}").apply { isDaemon = true } }
         account = oneDriveAt(null)
         runeLog("application created (+${sinceProcessStart()} ms)")
     }
@@ -67,8 +76,8 @@ class RuneApplication : Application() {
      * since only it allows plain HTTP, to 10.0.2.2 alone. The choice lasts until the process ends.
      *
      * The fake's refresh token is kept in a file and under a Keystore key of its own, so a token Microsoft issued is never sent to
-     * it, and Microsoft's sign-in is kept meanwhile. Pointing anywhere else first deletes the fake's sign-in, with its file and
-     * its key. Either way a sign-in in progress is dropped.
+     * it, and Microsoft's sign-in is kept meanwhile, as are the listings the picker keeps for each. Pointing anywhere else first
+     * deletes the fake's sign-in, with its file, its key, and its listings. Either way a sign-in in progress is dropped.
      */
     fun useGraph(fake: String?) {
         if (fake == fakeGraph) return
@@ -78,7 +87,9 @@ class RuneApplication : Application() {
             val place = TokenPlace.of(filesDir, fakeGraph)
             previous.tokens.signOut()
             KeystoreTokenKey(place.alias).delete()
-            place.file.parentFile?.delete()
+            // The listings are deleted on their own thread, after any write to them, so the directory goes once they have.
+            val directory = place.file.parentFile
+            previous.kept.clear().thenRun { directory?.delete() }
         }
         fakeGraph = fake
         account = oneDriveAt(fake)
@@ -95,6 +106,8 @@ class RuneApplication : Application() {
             background = oneDriveThread,
             main = Handler(Looper.getMainLooper()),
             name = if (fake == null) "OneDrive" else "Fake OneDrive at $fake",
+            files = listingsThread,
+            calls = listingThreads,
         )
     }
 
@@ -103,7 +116,8 @@ class RuneApplication : Application() {
 
 /**
  * Where a sign-in keeps its refresh token: [file], encrypted under the Keystore key [alias]. Microsoft's and a fake Graph
- * server's are kept apart, so a token Microsoft issued is never read by a sign-in that sends it to the fake.
+ * server's are kept apart, so a token Microsoft issued is never read by a sign-in that sends it to the fake. The picker keeps
+ * each one's listings in the same directory.
  */
 internal class TokenPlace(val file: File, val alias: String) {
     companion object {

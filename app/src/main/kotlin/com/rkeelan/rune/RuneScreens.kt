@@ -11,12 +11,13 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.editor.EditorView
+import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.OneDriveAccount
 
 /** What the screens ask the activity to do beyond changing screens. */
 class ScreenActions(
-    /** Starts the system's file picker. */
-    val open: () -> Unit,
+    /** Starts the system's file picker, for files on the phone and in other apps, as the picker's This phone does. */
+    val openOnPhone: () -> Unit,
     /** Starts the system's create-document picker. */
     val new: () -> Unit,
     /** Opens a file opened before, a recent file or a restored document, by its key, and shows it once its first page is in. */
@@ -30,15 +31,22 @@ class ScreenActions(
 )
 
 /**
- * The screen [navigation] has on top. Back closes it, and never closes a document. Returning to the foreground checks the open
- * documents' files for changes made elsewhere, and going to the background writes their journals to storage.
+ * The screen [navigation] has on top. Back closes it, and never closes a document; in the picker, it goes up a level. Returning
+ * to the foreground checks the open documents' files for changes made elsewhere, and lists again the folder the picker shows,
+ * and going to the background writes the documents' journals to storage.
  */
 @Composable
-fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, oneDrive: OneDriveAccount, actions: ScreenActions) {
+fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, picker: Picker, oneDrive: OneDriveAccount, actions: ScreenActions) {
     val interactions = LocalInteractions.current
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { documents.checkForChanges() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        documents.checkForChanges()
+        picker.foreground()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { documents.flushJournals() }
-    BackHandler(enabled = navigation.canGoBack, onBack = navigation::back)
+    BackHandler(enabled = navigation.canGoBack) {
+        val top = navigation.current
+        if (top.inPicker) picker.back(top) else navigation.back()
+    }
     when (val screen = navigation.current) {
         Screen.Home -> {
             ReportDrawn()
@@ -50,7 +58,7 @@ fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, 
                     navigation.open(Screen.Editor(document.key), from = screen)
                 },
                 onReopen = actions.reopen,
-                onOpen = actions.open,
+                onOpen = picker::open,
                 onNew = actions.new,
                 onSettings = { navigation.open(Screen.Settings, from = screen) },
             )
@@ -70,5 +78,29 @@ fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, 
         }
 
         Screen.Settings -> SettingsScreen(oneDrive, onSignIn = actions.signIn, onBack = { navigation.back(from = screen) })
+
+        Screen.Picker -> PickerScreen(
+            picker,
+            oneDrive,
+            onOneDrive = { picker.enter(screen, FolderStep.ROOT) },
+            onPhone = {
+                picker.stop()
+                actions.openOnPhone()
+            },
+            onBack = { picker.back(screen) },
+        )
+
+        // Keyed by the folder, so that each has its own list's scroll position.
+        is Screen.Folder -> key(screen) {
+            FolderScreen(
+                screen,
+                picker,
+                oneDrive,
+                onFolder = { picker.enter(screen, it) },
+                onFile = { picker.tapFile(screen) },
+                onSignIn = actions.signIn,
+                onBack = { picker.back(screen) },
+            )
+        }
     }
 }

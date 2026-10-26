@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var navigation: Navigation
     private lateinit var interactions: InteractionTimer
     private lateinit var closing: Closing
+    private lateinit var picker: Picker
 
     /** The touch that started the file being opened, timed until its editor shows. */
     private var opening: PendingInteraction? = null
@@ -45,10 +46,11 @@ class MainActivity : ComponentActivity() {
         val recreated = saved?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
         closing = Closing(documents)
+        picker = Picker(navigation) { app.oneDrive }
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
         val actions =
             ScreenActions(
-                open = { pickFile.launch(arrayOf("text/*", "application/octet-stream")) },
+                openOnPhone = { pickFile.launch(arrayOf("text/*", "application/octet-stream")) },
                 new = { createFile.launch("Untitled.md") },
                 reopen = { key ->
                     opening = interactions.startPending("open-file")
@@ -69,7 +71,7 @@ class MainActivity : ComponentActivity() {
                 // Test tags become resource ids in uiautomator dumps, which validation scripts read.
                 Box(Modifier.semantics { testTagsAsResourceId = true }) {
                     CompositionLocalProvider(LocalInteractions provides interactions) {
-                        RuneScreens(navigation, documents, closing, app.oneDrive, actions)
+                        RuneScreens(navigation, documents, closing, picker, app.oneDrive, actions)
                     }
                 }
             }
@@ -127,9 +129,16 @@ class MainActivity : ComponentActivity() {
         return documents.recoveredFile(key) ?: DocumentFile.of(this, key, documents.recents.files.firstOrNull { it.key == key }?.name)
     }
 
-    /** Opens a file from the system's pickers, keeping access to it so that it reopens from Home after a restart. */
+    /**
+     * Opens a file from the system's pickers, keeping access to it so that it reopens from Home after a restart. One chosen through
+     * the picker's This phone opens from Home, which shows how long it takes, as one chosen with New does.
+     */
     private fun openPicked(uri: Uri) {
         keepAccess(uri)
+        if (navigation.current.inPicker) {
+            picker.stop()
+            navigation.keepBottom(1)
+        }
         open(SafFile(this, uri), OpenAt.Start, fromHome = true)
     }
 

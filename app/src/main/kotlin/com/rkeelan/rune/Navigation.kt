@@ -2,6 +2,7 @@ package com.rkeelan.rune
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.toMutableStateList
+import com.rkeelan.rune.onedrive.FolderStep
 import java.io.Serializable
 
 /**
@@ -16,7 +17,22 @@ sealed interface Screen : Serializable {
     data class Editor(val key: String) : Screen
 
     data object Settings : Screen
+
+    /** The top level of Rune's file picker, which Open shows: OneDrive, and This phone, which hands off to the system's picker. */
+    data object Picker : Screen
+
+    /** A folder in OneDrive, the last of [chain], which is the way to it from the drive's root, the root first. */
+    data class Folder(val chain: List<FolderStep>) : Screen {
+        init {
+            require(chain.isNotEmpty()) { "A folder is at least the root" }
+        }
+
+        val folder: FolderStep get() = chain.last()
+    }
 }
+
+/** Whether this is one of the picker's screens. */
+val Screen.inPicker: Boolean get() = this == Screen.Picker || this is Screen.Folder
 
 /**
  * The screens an activity saved, as it is recreated: [screens] leaves out the editors of documents no longer open, as after Android
@@ -62,6 +78,13 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
         if (current == from) open(screen)
     }
 
+    /** Opens [opened] over [from], the first lowest, in a single frame, if [from] is still on top. */
+    fun open(opened: List<Screen>, from: Screen) {
+        if (current != from) return
+        require(Screen.Home !in opened) { "Home is always open, at the bottom" }
+        screens.addAll(opened)
+    }
+
     /** Closes the screen showing, unless it is Home, where Back leaves the app instead. */
     fun back() {
         if (canGoBack) screens.removeAt(screens.lastIndex)
@@ -77,6 +100,12 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
         requireHomeAtBottom(stack)
         screens.clear()
         screens.addAll(stack)
+    }
+
+    /** Closes every screen above the lowest [count], in a single frame. */
+    fun keepBottom(count: Int) {
+        require(count >= 1) { "Home is always open" }
+        while (screens.size > count) screens.removeAt(screens.lastIndex)
     }
 
     /** Closes the editors of documents that are no longer open, as after the process has been restarted. */

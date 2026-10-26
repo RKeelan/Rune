@@ -1,5 +1,6 @@
 package com.rkeelan.rune
 
+import com.rkeelan.rune.onedrive.FolderStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -90,7 +91,24 @@ class NavigationTest {
     }
 
     @Test
+    fun `the picker opens at a folder with the folders on the way to it behind it, in one step, over Home alone`() {
+        val root = Screen.Folder(listOf(FolderStep.ROOT))
+        val notes = Screen.Folder(listOf(FolderStep.ROOT, FolderStep("Notes", "d", "d!1")))
+        navigation.open(listOf(Screen.Picker, root, notes), from = Screen.Home)
+        navigation.open(listOf(Screen.Picker), from = Screen.Home)
+        assertEquals("a second tap finds the picker on top and opens nothing", listOf(Screen.Home, Screen.Picker, root, notes), navigation.stack)
+        assertTrue(notes.inPicker && Screen.Picker.inPicker && !Screen.Settings.inPicker)
+
+        navigation.keepBottom(2)
+        assertEquals(listOf(Screen.Home, Screen.Picker), navigation.stack)
+        assertThrows(IllegalArgumentException::class.java) { navigation.keepBottom(0) }
+    }
+
+    @Test
     fun `the screens survive being serialised, as the activity saves them`() {
+        navigation.open(Screen.Picker)
+        navigation.open(Screen.Folder(listOf(FolderStep.ROOT)))
+        navigation.open(Screen.Folder(listOf(FolderStep.ROOT, FolderStep("Notes", "ABCDEF123456789", "0ABCDEF123456789!s01"))))
         navigation.open(log)
         val bytes = ByteArrayOutputStream().also { out -> ObjectOutputStream(out).use { it.writeObject(ArrayList(navigation.stack)) } }.toByteArray()
         val read = ObjectInputStream(ByteArrayInputStream(bytes)).use { it.readObject() }
