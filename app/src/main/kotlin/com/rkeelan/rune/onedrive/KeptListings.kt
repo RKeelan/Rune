@@ -57,6 +57,9 @@ data class ListedItem(
 ) {
     /** The step into this item, if it is a folder. */
     val step: FolderStep get() = FolderStep(name, driveId, itemId)
+
+    /** The item's key (see [OneDriveKey]). */
+    val key: String get() = OneDriveKey.of(driveId, itemId)
 }
 
 /** A folder's [items] as Graph listed them at [listedAt], in milliseconds since the epoch: its folders, then its files, each by name. */

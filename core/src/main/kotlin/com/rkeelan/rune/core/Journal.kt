@@ -425,10 +425,11 @@ class Journal private constructor(
         }
 
         /**
-         * Starts a journal in [directory], replacing any journal already there, for a document read from the file with
-         * [identity]. Creates the directory if it is missing. Pass it to the [Document] it records. [openSaved] opens the files
-         * that saving writes, which become the document's originals, so that the app can read them as it reads the file, and
-         * [pages] keeps their pages.
+         * Starts a journal in [directory], replacing any journal already there, with its add buffer, archive, and originals, for a
+         * document read from the file with [identity]. Other files in [directory] are left, such as the download of a file in
+         * OneDrive that the document reads as it arrives. Creates the directory if it is missing. Pass it to the [Document] it
+         * records. [openSaved] opens the files that saving writes, which become the document's originals, so that the app can read
+         * them as it reads the file, and [pages] keeps their pages.
          */
         fun create(
             directory: Path,
@@ -437,7 +438,7 @@ class Journal private constructor(
             openSaved: (Path) -> ByteSource = { FileChannelByteSource.open(it) },
         ): Journal {
             Files.createDirectories(directory)
-            Files.list(directory).use { files -> files.toList() }.forEach { Files.deleteIfExists(it) }
+            Files.list(directory).use { files -> files.toList() }.filter(::isJournals).forEach { Files.deleteIfExists(it) }
             val journal =
                 Journal(
                     directory, identity, pages, openSaved,
@@ -664,6 +665,12 @@ class Journal private constructor(
                 }
             }
             return RecoveredText(identity, document.tree, complete)
+        }
+
+        /** Whether [file] is one of a journal's own: its log, add buffer, archive, or an original. */
+        private fun isJournals(file: Path): Boolean {
+            val name = file.fileName.toString()
+            return name == LOG || name == ADD || name == ARCHIVE || name.startsWith(ORIGINAL_PREFIX)
         }
 
         /** The identity in the last ONTO record of [records], if there is one, which a journal's later edits were made against. */

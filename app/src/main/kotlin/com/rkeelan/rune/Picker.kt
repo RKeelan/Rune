@@ -9,8 +9,11 @@ import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.GraphItem
 import com.rkeelan.rune.core.graph.GraphResult
+import com.rkeelan.rune.documents.DocumentFile
+import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.formatWait
 import com.rkeelan.rune.onedrive.FolderStep
+import com.rkeelan.rune.onedrive.ListedItem
 import com.rkeelan.rune.onedrive.Listing
 import com.rkeelan.rune.onedrive.OneDriveAccount
 
@@ -24,12 +27,22 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  * and meanwhile [waiting] says which it is, with a Cancel. Entering a folder remembers it as the last one entered, where Open
  * starts, with the folders on the way to it behind it, each listed when Back reaches it if its listing is not kept.
  *
+ * A file tapped in a folder opens with [opener], and its editor appears, with Home below it, once its first page has been read;
+ * meanwhile [waiting] says which it is, as for a folder. Without [opener], as in the prod flavour until Rune can save to OneDrive,
+ * a file says that Rune cannot open it.
+ *
  * Its state is read and changed on the main thread.
  */
 @Stable
-class Picker(private val navigation: Navigation, private val account: () -> OneDriveAccount) {
-    /** A folder being listed before it is shown, which [from] was on top when it was tapped; [since] is a [SystemClock.elapsedRealtime]. */
-    class Waiting(val folder: FolderStep, val from: Screen, val since: Long, val cancel: Cancellation)
+class Picker(private val navigation: Navigation, private val opener: FileOpener? = null, private val account: () -> OneDriveAccount) {
+    /**
+     * A folder being listed, or a file being opened, before it is shown: [name] and [key] are the folder's or the file's, [from] was
+     * on top when it was tapped, [since] is a [SystemClock.elapsedRealtime], and [cancel] stops waiting for it.
+     */
+    class Waiting(val name: String, val key: String, val from: Screen, val since: Long, val cancel: () -> Unit)
+
+    /** What the picker opens a file in OneDrive with: [documents], and the file each listed item is, given the way to its folder. */
+    class FileOpener(val documents: Documents, val fileOf: (ListedItem, List<FolderStep>) -> DocumentFile)
 
     /** The folder being listed before it is shown, if any. */
     var waiting: Waiting? by mutableStateOf(null)
@@ -85,9 +98,10 @@ class Picker(private val navigation: Navigation, private val account: () -> OneD
                 account.kept[folder] != null -> show(screen, from, refresh = true)
 
                 else -> {
-                    val waiting = Waiting(folder, from, SystemClock.elapsedRealtime(), Cancellation())
+                    val cancellation = Cancellation()
+                    val waiting = Waiting(folder.name, folder.key, from, SystemClock.elapsedRealtime(), cancellation::cancel)
                     this.waiting = waiting
-                    list(account, folder, waiting.cancel) { result ->
+                    list(account, folder, cancellation) { result ->
                         if (this.waiting !== waiting) return@list
                         this.waiting = null
                         when (result) {
@@ -106,24 +120,50 @@ class Picker(private val navigation: Navigation, private val account: () -> OneD
         }
     }
 
-    /** Taps a file in [screen], which can only say that Rune cannot open it. */
-    fun tapFile(screen: Screen) {
+    /**
+     * Opens [item], a file tapped in [screen], and once its first page has been read, shows its editor with Home below it, so that
+     * Back goes Home. A file that cannot be opened says why under the title, and its folder is listed again, in case it is gone.
+     * Without [opener], this says only that Rune cannot open it.
+     */
+    fun tapFile(screen: Screen.Folder, item: ListedItem) {
+        current()
         stop()
-        message = screen to OPENS_LATER
+        val opener = opener
+        if (opener == null) {
+            message = screen to OPENS_LATER
+            return
+        }
+        val file = opener.fileOf(item, screen.chain)
+        val documents = opener.documents
+        val waiting = Waiting(item.name, file.key, screen, SystemClock.elapsedRealtime()) { documents.cancelOpening(file.key) }
+        this.waiting = waiting
+        val opens =
+            documents.open(file, onFailed = { why ->
+                if (this.waiting !== waiting) return@open
+                this.waiting = null
+                if (navigation.current == screen) message = screen to why
+                refresh(screen)
+            }) { document ->
+                if (this.waiting !== waiting) return@open
+                this.waiting = null
+                if (navigation.current == screen) navigation.reset(listOf(Screen.Home, Screen.Editor(document.key)))
+            }
+        // Being opened already, from Home, which says how long it is taking.
+        if (!opens && this.waiting === waiting) this.waiting = null
     }
 
-    /** Stops waiting for the folder being listed, and says so under the title of the screen on top. */
+    /** Stops waiting for the folder being listed or the file being opened, and says so under the title of the screen on top. */
     fun cancel() {
         val waiting = waiting ?: return
         this.waiting = null
-        waiting.cancel.cancel()
+        waiting.cancel()
         val top = navigation.current
-        if (top.inPicker) message = top to "Stopped opening ${waiting.folder.name} after ${formatWait(SystemClock.elapsedRealtime() - waiting.since)}"
+        if (top.inPicker) message = top to "Stopped opening ${waiting.name} after ${formatWait(SystemClock.elapsedRealtime() - waiting.since)}"
     }
 
-    /** Stops waiting for a folder, without saying so, and clears what the line under the title said, as the picker moves. */
+    /** Stops waiting for a folder or a file, without saying so, and clears what the line under the title said, as the picker moves. */
     fun stop() {
-        waiting?.cancel?.cancel()
+        waiting?.cancel?.invoke()
         waiting = null
         message = null
     }
@@ -223,6 +263,12 @@ class Picker(private val navigation: Navigation, private val account: () -> OneD
 
     companion object {
         const val OPENS_LATER = "Rune can't open files in OneDrive yet"
+
+        /** Whether the picker opens files in OneDrive: only in the dev flavour, until Rune can save to OneDrive. */
+        fun opensFiles(flavour: String = BuildConfig.FLAVOR): Boolean = flavour == "dev"
+
+        /** The way to the folder at the end of [chain] from the drive's root, as the picker and the recent files show it: "OneDrive › Notes". */
+        fun pathOf(chain: List<FolderStep>): String = chain.joinToString(" › ") { it.name }
 
         fun cannotListOffline(folder: FolderStep) = "${folder.name} can't be listed while offline"
 

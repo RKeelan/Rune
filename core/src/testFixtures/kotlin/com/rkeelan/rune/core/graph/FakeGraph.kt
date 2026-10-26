@@ -40,9 +40,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * drive ID in any of these forms.
  *
  * A file downloads from a pre-authenticated URL, given in a fetch of its item, which serves the file as it is when asked rather
- * than the version the URL was given for, the worst Graph's documentation allows, with an `ETag` for the version it serves. A
- * file uploads through a session, which
- * commits it whole once the last fragment arrives. Neither URL accepts an access token, as Graph warns an upload's may not.
+ * than the version the URL was given for, the worst Graph's documentation allows, with an `ETag` for the version it serves, and
+ * at [downloadRate], as over a slow network, if that is set. A `POST` to `/fake/download-rate?bytesPerSecond=<n>` sets it, so
+ * that a fake the emulator reaches can be slowed from the PC. A file uploads through a session, which commits it whole once the
+ * last fragment arrives. Neither URL accepts an access token, as Graph warns an upload's may not.
  *
  * A test can make the next requests that match fail, stall, or lose their answer (see [Fault] and [fail]), and reads what was
  * asked of it in [requests]. Its tokens are labels such as `access-1`, not credentials.
@@ -94,6 +95,10 @@ class FakeGraph(
     /** Whether a session checks its `If-Match` again when the last fragment commits it, as well as when it is created. */
     @Volatile
     var recheckIfMatchAtCommit = false
+
+    /** How many bytes a second a download sends, as over a slow network, or 0 for as many as it can. */
+    @Volatile
+    var downloadRate = 0L
 
     class Recorded(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>, val body: ByteArray) {
         val form: Map<String, String> get() = parseQuery(body.decodeToString())
@@ -254,11 +259,13 @@ class FakeGraph(
 
     private fun tick(): Instant = clock.also { clock = clock.plusSeconds(1) }
 
+    /** An answer to send, whose body is sent at [downloadRate] if it is [paced], as a download's is. */
     private class Answer(
         val status: Int,
         val body: ByteArray = ByteArray(0),
         val headers: Map<String, String> = emptyMap(),
         val contentType: String = "application/json",
+        val paced: Boolean = false,
     )
 
     private fun handle(exchange: HttpExchange) {
@@ -332,7 +339,19 @@ class FakeGraph(
         answer.headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
         if (answer.body.isNotEmpty()) exchange.responseHeaders.add("Content-Type", answer.contentType)
         exchange.sendResponseHeaders(answer.status, if (answer.body.isEmpty()) -1 else answer.body.size.toLong())
-        exchange.responseBody.use { it.write(answer.body) }
+        exchange.responseBody.use { out ->
+            if (!answer.paced) return@use out.write(answer.body)
+            // A tenth of a second's bytes at a time, at the rate as it is then, so that a change to it takes effect at once.
+            var sent = 0
+            while (sent < answer.body.size) {
+                val rate = downloadRate
+                val n = if (rate > 0) minOf(answer.body.size - sent, maxOf(1L, rate / 10).toInt()) else answer.body.size - sent
+                if (rate > 0) Thread.sleep(n * 1000L / rate)
+                out.write(answer.body, sent, n)
+                out.flush()
+                sent += n
+            }
+        }
     }
 
     private fun statusAnswer(fault: Fault.Status): Answer =
@@ -340,6 +359,11 @@ class FakeGraph(
 
     private fun route(request: Recorded): Answer {
         if (request.path == TOKEN_PATH && request.method == "POST") return token(request.form)
+        if (request.path == "/fake/download-rate" && request.method == "POST") {
+            val rate = request.query["bytesPerSecond"]?.toLongOrNull()?.takeIf { it >= 0 } ?: return Answer(400, graphError("invalidRequest"))
+            downloadRate = rate
+            return Answer(204)
+        }
         if (request.method == "GET") {
             when (request.path) {
                 AUTHORIZE_PATH -> return authorize(request.query)
@@ -507,10 +531,10 @@ class FakeGraph(
         val item = synchronized(lock) { downloads[token]?.let { items[it] } } ?: return Answer(401, graphError("unauthenticated"))
         val (content, etag) = synchronized(lock) { item.content to "\"${if (etagPerUrl) token else item.id}.${item.version}\"" }
         val start = request.header("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toLongOrNull()
-        if (start == null || ignoreRange) return Answer(200, content, mapOf("ETag" to etag), "application/octet-stream")
+        if (start == null || ignoreRange) return Answer(200, content, mapOf("ETag" to etag), "application/octet-stream", paced = true)
         if (start >= content.size) return Answer(416)
         val headers = mapOf("Content-Range" to "bytes $start-${content.size - 1}/${content.size}", "ETag" to etag)
-        return Answer(206, content.copyOfRange(start.toInt(), content.size), headers, "application/octet-stream")
+        return Answer(206, content.copyOfRange(start.toInt(), content.size), headers, "application/octet-stream", paced = true)
     }
 
     /**

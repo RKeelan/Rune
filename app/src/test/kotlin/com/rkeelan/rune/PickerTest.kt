@@ -1,11 +1,15 @@
 package com.rkeelan.rune
 
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -13,7 +17,11 @@ import androidx.compose.ui.test.performClick
 import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.EncryptedTokenFile
 import com.rkeelan.rune.core.graph.FakeGraph
+import com.rkeelan.rune.core.graph.ItemRef
+import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.OneDriveFile
+import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.OneDriveAccount
@@ -27,17 +35,24 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 
 /**
- * Rune's file picker against the fake Graph: its top level, folders listed and entered, the last folder entered, and a folder
- * that is slow to list, unreachable, deleted, or reached without a sign-in. After every test, the log holds no token and no URL.
+ * Rune's file picker against the fake Graph: its top level, folders listed and entered, the last folder entered, a folder that is
+ * slow to list, unreachable, deleted, or reached without a sign-in, and a file tapped, which opens in the dev flavour. After every
+ * test, the log holds no token and no URL.
  */
 @RunWith(RobolectricTestRunner::class)
 // Robolectric puts Conscrypt first among the security providers, and the JDK refuses to load a cipher from it.
@@ -63,15 +78,20 @@ class PickerTest {
     private var phone = 0
     private var signIns = 0
 
+    private lateinit var readme: String
     private lateinit var notes: String
     private lateinit var projects: String
+
+    /** The threads that open documents and work on their files, when a test opens files on threads as the app does. */
+    private val pools = CopyOnWriteArrayList<ExecutorService>()
+    private val releases = ArrayList<CountDownLatch>()
 
     @Before
     fun setUp() {
         dir = folder.newFolder()
         documents = testDocuments(dir)
         val root = fake.rootId
-        fake.addFile(root, "README.md", ByteArray(86))
+        readme = fake.addFile(root, "README.md", ByteArray(86))
         fake.addFolder(root, "Archive")
         notes = fake.addFolder(root, "Notes")
         fake.addFile(notes, "Log.md", ByteArray(1_258_291))
@@ -83,6 +103,13 @@ class PickerTest {
 
     @After
     fun tearDown() {
+        for (document in documents.open.toList()) {
+            documents.close(document)
+            documents.finishClose(document)
+        }
+        releases.forEach { it.countDown() }
+        // Without an interrupt, as the app shuts down its own threads.
+        pools.forEach { it.shutdown() }
         fake.close()
         val logged = ShadowLog.getLogs().joinToString("\n") { it.msg }
         for (part in listOf("://", "access-", "refresh-", "Bearer")) assertFalse("The log holds $part", logged.contains(part))
@@ -96,9 +123,31 @@ class PickerTest {
 
     private fun signedOut(calls: Executor = InlineExecutor()) = testOneDrive(dir, fake.endpoints, key, calls = calls)
 
-    private fun show(account: OneDriveAccount) {
+    /**
+     * Shows the screens over [account]. With [opensFiles], as in the dev flavour, a file tapped opens, on threads of its own, as the
+     * app opens files; otherwise it says that Rune cannot open it, as in the prod flavour.
+     */
+    private fun show(account: OneDriveAccount, opensFiles: Boolean = false) {
         oneDrive = account
-        picker = Picker(navigation) { oneDrive }
+        val opener =
+            if (opensFiles) {
+                val daemons = ThreadFactory { task -> Thread(task).apply { isDaemon = true } }
+                val opens = Executors.newCachedThreadPool(daemons).also { pools += it }
+                val host =
+                    DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), opens) {
+                        Executors.newSingleThreadExecutor(daemons).also {
+                            pools +=
+                                it
+                        }
+                    }
+                documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+                Picker.FileOpener(documents) { item, chain ->
+                    OneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), { oneDrive.graph }, host::journalDirectory)
+                }
+            } else {
+                null
+            }
+        picker = Picker(navigation, opener) { oneDrive }
         val actions = ScreenActions(
             openOnPhone = { phone++ },
             new = {},
@@ -134,6 +183,17 @@ class PickerTest {
 
     private fun onUi(action: () -> Unit) {
         compose.runOnUiThread(action)
+        compose.waitForIdle()
+    }
+
+    /** Runs what other threads post to the main thread until [condition] holds. */
+    private fun waitUntil(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
+            Thread.sleep(5)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
         compose.waitForIdle()
     }
 
@@ -327,7 +387,70 @@ class PickerTest {
     }
 
     @Test
-    fun `an empty folder says so, and a file says Rune can't open it yet`() {
+    fun `a file tapped opens in the editor, with Home below it, so that Back goes Home`() {
+        show(signedIn(), opensFiles = true)
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        val document = documents.open.single()
+        assertEquals("ideas.md", document.name)
+        assertEquals(listOf(Screen.Home, Screen.Editor(document.key)), navigation.stack)
+        title("ideas.md")
+        compose.onNodeWithTag("subtitle").assert(hasText("OneDrive › Notes · ", substring = true))
+
+        back()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        assertEquals("OneDrive › Notes", documents.recents.files.single().location)
+    }
+
+    @Test
+    fun `a file slow to open says so, after a second with Cancel, which stops waiting for it`() {
+        show(signedIn(), opensFiles = true)
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        val release = CountDownLatch(1).also(releases::add)
+        fake.fail(FakeGraph.Fault.Stall(release)) { it.path.startsWith("/download/") }
+        tap("Log.md")
+        subtitle("Opening…")
+        compose.onNodeWithTag("opening").assertDoesNotExist()
+
+        waitFor(2)
+        compose.onNodeWithTag("opening").assertTextEquals("Opening Log.md… 2 s")
+        compose.onNodeWithTag("cancel-opening").performClick()
+        subtitle("Stopped opening Log.md after 2 s")
+        compose.onNodeWithTag("opening").assertDoesNotExist()
+        release.countDown()
+        Thread.sleep(300)
+        compose.waitForIdle()
+        title("Notes")
+        assertTrue(documents.open.isEmpty())
+    }
+
+    @Test
+    fun `a file that can't be opened says why under the title, and its folder is listed again`() {
+        show(signedIn(), opensFiles = true)
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        fake.delete(readme)
+        tap("README.md")
+        waitUntil("the open to fail") { picker.messageFor(navigation.current) != null }
+        title("OneDrive")
+        subtitle("README.md is no longer in OneDrive")
+        assertEquals(listOf("Archive", "Notes", "Projects"), rows().map { it.substringBefore(" | ") })
+        assertTrue(documents.open.isEmpty())
+    }
+
+    @Test
+    fun `only the dev flavour opens files in OneDrive`() {
+        assertTrue(Picker.opensFiles("dev"))
+        assertFalse(Picker.opensFiles("prod"))
+    }
+
+    @Test
+    fun `an empty folder says so, and without opening files, a file says Rune can't open it yet`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")

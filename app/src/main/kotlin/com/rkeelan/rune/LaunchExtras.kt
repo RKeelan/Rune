@@ -14,8 +14,8 @@ data class LaunchFile(val key: String, val at: OpenAt)
  * adb shell am start -S -n com.rkeelan.rune.dev/com.rkeelan.rune.MainActivity --es path /sdcard/Download/rune-test/2gb.md --el offset 1000000
  * ```
  *
- * - `path` (a file's path, which needs `appops set com.rkeelan.rune.dev MANAGE_EXTERNAL_STORAGE allow`) or `uri` (a content URI)
- *   names the file, opened with the editor over Home.
+ * - `path` (a file's path, which needs `appops set com.rkeelan.rune.dev MANAGE_EXTERNAL_STORAGE allow`) or `uri` (a content URI, or a
+ *   OneDrive file's key, `onedrive:<driveId>/<itemId>`) names the file, opened with the editor over Home.
  * - `offset` (a long) opens it at that byte, or `line` (a long, zero-based) at that line.
  * - `imeRadius` and `imeMargin` (ints) size the keyboard's window, and `imeQuiet` (a long, in milliseconds) sets how long the
  *   keyboard must be quiet before the window moves, to make it move more often under test.

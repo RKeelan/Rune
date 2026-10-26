@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.OpenAt
 import com.rkeelan.rune.documents.SafFile
@@ -46,7 +47,13 @@ class MainActivity : ComponentActivity() {
         val recreated = saved?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
         closing = Closing(documents)
-        picker = Picker(navigation) { app.oneDrive }
+        val opener =
+            if (Picker.opensFiles()) {
+                Picker.FileOpener(documents) { item, chain -> app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain)) }
+            } else {
+                null
+            }
+        picker = Picker(navigation, opener) { app.oneDrive }
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
         val actions =
             ScreenActions(
@@ -117,16 +124,15 @@ class MainActivity : ComponentActivity() {
             return
         }
         val launch = launchFile(intent) ?: return
-        open(DocumentFile.of(this, launch.key), launch.at, fromHome = false)
+        open(DocumentFile.of(this, launch.key, app.documents.recents.files.firstOrNull { it.key == launch.key }), launch.at, fromHome = false)
     }
 
     /**
-     * The file [key] names, going by the name the recent files remember for it, or the text recovered from the kept journal whose
-     * key it is.
+     * The file [key] names, as the recent files remember it, or the text recovered from the kept journal whose key it is.
      */
     private fun fileFor(key: String): DocumentFile {
         val documents = app.documents
-        return documents.recoveredFile(key) ?: DocumentFile.of(this, key, documents.recents.files.firstOrNull { it.key == key }?.name)
+        return documents.recoveredFile(key) ?: DocumentFile.of(this, key, documents.recents.files.firstOrNull { it.key == key })
     }
 
     /**

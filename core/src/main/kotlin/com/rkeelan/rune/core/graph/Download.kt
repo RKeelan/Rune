@@ -58,12 +58,13 @@ internal class Download(
     private fun download(began: (DownloadSource) -> Unit): Downloaded {
         var item = client.fetch(ref, cancel)
         if (item.folder != null) throw UnreadableAnswerException("A folder cannot be downloaded")
-        val opened = item.toItem(ref.driveId).stamp
+        val described = item.toItem(ref.driveId)
+        val opened = described.stamp
         val size = item.size
         var url = item.downloadUrl ?: throw UnreadableAnswerException("Graph gave no download URL")
         val channel = storage { FileChannel.open(into, StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING) }
         try {
-            val source = storage { DownloadSource(into, size) }.also { source = it }
+            val source = storage { DownloadSource(into, size, opened, described.name) }.also { source = it }
             began(source)
             var idle = 0
             var refusals = 0

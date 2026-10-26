@@ -27,6 +27,8 @@ import com.rkeelan.rune.core.PagePool
 import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
+import com.rkeelan.rune.core.graph.Downloaded
+import com.rkeelan.rune.core.graph.GraphResult
 import com.rkeelan.rune.core.highlight.Dialect
 import com.rkeelan.rune.core.highlight.Highlighter
 import com.rkeelan.rune.editor.EditorPosition
@@ -110,11 +112,18 @@ class DocumentHost(
 
     /**
      * Deletes the directories in [privateDir] that hold no journal to recover, such as those of documents an earlier process
-     * opened but never edited. Journals that could not be replayed and were kept are left alone. [Documents] runs it when the app
-     * starts, and each open waits for it before looking in [privateDir].
+     * opened but never edited, and from those that do, the downloads of files in OneDrive that an earlier process left unfinished.
+     * Journals that could not be replayed and were kept are left alone. [Documents] runs it when the app starts, before any open,
+     * and each open waits for it before looking in [privateDir].
      */
     fun removeUnusedDirectories() {
-        privateDir.listFiles()?.filterNot { Journal.exists(it.toPath()) }?.forEach { it.deleteRecursively() }
+        for (directory in privateDir.listFiles().orEmpty()) {
+            if (!Journal.exists(directory.toPath())) {
+                directory.deleteRecursively()
+            } else {
+                directory.listFiles { file -> file.name.startsWith(OneDriveFile.DOWNLOAD_PREFIX) }?.forEach { it.delete() }
+            }
+        }
     }
 
     /**
@@ -268,6 +277,15 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      */
     private val fileSource: ByteSource? = raw?.let(::closesWhenIdle)
 
+    /** The download of a file in OneDrive that the document reads, if it reads one, which closing the document cancels. */
+    private val download: OneDriveDownload? = raw as? OneDriveDownload
+
+    /**
+     * The download the document waits for to become its original, as a copy made on opening does (see [startCopy]), until it does or
+     * stops. Main thread only, once the document is listed.
+     */
+    private var downloading: OneDriveDownload? = download
+
     /**
      * Whether the document reads the file it was opened from, as it does until a copy made on opening (see [startCopy]) or a save
      * makes a file of Rune's own its original.
@@ -280,6 +298,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * rather than the file, so that it goes on showing the text as it was. The next save asks before overwriting the change.
      */
     var fileChanged by mutableStateOf(false)
+        private set
+
+    /**
+     * Why a file in OneDrive stopped arriving before it was whole, as the line under the name says it, if it did once the editor
+     * showed it. The document keeps the bytes that arrived, and stops reading beyond them, as it does a file that changed on disk.
+     */
+    var arrivalStopped: String? by mutableStateOf(null)
         private set
 
     /**
@@ -422,6 +447,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         // After a save, or once the file has been copied, the original is a file in the journal's directory, and the file is not read.
         if (!readsTheFile) {
             fileSource?.close()
+            downloading = null
             readsFile = false
             if (now != null && stamp?.differsFrom(now) == true) fileChanged = true
         }
@@ -640,7 +666,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * still whole, and the next save asks before overwriting the change. A stamp that cannot be had changes nothing.
      */
     internal fun checkForChanges() {
-        if (saving != null || changedOnDisk) return
+        // A file in OneDrive that is still arriving is checked by its download, which holds the file as it was opened.
+        if (saving != null || changedOnDisk || downloading != null) return
         val before = stamp ?: return
         fileThread.execute {
             val now =
@@ -673,9 +700,17 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      *
      * The copy is skipped without room for itself and for a save after it, which needs room for its own file while the copy is
      * still the original. A save or closing the document cancels it, and a copy cancelled or failed deletes what it wrote.
+     *
+     * A file in OneDrive is not copied: its download, already in the journal's directory, becomes the original once it is whole
+     * (see [downloaded]).
      */
     internal fun startCopy() {
-        if (!readsFile || released || changedOnDisk || copying != null) return
+        if (!readsFile || released) return
+        downloading?.let { download ->
+            download.finished.whenComplete { result, _ -> host.main.post { downloaded(download, result) } }
+            return
+        }
+        if (changedOnDisk || copying != null) return
         val file = document.buffers.original?.cache ?: return
         if (file.size > host.copyLimit) return
         val journal = document.journal ?: return
@@ -784,13 +819,55 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         flushJournal()
     }
 
+    /**
+     * Makes [download] the original once it is whole, as [adoptCopy] does a copy, so that the journal records it and replays
+     * without the network. The download holds the file as it was opened, which every edit was made against, so it becomes the
+     * original whether or not the file has changed on OneDrive since, and if it has, [fileChanged] says so. A download that stopped
+     * before it was whole leaves the document reading what arrived, and [arrivalStopped] says why.
+     */
+    private fun downloaded(download: OneDriveDownload, result: GraphResult<Downloaded>) {
+        if (released || downloading !== download) return
+        downloading = null
+        if (result !is GraphResult.Success) {
+            // Without a reason, every byte arrived but the download could not be finished, as when it could not be forced to
+            // storage: the document goes on reading it, and its journal depends on the file.
+            val reason = download.stoppedBecause ?: return
+            OneDriveFile.stoppedMessage(reason)?.let { arrivalStopped = it }
+            onChangedOnDisk("its download stopped at ${download.arrived} of ${download.size} bytes: $reason")
+            return
+        }
+        val journal = document.journal ?: return
+        val target = journal.newCopyFile()
+        try {
+            if (!download.take(target)) return
+            document.adoptCopy(target)
+        } catch (e: IOException) {
+            runeLog("download of $name could not become its original: $e")
+            discardCopy(target)
+            return
+        }
+        readsFile = false
+        // Pages the editor asked for and has yet to receive are read from the download where it now is.
+        listener?.onPagesArrived()
+        val (opened, now) = result.value
+        if (now != null && opened.differsFrom(now)) {
+            runeLog("file changed on OneDrive while it downloaded: $name: stamp $opened is now $now")
+            fileChanged = true
+        }
+        // So that the journal records the download as the original, once it has edits to keep.
+        flushJournal()
+    }
+
     /** Deletes what [attempt] wrote, off the main thread. Its file has a name of its own, so nothing else is touched. */
-    private fun discardCopy(attempt: CopyAttempt) {
+    private fun discardCopy(attempt: CopyAttempt) = discardCopy(attempt.target)
+
+    /** Deletes the copy [target], off the main thread. */
+    private fun discardCopy(target: Path) {
         host.opens.execute {
             try {
-                Files.deleteIfExists(attempt.target)
+                Files.deleteIfExists(target)
             } catch (e: IOException) {
-                runeLog("could not delete ${attempt.target}: $e")
+                runeLog("could not delete $target: $e")
             }
         }
     }
@@ -809,6 +886,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      */
     fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
         if (saving != null || released) return
+        // Before anything else, so that the document, and the download of a file in OneDrive, are left as they are.
+        file.saveRefusal?.let {
+            saveState = SaveState.Failed(it)
+            return
+        }
         if (suspect && !checked) {
             saveState = SaveState.Unchecked
             return
@@ -1121,6 +1203,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     private fun stop() {
         released = true
         cancelCopy()
+        // Reads waiting for bytes that will now never arrive then fail, so nothing waits for them.
+        download?.cancel()
         indexCancelled = true
         listener = null
         highlighter?.close()

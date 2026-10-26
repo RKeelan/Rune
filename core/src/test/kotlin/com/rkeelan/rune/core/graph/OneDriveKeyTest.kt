@@ -1,6 +1,9 @@
 package com.rkeelan.rune.core.graph
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** A file in OneDrive keeps one key however Graph spells its drive's ID, so that its journal is found. */
@@ -38,5 +41,22 @@ class OneDriveKeyTest {
     @Test
     fun `an item reference's key is the key of its IDs`() {
         assertEquals(OneDriveKey.of("ABCDEF123456789", "0ABCDEF123456789!s5"), ItemRef("ABCDEF123456789", "0ABCDEF123456789!s5").key)
+    }
+
+    @Test
+    fun `a key gives back the IDs it holds, and the same key`() {
+        val key = OneDriveKey.of("ABCDEF123456789", "0ABCDEF123456789!s5")
+        val ref = OneDriveKey.refOf(key)
+        assertEquals(ItemRef("0abcdef123456789", "0abcdef123456789!s5"), ref)
+        assertEquals(key, ref!!.key)
+    }
+
+    @Test
+    fun `what is not a OneDrive file's key gives no IDs`() {
+        for (key in listOf("content://a/b", "/sdcard/a.md", "onedrive:", "onedrive:abc", "onedrive:/item", "onedrive:drive/")) {
+            assertNull(key, OneDriveKey.refOf(key))
+        }
+        assertTrue(OneDriveKey.isKey("onedrive:a/b"))
+        assertFalse(OneDriveKey.isKey("content://a/b"))
     }
 }

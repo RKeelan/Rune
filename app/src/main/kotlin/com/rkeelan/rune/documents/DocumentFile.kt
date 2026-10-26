@@ -9,8 +9,10 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
+import com.rkeelan.rune.RuneApplication
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.FileStamp
+import com.rkeelan.rune.core.graph.OneDriveKey
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
@@ -22,8 +24,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * A file Rune can open: one from the Storage Access Framework, or, in the dev flavour, one named by its path. [key] names it in
- * the screens and the recent files: a content URI, or a path.
+ * A file Rune can open: one from the Storage Access Framework, one in OneDrive, or, in the dev flavour, one named by its path.
+ * [key] names it in the screens and the recent files: a content URI, a OneDrive file's key (`onedrive:<driveId>/<itemId>`), or a
+ * path.
  *
  * A file from another app is reached through that app's document provider, which can take any time to answer, or never answer
  * at all, as one restarting after Android killed it for not responding does. So nothing that asks the provider runs on the main
@@ -44,6 +47,18 @@ interface DocumentFile {
 
     /** The name whose extension gives the file's type, which its highlighting and font follow: its [name], unless it goes by another. */
     val typeName: String get() = name
+
+    /** Where a change to the file is made, as the line under a document's name says it: "on disk", or "on OneDrive". */
+    val changedWhere: String get() = "on disk"
+
+    /** Why the file cannot be saved, as the line under a document's name says it, if it cannot; a save is then refused at once. */
+    val saveRefusal: String? get() = null
+
+    /**
+     * What the screens say when opening the file failed with [e], if the file has words of its own for it: a
+     * [CannotOpenException]'s message, which names the file, or null to say what [e] says.
+     */
+    fun failureMessage(e: Exception): String? = (e as? CannotOpenException)?.message
 
     /** Asks for the file's [name], so that it gives the name from then on. */
     fun describe(cancel: CancellationSignal? = null)
@@ -73,14 +88,28 @@ interface DocumentFile {
     fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp?
 
     companion object {
-        /** The file that [key], a content URI or a path, names, which goes by [name], the name it was last known by, if that is known. */
-        fun of(context: Context, key: String, name: String? = null): DocumentFile =
-            if (key.startsWith("content:")) SafFile(context, key.toUri(), name) else PathFile(File(key))
+        /**
+         * The file that [key], a content URI, a OneDrive file's key, or a path, names, which goes by the name [recent] remembers for
+         * it, if it was opened before. A file in OneDrive is reached by the IDs [recent] remembers as Graph gave them, or else by those
+         * its key holds.
+         */
+        fun of(context: Context, key: String, recent: RecentFile? = null): DocumentFile = when {
+            OneDriveKey.isKey(key) -> (context.applicationContext as RuneApplication).oneDriveFile(key, recent)
+            key.startsWith("content:") -> SafFile(context, key.toUri(), recent?.name)
+            else -> PathFile(File(key))
+        }
 
         /** The name of the file [key] names as far as the key tells it, which for a content URI is a stand-in until its provider is asked. */
-        fun nameOf(key: String): String = if (key.startsWith("content:")) SafFile.nameFrom(key.toUri()) else File(key).name
+        fun nameOf(key: String): String = when {
+            OneDriveKey.isKey(key) -> OneDriveFile.STAND_IN_NAME
+            key.startsWith("content:") -> SafFile.nameFrom(key.toUri())
+            else -> File(key).name
+        }
     }
 }
+
+/** A file that could not be opened, for the reason its message gives in full, naming the file, as the screens show it. */
+class CannotOpenException(message: String) : IOException(message)
 
 /** What [DocumentFile.write] tells of how far it has got. */
 interface WriteProgress {

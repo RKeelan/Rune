@@ -12,15 +12,17 @@ private const val DEFAULT_PORT = 18787
 
 /**
  * Runs [FakeGraph] on the PC for the dev flavour on the emulator, until stopped: `./gradlew :core:fakeGraph`, with `-Pport=` for
- * a port other than 18787 (see README.md). It listens on the loopback address only, which the emulator reaches at 10.0.2.2, so it
- * gives `http://10.0.2.2:<port>` as its origin. It serves a small drive, and prints each request's method and path, without its
- * query or body.
+ * a port other than 18787, and `-Prate=` for downloads that send that many bytes a second (see README.md). It listens on the
+ * loopback address only, which the emulator reaches at 10.0.2.2, so it gives `http://10.0.2.2:<port>` as its origin. It serves a
+ * small drive, and prints each request's method and path, without its query or body.
  */
 fun main(args: Array<String>) {
     val port = args.firstOrNull()?.toInt() ?: DEFAULT_PORT
+    val rate = args.getOrNull(1)?.toLong() ?: 0
     val origin = "http://10.0.2.2:$port"
     val fake = FakeGraph(InetSocketAddress(InetAddress.getLoopbackAddress(), port), clientId = RUNE_CLIENT_ID, advertisedOrigin = origin)
     fake.recording = false
+    fake.downloadRate = rate
     stock(fake)
     fake.onRequest = { request ->
         val grant = request.form["grant_type"]?.takeIf { request.path.endsWith("/token") }?.let { " ($it)" }.orEmpty()
@@ -28,7 +30,10 @@ fun main(args: Array<String>) {
     }
     println("Fake Graph is listening on 127.0.0.1:$port, which the emulator reaches as $origin. Point the dev flavour at it with")
     println("  adb shell am broadcast -p com.rkeelan.rune.dev -a com.rkeelan.rune.dev.DEBUG --es cmd graph --es origin $origin")
-    println("and back at Microsoft's with the same command without --es origin. Stop the task to stop the fake.")
+    println("and back at Microsoft's with the same command without --es origin. Slow its downloads, or speed them up again, with")
+    println("  curl -X POST \"http://127.0.0.1:$port/fake/download-rate?bytesPerSecond=20000\"")
+    println("  curl -X POST \"http://127.0.0.1:$port/fake/download-rate?bytesPerSecond=0\"")
+    println("Stop the task to stop the fake.")
     Thread.currentThread().join()
 }
 

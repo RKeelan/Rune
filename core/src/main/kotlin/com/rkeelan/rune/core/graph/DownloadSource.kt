@@ -1,6 +1,7 @@
 package com.rkeelan.rune.core.graph
 
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.SourceChangedException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -12,12 +13,13 @@ import kotlin.concurrent.withLock
 /**
  * A file in OneDrive as its download writes it to [path], read as it arrives: a read waits until the download has passed the
  * bytes it asks for. If the download stops without them, a read of bytes it never brought throws [DownloadStoppedException],
- * which says why, while the bytes it did bring stay readable. [size] is the file's size as the download began.
+ * which says why, while the bytes it did bring stay readable. [size] is the file's size as the download began, [opened] its stamp
+ * then, with its `cTag`, and [name] its name then.
  *
  * Nothing that ends the download closes the file or interrupts a thread: a read waiting for bytes wakes once the download stops.
  * [close] closes the file, and wakes a read still waiting, which then fails.
  */
-class DownloadSource internal constructor(path: Path, override val size: Long) : ByteSource {
+class DownloadSource internal constructor(path: Path, override val size: Long, val opened: FileStamp, val name: String) : ByteSource {
     private val channel: FileChannel = FileChannel.open(path, StandardOpenOption.READ)
     private val lock = ReentrantLock()
     private val arrived = lock.newCondition()

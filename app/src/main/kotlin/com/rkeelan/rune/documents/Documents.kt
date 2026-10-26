@@ -187,9 +187,13 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /**
      * Opens [file] at [at], and calls [onOpened] once its first screen has been read. A file already open is not opened again; it
      * moves to [at] if that is not its start. A file whose document is closing gets that document back, as [undoClose] does, so
-     * that [finishClose] leaves it open. A file already being opened is not opened again, unless that open was cancelled.
+     * that [finishClose] leaves it open. A file already being opened is not opened again, unless that open was cancelled, and this
+     * then returns false.
+     *
+     * Why the file could not be opened goes to [onFailed], if given, as when Rune's picker opened it and says why under its own
+     * title, and otherwise to [error], which Home shows.
      */
-    fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onOpened: (OpenDocument) -> Unit) {
+    fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onFailed: ((String) -> Unit)? = null, onOpened: (OpenDocument) -> Unit): Boolean {
         // A restored document closed while Undo is offered keeps its journal, for this open to replay, and a kept journal keeps the
         // text recovered from it.
         closingRestored.removeAll { it.key == file.key }
@@ -205,15 +209,27 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         find(file.key)?.let { document ->
             if (at is OpenAt.Offset) document.position = document.position.jumpingTo(at.offset)
             onOpened(document)
-            return
+            return true
         }
-        if (file.key in opening) return
-        val attempt = Opening(file, at, onOpened, after = journalWork[file.key] ?: cleaned)
+        if (file.key in opening) return false
+        val attempt = Opening(file, at, onFailed, onOpened, after = journalWork[file.key] ?: cleaned)
         followJournalWork(file.key, attempt.journalDone)
         opening[file.key] = attempt
         openingChanged()
         error = null
         host.opens.execute { load(attempt) }
+        return true
+    }
+
+    /**
+     * Stops waiting for the file [key] names to open, without saying so, since whoever asked for it says what it stopped, as Rune's
+     * picker does. A file whose provider answers afterwards is closed unseen.
+     */
+    fun cancelOpening(key: String) {
+        val attempt = opening.remove(key) ?: return
+        runeLog("cancelled opening $key after ${attempt.waitedMillis()} ms")
+        attempt.cancel()
+        openingChanged()
     }
 
     /** Stops waiting for the files being opened, and says so. A file whose provider answers afterwards is closed unseen. */
@@ -251,7 +267,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 var stamp: FileStamp? = null
                 if (readsFile) {
                     raw = file.open(attempt.signal)
-                    stamp = file.stamp(attempt.signal)
+                    // A file in OneDrive is stamped as its download began, so that the stamp is of the version the download holds.
+                    stamp = (raw as? OneDriveDownload)?.opened ?: file.stamp(attempt.signal)
                     // Here rather than on the main thread, before Home and the recent files show the name.
                     file.describe(attempt.signal)
                 }
@@ -291,7 +308,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             document.loadFirstScreen()
         } catch (e: IOException) {
             document.abandon()
-            failed(attempt, e)
+            // Cancelling the open of a file in OneDrive stops its download, which fails the read waiting for the first page.
+            if (attempt.isCancelled) runeLog("opening ${file.key} stopped when it was cancelled") else failed(attempt, e)
             return
         } catch (_: OperationCanceledException) {
             runeLog("opening ${file.key} stopped when it was cancelled")
@@ -344,7 +362,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             if (opening[file.key] !== attempt) return@post
             opening.remove(file.key)
             openingChanged()
-            error = e.message
+            attempt.fail(e.message.orEmpty())
         }
     }
 
@@ -359,15 +377,17 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             openingChanged()
             // A file that never opened has only a stand-in for its name, unless it has been opened before.
             val name = recents.files.firstOrNull { it.key == file.key }?.name ?: file.name
-            error =
+            // A file with a journal is a restored document, whose edits stay in the journal until it is closed.
+            val restored = restoredFor(file.key) != null
+            val own = file.failureMessage(e)
+            attempt.fail(
                 when {
+                    own != null -> if (restored) "$own. $EDITS_KEPT" else own
                     e !is SecurityException -> "Could not open $name: ${e.message ?: e::class.java.simpleName}"
-
-                    // A file with a journal is a restored document, whose edits stay in the journal until it is closed.
-                    restoredFor(file.key) != null -> noAccessToOpenRestored(name)
-
+                    restored -> noAccessToOpenRestored(name)
                     else -> "No access to $name; open it again from its app or with Open"
-                }
+                },
+            )
         }
     }
 
@@ -517,7 +537,13 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * A file being opened. Once [cancel] is called, its thread goes on waiting for the provider, since a call to another process
      * cannot be abandoned, but whatever it opens afterwards it closes again.
      */
-    private class Opening(val file: DocumentFile, val at: OpenAt, val onOpened: (OpenDocument) -> Unit, val after: CompletableFuture<*>) {
+    private inner class Opening(
+        val file: DocumentFile,
+        val at: OpenAt,
+        private val onFailed: ((String) -> Unit)?,
+        val onOpened: (OpenDocument) -> Unit,
+        val after: CompletableFuture<*>,
+    ) {
         /** When the open was asked for, in [SystemClock.elapsedRealtimeNanos]. */
         val requested = SystemClock.elapsedRealtimeNanos()
 
@@ -555,6 +581,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
 
         fun waitedMillis(): Long = (SystemClock.elapsedRealtimeNanos() - requested) / 1_000_000
+
+        /** Says why the file could not be opened, to whoever asked for it to say, or else to Home. Main thread only. */
+        fun fail(message: String) {
+            val onFailed = onFailed
+            if (onFailed != null) onFailed(message) else error = message
+        }
     }
 
     /** The journals earlier processes left, and those they kept. */
@@ -566,6 +598,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
          * "Open in another app" has lapsed. Its edits stay in its journal.
          */
         fun noAccessToOpenRestored(name: String): String = "No access to $name. Its edits are kept: send it to Rune again from its app, or choose it with Open."
+
+        /** What follows why a restored document's file could not be opened, since its edits stay in its journal until it is closed. */
+        const val EDITS_KEPT = "Its edits are kept."
 
         /**
          * The byte offset [at] names in [tree], a document's text. A line is found by counting newlines from the start, off the

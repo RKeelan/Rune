@@ -9,6 +9,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URI
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -72,8 +74,11 @@ class DownloadTest {
         assertEquals(fake.cTagOf(file), downloaded.opened.tag)
         assertEquals(bytes.size.toLong(), downloaded.opened.size)
         assertEquals(downloaded.opened, downloaded.now)
+        // So that a document can record the stamp before any of the file's bytes arrive.
+        assertEquals(downloaded.opened, source!!.opened)
+        assertEquals("Log.md", source.name)
         assertArrayEquals(bytes, Files.readAllBytes(into))
-        assertArrayEquals(bytes, read(source!!, 0, bytes.size))
+        assertArrayEquals(bytes, read(source, 0, bytes.size))
         assertEquals(1, downloads.size)
         assertTrue(downloads.none { it.header("Authorization") != null })
     }
@@ -265,6 +270,19 @@ class DownloadTest {
         assertTrue(result is GraphResult.Success)
         assertEquals(0L, Files.size(into))
         assertTrue(downloads.isEmpty())
+    }
+
+    @Test
+    fun `the fake, slowed from outside, sends a download at the rate it is given`() {
+        val control = URI("${fake.origin}/fake/download-rate?bytesPerSecond=1000000").toURL().openConnection() as HttpURLConnection
+        control.requestMethod = "POST"
+        assertEquals(204, control.responseCode)
+        assertEquals(1_000_000L, fake.downloadRate)
+        val started = System.nanoTime()
+        assertTrue(download() is GraphResult.Success)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertTrue("300 KB at 1 MB a second took $millis ms", millis >= 250)
+        assertArrayEquals(bytes, Files.readAllBytes(into))
     }
 
     @Test

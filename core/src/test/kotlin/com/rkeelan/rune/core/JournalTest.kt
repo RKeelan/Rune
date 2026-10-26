@@ -526,6 +526,20 @@ class JournalTest {
     }
 
     @Test
+    fun startingAJournalReplacesTheOneThereAndLeavesOtherFiles() {
+        val directory = Files.createTempDirectory(root, "journal")
+        for (name in listOf("log", "add", "archive", "original-3", "original-copy-2")) Files.write(directory.resolve(name), bytes("stale"))
+        // As a file in OneDrive downloads into its journal's directory before the journal is started.
+        val download = Files.write(directory.resolve("download-1"), bytes("arriving"))
+        val identity = OriginalIdentity("onedrive:a/b", 8, null, "c:1")
+        Journal.create(directory, identity, PagePool(pageSize, maxPages)).close()
+        assertEquals(listOf("add", "archive", "download-1", "log"), Files.list(directory).use { it.toList() }.map { it.fileName.toString() }.sorted())
+        assertEquals(0L, Files.size(directory.resolve("add")))
+        assertEquals(identity, Journal.peek(directory))
+        assertEquals("arriving", String(Files.readAllBytes(download), Charsets.ISO_8859_1))
+    }
+
+    @Test
     fun peekReadsTheFileFromTheHeadOfTheLogAlone() {
         val file = root.resolve("user.txt")
         Files.write(file, bytes("start"))

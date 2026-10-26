@@ -41,10 +41,11 @@ tasks.test {
 // Runs the fake Graph server from the test fixtures on the PC, for the dev flavour on the emulator (see README.md and
 // FakeGraphServer.kt).
 tasks.register<JavaExec>("fakeGraph") {
-    description = "Runs the fake Graph server on the loopback address, port 18787 or -Pport, for the dev flavour on the emulator."
+    description = "Runs the fake Graph server on the loopback address, port 18787 or -Pport, for the dev flavour on the emulator. " +
+        "-Prate sets how many bytes a second its downloads send."
     classpath = sourceSets["testFixtures"].runtimeClasspath
     mainClass = "com.rkeelan.rune.core.graph.FakeGraphServerKt"
-    args(providers.gradleProperty("port").orElse("18787").get())
+    args(providers.gradleProperty("port").orElse("18787").get(), providers.gradleProperty("rate").orElse("0").get())
 }
 
 dependencies {

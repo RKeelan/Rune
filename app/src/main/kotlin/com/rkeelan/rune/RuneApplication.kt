@@ -8,8 +8,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.core.graph.GraphEndpoints
+import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.OneDriveFile
+import com.rkeelan.rune.documents.RecentFile
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.KeystoreTokenKey
@@ -95,6 +98,20 @@ class RuneApplication : Application() {
         account = oneDriveAt(fake)
         runeLog("Graph is ${fake ?: "Microsoft's"}")
     }
+
+    /**
+     * The file in OneDrive that [ref] names, with its IDs as Graph gave them, which goes by [name] until it is opened, and is in the
+     * folder [location] gives the way to. It is reached through whichever Graph the sign-in goes to when it is opened (see [useGraph]).
+     */
+    fun oneDriveFile(ref: ItemRef, name: String?, location: String): OneDriveFile =
+        OneDriveFile(ref, name, location, graph = { oneDrive.graph }, directoryFor = host::journalDirectory)
+
+    /**
+     * The file in OneDrive that [key] names, as [recent] remembers it if it was opened before: by the IDs Graph gave, its name, and
+     * its folder. Without them it is reached by the IDs its key holds.
+     */
+    fun oneDriveFile(key: String, recent: RecentFile?): OneDriveFile =
+        OneDriveFile.of(key, recent, graph = { oneDrive.graph }, directoryFor = host::journalDirectory)
 
     private fun oneDriveAt(fake: String?): OneDriveAccount {
         val place = TokenPlace.of(filesDir, fake)

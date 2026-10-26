@@ -97,7 +97,7 @@ fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, 
                 picker,
                 oneDrive,
                 onFolder = { picker.enter(screen, it) },
-                onFile = { picker.tapFile(screen) },
+                onFile = { picker.tapFile(screen, it) },
                 onSignIn = actions.signIn,
                 onBack = { picker.back(screen) },
             )

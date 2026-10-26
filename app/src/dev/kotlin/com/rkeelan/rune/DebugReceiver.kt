@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import com.rkeelan.rune.documents.DocumentFile
+import com.rkeelan.rune.documents.PathFile
 import java.util.Locale
 
 /**
@@ -57,12 +58,13 @@ class DebugReceiver : BroadcastReceiver() {
     private fun run(app: RuneApplication, command: String?, intent: Intent): String = when (command) {
         "open" -> {
             val launch = launchFile(intent) ?: return "open needs a path or a uri"
-            app.documents.open(DocumentFile.of(app, launch.key), launch.at) { document ->
+            val recent = app.documents.recents.files.firstOrNull { it.key == launch.key }
+            app.documents.open(DocumentFile.of(app, launch.key, recent), launch.at) { document ->
                 // The activity shows it: its launch path handles a file the extras name in the same way.
                 app.startActivity(
                     Intent(app, MainActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra(if (document.key.startsWith("content:")) "uri" else "path", document.key),
+                        .putExtra(if (document.file is PathFile) "path" else "uri", document.key),
                 )
             }
             "opening ${launch.key} at ${launch.at}"

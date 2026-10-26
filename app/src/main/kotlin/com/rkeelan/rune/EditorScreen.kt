@@ -161,19 +161,24 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
 }
 
 /**
- * What the line under the name says: a notice, such as why Copy refused; whether the file has changed on disk, is being saved, or
- * what became of it when a save failed or was cancelled; whether the edits were put back on a file changed since they were made;
- * whether it has changed on disk while the editor shows a copy of Rune's own; unsaved edits; and its lines.
+ * What the line under the name says: a notice, such as why Copy refused; whether the file has changed on disk, or on OneDrive, is
+ * being saved, or what became of it when a save failed or was cancelled; whether the edits were put back on a file changed since
+ * they were made; whether it has changed while the editor shows a copy of Rune's own; unsaved edits; and its lines. Why a file in
+ * OneDrive stopped arriving before it was whole takes the whole line, after any notice, since its lines are never counted to its
+ * end, and the reason needs the room on the phone.
  */
-private fun editorStatus(document: OpenDocument): String {
+internal fun editorStatus(document: OpenDocument): String {
+    val notice = document.notice
+    if (notice == null) document.arrivalStopped?.let { return it }
     val save = document.saveState
+    val where = document.file.changedWhere
     val state =
-        document.notice ?: when {
-            document.changedOnDisk -> "Changed on disk; Rune has stopped reading it"
+        notice ?: when {
+            document.changedOnDisk -> "Changed $where; Rune has stopped reading it"
             save is SaveState.Saving -> "Saving…"
             save is SaveState.Failed -> save.message
             document.suspect -> "Edits put back on a changed file"
-            document.fileChanged -> "Changed on disk since opened"
+            document.fileChanged -> "Changed $where since opened"
             document.dirty -> "Unsaved edits"
             else -> document.file.location
         }

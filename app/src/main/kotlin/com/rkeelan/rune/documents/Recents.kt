@@ -4,6 +4,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.runeLog
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -14,9 +15,16 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.Executor
 
-/** A file opened before: its [key] (see [DocumentFile.key]), [name], and [location], and when it was last opened. */
+/**
+ * A file opened before: its [key] (see [DocumentFile.key]), [name], and [location], and when it was last opened. A file in OneDrive
+ * also has its drive's ID and its own, [driveId] and [itemId], as Graph gave them, which Graph's requests use, since its key holds
+ * them only in lower case.
+ */
 @Serializable
-data class RecentFile(val key: String, val name: String, val location: String, val openedAt: Long)
+data class RecentFile(val key: String, val name: String, val location: String, val openedAt: Long, val driveId: String? = null, val itemId: String? = null) {
+    /** The file in OneDrive this names, by its IDs as Graph gave them, if it is one. */
+    val ref: ItemRef? get() = if (driveId != null && itemId != null) ItemRef(driveId, itemId) else null
+}
 
 /**
  * The files opened most recently, most recent first, kept in a small JSON file. It is read once, when the app starts, and written
@@ -29,7 +37,8 @@ class Recents(private val file: File, private val writer: Executor, private val 
 
     /** Records that [document] was opened at [now], moving it to the top. */
     fun opened(document: DocumentFile, now: Long = System.currentTimeMillis()) {
-        val entry = RecentFile(document.key, document.name, document.location, now)
+        val ref = (document as? OneDriveFile)?.ref
+        val entry = RecentFile(document.key, document.name, document.location, now, ref?.driveId, ref?.itemId)
         update(listOf(entry) + files.filter { it.key != document.key })
     }
 

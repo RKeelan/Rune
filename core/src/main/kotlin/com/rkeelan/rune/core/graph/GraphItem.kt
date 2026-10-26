@@ -40,8 +40,23 @@ data class GraphItem(
  */
 object OneDriveKey {
     private const val DRIVE_ID_DIGITS = 16
+    private const val PREFIX = "onedrive:"
 
-    fun of(driveId: String, itemId: String): String = "onedrive:${driveId(driveId)}/${itemId(itemId)}"
+    fun of(driveId: String, itemId: String): String = "$PREFIX${driveId(driveId)}/${itemId(itemId)}"
+
+    /** Whether [key] is a OneDrive file's key. */
+    fun isKey(key: String): Boolean = key.startsWith(PREFIX)
+
+    /**
+     * The drive and item [key] names, with the IDs as the key holds them, in lower case and with the drive's ID padded, rather
+     * than as Graph gave them; or null if [key] is not a OneDrive file's key.
+     */
+    fun refOf(key: String): ItemRef? {
+        if (!isKey(key)) return null
+        val slash = key.indexOf('/', PREFIX.length)
+        if (slash <= PREFIX.length || slash == key.lastIndex) return null
+        return ItemRef(key.substring(PREFIX.length, slash), key.substring(slash + 1))
+    }
 
     /** [id] in lower case, and zero-padded to 16 digits if it is a shorter run of hexadecimal digits, as a personal drive's is. */
     internal fun driveId(id: String): String {

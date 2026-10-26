@@ -69,7 +69,7 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
         bar = {},
     ) {
         item(key = "onedrive") {
-            PickerRow(Icons.Cloud, "OneDrive", status, "picker-onedrive", picker.waiting?.folder == FolderStep.ROOT, onOneDrive)
+            PickerRow(Icons.Cloud, "OneDrive", status, "picker-onedrive", picker.waiting?.key == FolderStep.ROOT.key, onOneDrive)
         }
         item(key = "phone") { PickerRow(Icons.Phone, "This phone", THIS_PHONE_DETAIL, "picker-phone", waiting = false, onClick = onPhone) }
     }
@@ -116,7 +116,7 @@ fun FolderScreen(
 
         refresh == Picker.Refresh.FAILED -> "Couldn't refresh · as listed ${formatListedAt(listing.listedAt, now)}"
 
-        else -> screen.chain.joinToString(" › ") { it.name }
+        else -> Picker.pathOf(screen.chain)
     }
     val waited = waitedFor(picker.waiting?.since)
     PickerLayout(
@@ -143,12 +143,12 @@ fun FolderScreen(
             listing.items.isEmpty() -> item(key = "note") { Note("${folder.name} is empty.") }
 
             else -> items(listing.items, key = { it.itemId }, contentType = { if (it.isFolder) "folder" else "file" }) { item ->
+                val waiting = picker.waiting?.key == item.key
                 if (item.isFolder) {
-                    val waiting = picker.waiting?.folder?.key == item.step.key
                     PickerRow(Icons.Folder, item.name, formatItems(item.childCount ?: 0), "folder", waiting) { onFolder(item.step) }
                 } else {
                     val detail = listOfNotNull(formatSize(item.size), item.modified?.let { formatWhen(it, now) }).joinToString(" · ")
-                    PickerRow(Icons.File, item.name, detail, "file", waiting = false) { onFile(item) }
+                    PickerRow(Icons.File, item.name, detail, "file", waiting) { onFile(item) }
                 }
             }
         }
@@ -156,8 +156,8 @@ fun FolderScreen(
 }
 
 /**
- * What the line under [screen]'s title says: "Opening…" for the first second of waiting for a folder tapped there, as Home does
- * for a file, then anything the picker has to say, and otherwise [usual].
+ * What the line under [screen]'s title says: "Opening…" for the first second of waiting for a folder or a file tapped there, as
+ * Home does for a file, then anything the picker has to say, and otherwise [usual].
  */
 private fun subtitle(picker: Picker, screen: Screen, usual: String, waited: Long?): String {
     val waiting = picker.waiting
@@ -167,8 +167,8 @@ private fun subtitle(picker: Picker, screen: Screen, usual: String, waited: Long
 
 /**
  * A screen of the picker: the top, the list, and a bar of fixed height at the bottom, so that nothing moves when what it holds
- * changes. While a folder has been waited for a second or more, the bar says how long, with Cancel, as Home does for a file, in
- * place of [bar].
+ * changes. While a folder or a file has been waited for a second or more, the bar says how long, with Cancel, as Home does for a
+ * file, in place of [bar].
  */
 @Composable
 private fun PickerLayout(
@@ -192,7 +192,7 @@ private fun PickerLayout(
                 val waiting = picker.waiting
                 if (waiting != null && waited != null && waited >= OFFER_CANCEL_MILLIS) {
                     Text(
-                        "Opening ${waiting.folder.name}… ${formatWait(waited)}",
+                        "Opening ${waiting.name}… ${formatWait(waited)}",
                         Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
@@ -209,7 +209,7 @@ private fun PickerLayout(
     }
 }
 
-/** A folder, a file, or a place to open from, shaded while [waiting] for it to be listed. */
+/** A folder, a file, or a place to open from, shaded while [waiting] for it to be listed or opened. */
 @Composable
 private fun PickerRow(icon: ImageVector, name: String, detail: String, tag: String, waiting: Boolean, onClick: () -> Unit) {
     Row(
