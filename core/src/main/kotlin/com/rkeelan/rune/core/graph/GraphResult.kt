@@ -33,8 +33,8 @@ sealed interface GraphResult<out T> {
     data object ChangedDuringDownload : GraphResult<Nothing>
 
     /**
-     * An upload's last fragment was sent and its answer lost, and Graph could not be asked afterwards whether the file holds it.
-     * An upload replaces the file whole or not at all, so the file is either as it was or as uploaded.
+     * An upload's last fragment was sent and its answer lost, and Graph could not be asked afterwards whether the file holds it,
+     * or gave no hash to tell by. An upload replaces the file whole or not at all, so the file is either as it was or as uploaded.
      */
     data object Unconfirmed : GraphResult<Nothing>
 

@@ -45,7 +45,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * can be slowed from the PC. An item gives the URL, as `@microsoft.graph.downloadUrl`, only when asked for without `$select`, as
  * Graph does for a personal OneDrive even when the selection names it, and only while [itemGivesDownloadUrl]; the item's
  * `/content` redirects to one either way. A file uploads through a session, which commits it whole once the last fragment
- * arrives. Neither URL accepts an access token, as Graph warns an upload's may not.
+ * arrives, and answers it [answerDelayMillis] later. Neither URL accepts an access token, as Graph warns an upload's may not.
+ *
+ * So that a fake the emulator reaches can be changed from the PC, as another device might change the drive, a `POST` to
+ * `/fake/write?path=<path>` replaces the content of the file at that path from the root, such as `Notes/Log.md`, with the
+ * request's body, `/fake/delete?path=<path>` deletes it, and `/fake/answer-delay?millis=<n>` sets [answerDelayMillis].
  *
  * A test can make the next requests that match fail, stall, or lose their answer (see [Fault] and [fail]), and reads what was
  * asked of it in [requests]. Its tokens are labels such as `access-1`, not credentials.
@@ -106,6 +110,18 @@ class FakeGraph(
     @Volatile
     var downloadRate = 0L
 
+    /** How long the answer to an upload's last fragment is held once the file has been committed, as a slow answer might be. */
+    @Volatile
+    var answerDelayMillis = 0L
+
+    /** Whether a file's item gives its `quickXorHash`, as Graph's documentation says every file in a personal OneDrive does. */
+    @Volatile
+    var givesHashes = true
+
+    /** Whether a file's item gives its `cTag`. */
+    @Volatile
+    var givesCTags = true
+
     class Recorded(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>, val body: ByteArray) {
         val form: Map<String, String> get() = parseQuery(body.decodeToString())
 
@@ -138,6 +154,9 @@ class FakeGraph(
 
         /** Does what the request asks and drops the connection without answering, so that the answer is lost. */
         data object LoseAnswer : Fault
+
+        /** Does what the request asks, and answers [status] in place of its own answer, as a server in trouble might. */
+        class StatusAfter(val status: Int) : Fault
 
         /** Drops the connection without doing what the request asks. */
         data object Drop : Fault
@@ -243,6 +262,13 @@ class FakeGraph(
         synchronized(lock) { items.remove(id) }
     }
 
+    /** The item at [path], its names from the root separated by `/`, such as `Notes/Log.md`, or the root for an empty path. */
+    fun itemAt(path: String): Item? = synchronized(lock) {
+        path.split('/').filter { it.isNotEmpty() }.fold(items[rootId]) { folder, name ->
+            folder?.let { parent -> items.values.firstOrNull { it.parentId == parent.id && it.name == name } }
+        }
+    }
+
     /** Makes every download URL given so far expire. */
     fun expireDownloadUrls() = synchronized(lock) { downloads.clear() }
 
@@ -307,6 +333,8 @@ class FakeGraph(
             when (fault) {
                 is Fault.LoseAnswer -> exchange.close()
 
+                is Fault.StatusAfter -> respond(exchange, Answer(fault.status, graphError("fault")))
+
                 is Fault.StallBody -> {
                     exchange.sendResponseHeaders(answer.status, answer.body.size.toLong())
                     exchange.responseBody.write(answer.body, 0, answer.body.size / 2)
@@ -365,11 +393,7 @@ class FakeGraph(
 
     private fun route(request: Recorded): Answer {
         if (request.path == TOKEN_PATH && request.method == "POST") return token(request.form)
-        if (request.path == "/fake/download-rate" && request.method == "POST") {
-            val rate = request.query["bytesPerSecond"]?.toLongOrNull()?.takeIf { it >= 0 } ?: return Answer(400, graphError("invalidRequest"))
-            downloadRate = rate
-            return Answer(204)
-        }
+        if (request.path.startsWith("/fake/") && request.method == "POST") return control(request)
         if (request.method == "GET") {
             when (request.path) {
                 AUTHORIZE_PATH -> return authorize(request.query)
@@ -380,7 +404,8 @@ class FakeGraph(
         // A pre-authenticated URL takes no access token.
         if (request.path.startsWith("/download/") || request.path.startsWith("/upload/")) {
             if (request.header("Authorization") != null) return Answer(401, graphError("unauthenticated"))
-            return if (request.path.startsWith("/download/")) download(request) else uploadSession(request)
+            if (request.path.startsWith("/download/")) return download(request)
+            return uploadSession(request).also { if (answerDelayMillis > 0 && isLastFragment(request)) Thread.sleep(answerDelayMillis) }
         }
         if (!request.path.startsWith("/v1.0/")) return Answer(404, graphError("itemNotFound"))
         val token = request.header("Authorization")?.removePrefix("Bearer ")
@@ -418,6 +443,32 @@ class FakeGraph(
             "/me/drive/root" -> json(200, itemJson(item(rootId)!!))
             else -> Answer(404, graphError("itemNotFound"))
         }
+    }
+
+    /** What the PC asks of a fake the emulator reaches, at `/fake/` (see the class's description). */
+    private fun control(request: Recorded): Answer {
+        val bad = Answer(400, graphError("invalidRequest"))
+        when (request.path) {
+            "/fake/download-rate" -> downloadRate = request.query["bytesPerSecond"]?.toLongOrNull()?.takeIf { it >= 0 } ?: return bad
+
+            "/fake/answer-delay" -> answerDelayMillis = request.query["millis"]?.toLongOrNull()?.takeIf { it >= 0 } ?: return bad
+
+            "/fake/write", "/fake/delete" -> {
+                val item = request.query["path"]?.let(::itemAt)?.takeIf { !it.isFolder } ?: return Answer(404, graphError("itemNotFound"))
+                if (request.path == "/fake/write") write(item.id, request.body) else delete(item.id)
+            }
+
+            else -> return Answer(404, graphError("itemNotFound"))
+        }
+        return Answer(204)
+    }
+
+    /** Whether [request] is a fragment that completes its file, which commits it. */
+    private fun isLastFragment(request: Recorded): Boolean {
+        if (request.method != "PUT") return false
+        val range = FRAGMENT_RANGE.matchEntire(request.header("Content-Range").orEmpty()) ?: return false
+        val (_, last, total) = range.destructured.toList().map(String::toLong)
+        return last + 1 == total
     }
 
     /** The redirect a file's `/content` answers a download with, to a pre-authenticated URL. */
@@ -653,7 +704,7 @@ class FakeGraph(
         put("size", item.content.size)
         put("lastModifiedDateTime", item.modified.toString())
         put("eTag", "\"{${item.id}},${item.version}\"")
-        if (!item.isFolder) put("cTag", "\"c:{${item.id}},${item.version}\"")
+        if (!item.isFolder && givesCTags) put("cTag", "\"c:{${item.id}},${item.version}\"")
         putJsonObject("parentReference") {
             put("driveId", givenDriveId)
             put("driveType", "personal")
@@ -664,7 +715,7 @@ class FakeGraph(
         } else {
             putJsonObject("file") {
                 put("mimeType", "text/plain")
-                putJsonObject("hashes") { put("quickXorHash", QuickXorHash().apply { update(item.content) }.base64()) }
+                if (givesHashes) putJsonObject("hashes") { put("quickXorHash", QuickXorHash().apply { update(item.content) }.base64()) }
             }
             if (withDownloadUrl && itemGivesDownloadUrl) put("@microsoft.graph.downloadUrl", downloadUrlOf(item))
         }

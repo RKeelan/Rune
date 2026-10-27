@@ -71,9 +71,19 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
      * [GraphResult.PreconditionFailed]; without it, as for Overwrite, it replaces the file whatever its tag. It tells [progress]
      * how many of the file's bytes Graph has received (see [Upload]). The file it returns has its new `cTag` in its stamp, unless
      * Graph's answer gave none and a fetch of the item then failed, when the stamp has no tag.
+     *
+     * Before it sends the bytes that complete the file, which OneDrive may commit as soon as they arrive, it asks [committing],
+     * with the file's `quickXorHash`, whether to go on, and returns [GraphResult.Cancelled] if not. Once it has gone on, a
+     * Cancel can no longer tell whether the file holds the upload, and neither can [GraphResult.Unconfirmed]; the hash can.
      */
-    fun upload(ref: ItemRef, from: Path, ifMatch: String?, cancel: Cancellation, progress: (Long, Long) -> Unit = { _, _ -> }): GraphResult<GraphItem> =
-        Upload(this, ref, from, ifMatch, cancel, progress).run()
+    fun upload(
+        ref: ItemRef,
+        from: Path,
+        ifMatch: String?,
+        cancel: Cancellation,
+        progress: (Long, Long) -> Unit = { _, _ -> },
+        committing: (String) -> Boolean = { true },
+    ): GraphResult<GraphItem> = Upload(this, ref, from, ifMatch, cancel, progress, committing).run()
 
     internal fun itemUrl(ref: ItemRef) = "${endpoints.api}/drives/${encodeSegment(ref.driveId)}/items/${encodeSegment(ref.itemId)}"
 

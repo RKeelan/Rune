@@ -376,6 +376,25 @@ class ScreensTest {
     }
 
     @Test
+    fun `saving a file changed since it was opened asks in place of the bar, saying where it changed, and Overwrite saves`() {
+        val log = openFile(documents, dir, "Log.md")
+        File(dir, "Log.md").writeText("changed elsewhere\n")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("save").performClick()
+        compose.onNodeWithTag("conflict").assertTextEquals("Changed on disk since opened")
+        compose.onNodeWithTag("bar").assertDoesNotExist()
+
+        compose.onNodeWithTag("overwrite").performClick()
+        compose.onNodeWithTag("bar").assertExists()
+        assertEquals("x# Log.md\n\nSome text.\n", File(dir, "Log.md").readText())
+    }
+
+    @Test
     fun `a document being saved says so on Home, and a swipe leaves it open and says how to close it sooner`() {
         // The document's work on its file waits for the test to run it.
         val fileThread = QueuedExecutor()

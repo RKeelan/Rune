@@ -46,6 +46,14 @@ Android counts `10.0.2.2` as the local network, which an app reaches only with a
 curl.exe -X POST "http://127.0.0.1:18787/fake/download-rate?bytesPerSecond=20000"
 ```
 
+Change a file as another device might, by its path from the drive's root, or delete it, to try a save that finds the file changed or gone. Holding the answer to each save's last fragment for a while, once the file has taken it, gives time to try Cancel at the end of a save:
+
+```powershell
+curl.exe -X POST --data-binary "Changed elsewhere" "http://127.0.0.1:18787/fake/write?path=Notes/Log.md"
+curl.exe -X POST "http://127.0.0.1:18787/fake/delete?path=Notes/Log.md"
+curl.exe -X POST "http://127.0.0.1:18787/fake/answer-delay?millis=5000"
+```
+
 Stop the Gradle task to stop the fake.
 
 ## Scripts

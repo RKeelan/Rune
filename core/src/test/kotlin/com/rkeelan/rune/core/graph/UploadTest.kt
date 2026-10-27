@@ -15,8 +15,8 @@ import kotlin.random.Random
 
 /**
  * Saving to OneDrive through an upload session: replacing the file only while its tag is the one recorded, resuming a dropped
- * fragment, learning from the file's hash whether a save whose last answer was lost took effect, and deleting the session on
- * Cancel and on failure, so that the file is left as it was.
+ * fragment, asking before the bytes that complete the file go, learning from the file's hash whether a save whose last answer was
+ * lost took effect, and deleting the session on Cancel and on failure, so that the file is left as it was.
  */
 class UploadTest {
     private val fake = FakeGraph()
@@ -50,9 +50,10 @@ class UploadTest {
         ifMatch: String? = recorded,
         cancel: Cancellation = Cancellation(),
         progress: (Long, Long) -> Unit = { _, _ -> },
+        committing: (String) -> Boolean = { true },
     ): GraphResult<GraphItem> {
         Files.write(from, content)
-        return Upload(client, ref, from, ifMatch, cancel, progress, fragmentSize = fragment, firstWaitMillis = 10).run()
+        return Upload(client, ref, from, ifMatch, cancel, progress, committing, fragmentSize = fragment, firstWaitMillis = 10).run()
     }
 
     private fun isFragment(request: FakeGraph.Recorded) = request.method == "PUT" && request.path.startsWith("/upload/")
@@ -104,9 +105,47 @@ class UploadTest {
     @Test
     fun `tells how much Graph has received as it goes`() {
         val told = ArrayList<Pair<Long, Long>>()
-        success(upload { done, total -> told += done to total })
+        success(upload(progress = { done, total -> told += done to total }))
         val total = bytes.size.toLong()
         assertEquals(listOf(fragment.toLong(), 2L * fragment, lastStart, total).map { it to total }, told)
+    }
+
+    @Test
+    fun `asks once, with the file's hash, before the bytes that complete the file, and not before`() {
+        val asked = ArrayList<String>()
+        var received = 0
+        success(
+            upload(committing = { hash ->
+                asked += hash
+                received = fragments.size
+                assertArrayEquals("the file is not yet committed", old, content())
+                true
+            }),
+        )
+        assertEquals(listOf(fake.hashOf(file)), asked)
+        assertEquals("the fragments before the last had been received", 3, received)
+    }
+
+    @Test
+    fun `told not to go on, it leaves the last fragment unfinished, and the file as it was`() {
+        assertEquals(GraphResult.Cancelled, upload(committing = { false }))
+        assertArrayEquals(old, content())
+        eventually("the session's deletion") { fake.openSessions == 0 }
+    }
+
+    @Test
+    fun `an empty document asks before its PUT, and told not to go on, sends none`() {
+        val asked = ArrayList<String>()
+        assertEquals(
+            GraphResult.Cancelled,
+            upload(ByteArray(0), committing = {
+                asked += it
+                false
+            }),
+        )
+        assertEquals(listOf(QuickXorHash().base64()), asked)
+        assertTrue(fake.requests.none { it.method == "PUT" })
+        assertArrayEquals(old, content())
     }
 
     @Test
@@ -183,6 +222,36 @@ class UploadTest {
         fake.fail(FakeGraph.Fault.DropAfter { fake.expireSessions() }, matches = isFragmentFrom(lastStart))
         assertTrue(upload() is GraphResult.Failed)
         assertArrayEquals(old, content())
+    }
+
+    @Test
+    fun `a session gone once the last fragment was sent is confirmed by the file's hash`() {
+        fake.fail(FakeGraph.Fault.StatusAfter(500), matches = isFragmentFrom(lastStart))
+        val saved = success(upload())
+        assertArrayEquals(bytes, content())
+        assertEquals(fake.cTagOf(file), saved.stamp.tag)
+    }
+
+    @Test
+    fun `after a lost answer, a file Graph gives no hash for is unconfirmed`() {
+        fake.givesHashes = false
+        fake.fail(FakeGraph.Fault.LoseAnswer, matches = isFragmentFrom(lastStart))
+        assertEquals(GraphResult.Unconfirmed, upload())
+    }
+
+    @Test
+    fun `after a lost answer, a file that still has the recorded tag did not take the upload, even without a hash`() {
+        fake.givesHashes = false
+        fake.fail(FakeGraph.Fault.DropAfter { fake.expireSessions() }, matches = isFragmentFrom(lastStart))
+        assertTrue(upload() is GraphResult.Failed)
+        assertArrayEquals(old, content())
+    }
+
+    @Test
+    fun `after a lost answer, a sign-in Graph refuses leaves the upload unconfirmed`() {
+        fake.fail(FakeGraph.Fault.LoseAnswer, matches = isFragmentFrom(lastStart))
+        fake.fail(FakeGraph.Fault.Status(401, code = "InvalidAuthenticationToken"), times = 2, matches = { it.method == "GET" && it.path.startsWith("/v1.0/") })
+        assertEquals(GraphResult.Unconfirmed, upload())
     }
 
     @Test

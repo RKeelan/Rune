@@ -382,6 +382,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** The save in progress, if one is. */
     private var saving: SaveAttempt? = null
 
+    /**
+     * The last save, if whether the file holds it is unknown (see [leftUnconfirmed]), until a later save begins or the file is
+     * found to hold it. Main thread only.
+     */
+    private var unconfirmed: Save? = null
+
     /** The copy of the file being made, if one is, which a save or closing the document cancels. */
     private var copying: CopyAttempt? = null
 
@@ -671,12 +677,30 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * Checks the file's stamp, as on returning to the foreground. While the document reads the file, a change is treated as
      * [onChangedOnDisk] treats it. Once it reads a file of Rune's own, a change only sets [fileChanged], since the text shown is
      * still whole, and the next save asks before overwriting the change. A stamp that cannot be had changes nothing.
+     *
+     * After a save whose outcome was unknown ([unconfirmed]), it first asks whether the file holds that save, which then counts as
+     * done, rather than as a change.
      */
     internal fun checkForChanges() {
         // A file in OneDrive that is still arriving is checked by its download, which holds the file as it was opened.
         if (saving != null || changedOnDisk || downloading != null) return
         val before = stamp ?: return
+        val pending = unconfirmed
         fileThread.execute {
+            if (pending != null) {
+                val held =
+                    try {
+                        file.holdsUnconfirmedWrite()
+                    } catch (e: Exception) {
+                        // A provider can throw anything across Binder, and an exception left uncaught on this thread would end the app.
+                        runeLog("could not ask whether $name holds its last save: $e")
+                        null
+                    }
+                if (held != null) {
+                    host.main.post { if (unconfirmed === pending && saving == null && !released) confirmed(pending, held) }
+                    return@execute
+                }
+            }
             val now =
                 try {
                     file.stamp()
@@ -827,13 +851,28 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
+     * Once [download] has ended, makes it the original if it is whole ([adoptDownload]), and goes on with a save asked for while
+     * it arrived, unless it stopped before it was whole, which the line under the name then says.
+     */
+    private fun downloaded(download: OneDriveDownload, result: GraphResult<Downloaded>) {
+        if (released || downloading !== download) return
+        adoptDownload(download, result)
+        val attempt = saving ?: return
+        if (arrivalStopped != null) {
+            saving = null
+            saveState = SaveState.Idle
+        } else {
+            check(attempt)
+        }
+    }
+
+    /**
      * Makes [download] the original once it is whole, as [adoptCopy] does a copy, so that the journal records it and replays
      * without the network. The download holds the file as it was opened, which every edit was made against, so it becomes the
      * original whether or not the file has changed on OneDrive since, and if it has, [fileChanged] says so. A download that stopped
      * before it was whole leaves the document reading what arrived, and [arrivalStopped] says why.
      */
-    private fun downloaded(download: OneDriveDownload, result: GraphResult<Downloaded>) {
-        if (released || downloading !== download) return
+    private fun adoptDownload(download: OneDriveDownload, result: GraphResult<Downloaded>) {
         downloading = null
         if (result !is GraphResult.Success) {
             // Without a reason, every byte arrived but the download could not be finished, as when it could not be forced to
@@ -890,25 +929,41 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Unless [checked], a [suspect]
      * document is not saved either, and [saveState] becomes [SaveState.Unchecked]; overwriting a conflict, which only a save
      * already asked about reaches, counts as checked. Editing carries on while it saves, and [cancelSave] stops it.
+     *
+     * A file in OneDrive is saved once it has arrived, since its download is what the save reads, and is not saved at all once it
+     * has stopped arriving, as the line under the name says ([arrivalStopped]).
      */
     fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
         if (saving != null || released) return
-        // Before anything else, so that the document, and the download of a file in OneDrive, are left as they are.
-        file.saveRefusal?.let {
-            saveState = SaveState.Failed(it)
-            return
-        }
+        // A file in OneDrive that stopped arriving is not whole, which the line under the name says.
+        if (arrivalStopped != null) return
         if (suspect && !checked) {
             saveState = SaveState.Unchecked
             return
         }
         // The save's own file becomes the original, which the copy would have been.
         cancelCopy()
-        val attempt = SaveAttempt(SystemClock.elapsedRealtime())
+        val attempt = SaveAttempt(SystemClock.elapsedRealtime(), overwrite)
         saving = attempt
         saveState = SaveState.Saving(0f, attempt.started)
+        // A file in OneDrive still arriving is the document's only source, which the save reads, so the save waits for its
+        // download, which becomes the original first ([downloaded]).
+        if (downloading == null) check(attempt)
+    }
+
+    /**
+     * Goes on with [attempt] by comparing the file's stamp with the one recorded, unless the file finds a change itself as it is
+     * written ([DocumentFile.checksAsItWrites]), and then writing it.
+     */
+    private fun check(attempt: SaveAttempt) {
         // Null when not known, as after a copy to the file stopped part way, whose partial write is no change to ask about.
         val before = stamp
+        attempt.recorded = before
+        if (file.checksAsItWrites) {
+            write(attempt)
+            return
+        }
+        val overwrite = attempt.overwrite
         fileThread.execute {
             val now =
                 try {
@@ -939,7 +994,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /**
      * Leaves the conflict that [save] found without saving, or stops the save in progress without waiting for the file's provider.
      * [saveState] then says what became of the file: unchanged if the save had not yet begun to write it, or if the file is written
-     * whole ([DocumentFile.writesWhole]), and otherwise perhaps incomplete, after which the document counts as unsaved until a save
+     * whole ([DocumentFile.writesWhole]) and the write had not yet sent what completes it, and otherwise perhaps incomplete, or for
+     * a file written whole, perhaps saved ([leftUnconfirmed]), after either of which the document counts as unsaved until a save
      * finishes.
      */
     fun cancelSave() {
@@ -954,6 +1010,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val waited = formatWait(SystemClock.elapsedRealtime() - attempt.started)
         runeLog("cancelled saving $name after $waited at ${reached.name.lowercase()}")
         when (reached) {
+            // The file, written whole, may have taken all of the save, or none of it.
+            Stage.COMMITTING -> leftUnconfirmed(checkNotNull(attempt.finished), CANCELLED_AT_END)
+
             Stage.COPYING -> if (file.writesWhole) {
                 saveState = SaveState.Failed("Save cancelled after $waited; ${file.name} is unchanged")
             } else {
@@ -973,6 +1032,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** Writes the private copy of the text that the file is to hold, if there is room for it, on [fileThread], and then finishes the save. */
     private fun write(attempt: SaveAttempt) {
         val save = document.beginSave()
+        // Whether the file holds an earlier save no longer matters to which version counts as saved, once this one is written.
+        unconfirmed = null
         attempt.begun = save
         attempt.enter(Stage.WRITING)
         fileThread.execute {
@@ -1048,7 +1109,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         if (!attempt.enter(Stage.COPYING)) return
         val stamp =
             try {
-                file.write(save.file, attempt.signal, Progress(attempt, 0.5f))
+                file.write(save.file, attempt.signal, Progress(attempt, 0.5f), attempt.recorded, attempt.overwrite)
             } catch (e: Exception) {
                 // Besides an IOException, the OperationCanceledException of a write stopped by Cancel, which has already said what
                 // became of the file.
@@ -1065,6 +1126,19 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         when {
             // The file holds the whole of the save, and only its new stamp, which the write was asking for, is not known.
             attempt.reached(Stage.COPIED) -> saved(save, stamp = null)
+
+            e is WriteUnconfirmedException -> leftUnconfirmed(save, e.message.orEmpty())
+
+            // As when the stamp was found changed before writing: Overwrite saves again, without the check.
+            e is FileChangedException -> {
+                saving = null
+                saveState = SaveState.Conflict
+            }
+
+            e is CannotSaveException -> {
+                saving = null
+                saveState = SaveState.Failed(e.message.orEmpty())
+            }
 
             e is FileUnchangedException || file.writesWhole -> {
                 saving = null
@@ -1105,6 +1179,30 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         onEdited(hasSelection)
         // So that the journal knows the file holds no version, should the app be killed.
         document.journal?.flushInBackground { e -> runeLog("journal flush failed: $name: $e") }
+    }
+
+    /**
+     * Says, with [message], that whether the file holds [save] is unknown, though the file, written whole, is whole either way, as
+     * after an answer that was lost and could not be checked, or a Cancel once the save had sent everything. Every version counts
+     * as unsaved until a save is known to have finished, as for a file left incomplete, but the stamp recorded stays, so that the
+     * next save still writes only over the file as it was, or over this save. Returning to the foreground asks the file whether it
+     * holds this save ([checkForChanges]), which then counts as done.
+     */
+    private fun leftUnconfirmed(save: Save, message: String) {
+        saving = null
+        document.markUnsaved()
+        unconfirmed = save
+        saveState = SaveState.Failed(message)
+        onEdited(hasSelection)
+        // So that the journal knows the file may hold no version it records, should the app be killed.
+        document.journal?.flushInBackground { e -> runeLog("journal flush failed: $name: $e") }
+    }
+
+    /** Records that the file holds [save], whose outcome was unknown, as its [stamp] shows. */
+    private fun confirmed(save: Save, stamp: FileStamp) {
+        runeLog("$name holds its last save after all")
+        unconfirmed = null
+        saved(save, stamp)
     }
 
     /**
@@ -1242,12 +1340,17 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         override fun written() {
             attempt.enter(Stage.COPIED)
         }
+
+        override fun committing(): Boolean = attempt.enter(Stage.COMMITTING)
     }
 
     companion object {
         private val MARKDOWN = setOf("md", "mdx", "markdown")
 
         fun isMarkdown(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in MARKDOWN
+
+        /** What a save cancelled once it had sent what completes the file says, since the file may then have taken it. */
+        const val CANCELLED_AT_END = "Cancelled at the end; may have saved. Edits kept."
 
         /**
          * What a save refused for want of access to the file says, as when the grant from another app's "Open in another app" has
@@ -1286,6 +1389,12 @@ private enum class Stage {
     /** Writing to the file with [DocumentFile.write], until the file holds the whole of the save. */
     COPYING,
 
+    /**
+     * Sending what completes a file written whole, which it may take at any moment, until the write returns (see
+     * [WriteProgress.committing]).
+     */
+    COMMITTING,
+
     /** Asking for the file's stamp once it holds the whole of the save. */
     COPIED,
 }
@@ -1298,7 +1407,15 @@ private enum class Stage {
 private class SaveAttempt(
     /** When the save was asked for, in [SystemClock.elapsedRealtime] milliseconds. */
     val started: Long,
+    /** Whether the save overwrites a change made to the file since it was opened or last saved, as Overwrite does. */
+    val overwrite: Boolean,
 ) {
+    /**
+     * The file's stamp as recorded when the save began to check it, which [DocumentFile.write] is given. Set on the main thread
+     * before the write is queued.
+     */
+    var recorded: FileStamp? = null
+
     /**
      * Cancelled by Cancel. It asks the provider to give up, which it may ignore, and stops [DocumentFile.write] before its next
      * call to the provider and its next write.

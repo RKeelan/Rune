@@ -51,9 +51,6 @@ interface DocumentFile {
     /** Where a change to the file is made, as the line under a document's name says it: "on disk", or "on OneDrive". */
     val changedWhere: String get() = "on disk"
 
-    /** Why the file cannot be saved, as the line under a document's name says it, if it cannot; a save is then refused at once. */
-    val saveRefusal: String? get() = null
-
     /**
      * What the screens say when opening the file failed with [e], if the file has words of its own for it: a
      * [CannotOpenException]'s message, which names the file, or null to say what [e] says.
@@ -77,15 +74,34 @@ interface DocumentFile {
     val writesWhole: Boolean get() = false
 
     /**
+     * Whether [write] itself finds a change made to the file since the stamp it is given, as OneDrive does as an upload creates its
+     * session, so that a save need not ask for the file's stamp first. Checking the stamp before writing instead would let a change
+     * made in between be overwritten.
+     */
+    val checksAsItWrites: Boolean get() = false
+
+    /**
      * Writes [from] over the file, as saving does, and returns the file's stamp afterwards, or null if it cannot be found. Tells
      * [progress] how much it has written, and once the file holds the whole of [from], that it is written, before it asks for the
      * stamp. Once [cancel] is cancelled, it makes no further call to the provider and no further write, and throws
      * [OperationCanceledException]; a provider that honours the signal can throw it sooner.
      *
-     * A write that throws [FileUnchangedException] has left the file as it was. Any other that stops part way can leave it partial,
-     * unless the file [writesWhole].
+     * A file that [checksAsItWrites] writes only while it is as [recorded], its stamp when it was opened or last saved, says,
+     * unless [overwrite], and otherwise throws [FileChangedException]. Other files ignore both, since a save compares their stamps
+     * before it writes.
+     *
+     * A write that throws [FileUnchangedException] has left the file as it was. One that throws [WriteUnconfirmedException] has left
+     * it whole, as it was or as written. Any other that stops part way can leave it partial, unless the file [writesWhole].
      */
-    fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp?
+    fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp?
+
+    /**
+     * Whether the file now holds what its last write sent, for a write whose outcome was unknown: one that threw
+     * [WriteUnconfirmedException], or was cancelled once [WriteProgress.committing] had let it go on. Returns the file's stamp if
+     * it does, and null if it does not, if it cannot tell, or if no write of its was unconfirmed. Asks the file, so call it off
+     * the main thread.
+     */
+    fun holdsUnconfirmedWrite(cancel: CancellationSignal? = null): FileStamp? = null
 
     companion object {
         /**
@@ -118,10 +134,34 @@ interface WriteProgress {
 
     /** The file holds the whole of what was written, and the write asks for the file's new stamp next. */
     fun written()
+
+    /**
+     * The write of a file written whole is about to send what completes it, which the file may then take at any moment, whatever
+     * becomes of the answer. Returns false once the write has been cancelled, when it stops without sending it. From then until
+     * the write returns, a Cancel cannot tell whether the file holds what was written.
+     */
+    fun committing(): Boolean = true
 }
 
 /** A write that failed before it changed the file, such as one refused for want of access, and left the file as it was. */
-class FileUnchangedException(cause: Throwable) : IOException(cause.message, cause)
+open class FileUnchangedException(message: String?, cause: Throwable?) : IOException(message, cause) {
+    constructor(cause: Throwable) : this(cause.message, cause)
+}
+
+/** A write refused because the file has changed since the stamp it was given, as OneDrive's 412 says, which left the file as it was. */
+class FileChangedException : FileUnchangedException("The file has changed since its stamp was recorded", null)
+
+/**
+ * A write that failed before it changed the file, for the reason its message gives in full, as the line under a document's name
+ * says it.
+ */
+class CannotSaveException(message: String) : FileUnchangedException(message, null)
+
+/**
+ * A write whose outcome is unknown, though the file, written whole, is whole either way: it holds what it held or what was
+ * written. Its message says so in full, as the line under a document's name says it.
+ */
+class WriteUnconfirmedException(message: String) : IOException(message)
 
 /**
  * A file from another app, through the Storage Access Framework, which goes by [lastName], the name it was last known by, if that
@@ -167,7 +207,8 @@ class SafFile(context: Context, val uri: Uri, private val lastName: String? = nu
         null
     }
 
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp? = writeThrough(from, cancel, progress, ::openForWriting)
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? =
+        writeThrough(from, cancel, progress, ::openForWriting)
 
     /**
      * Opens the file for writing from its start, truncated. Android checks Rune's access to the file in the provider's process, in
@@ -229,16 +270,17 @@ class PathFile(private val file: File) : DocumentFile {
 
     override fun stamp(cancel: CancellationSignal?): FileStamp? = if (file.exists()) FileStamp(file.length(), file.lastModified()) else null
 
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp? = writeThrough(from, cancel, progress) {
-        // A file that cannot be opened is not truncated either.
-        val out =
-            try {
-                file.outputStream()
-            } catch (e: IOException) {
-                throw FileUnchangedException(e)
-            }
-        Writing(out)
-    }
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? =
+        writeThrough(from, cancel, progress) {
+            // A file that cannot be opened is not truncated either.
+            val out =
+                try {
+                    file.outputStream()
+                } catch (e: IOException) {
+                    throw FileUnchangedException(e)
+                }
+            Writing(out)
+        }
 }
 
 /**

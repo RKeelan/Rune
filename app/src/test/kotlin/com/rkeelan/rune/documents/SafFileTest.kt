@@ -87,7 +87,7 @@ class SafFileTest {
                 }
             }
 
-        val thrown = assertThrows(FileUnchangedException::class.java) { file.write(from, CancellationSignal(), progress) }
+        val thrown = assertThrows(FileUnchangedException::class.java) { file.write(from, CancellationSignal(), progress, recorded = null, overwrite = false) }
         assertTrue("${thrown.cause}", thrown.cause is SecurityException)
         assertFalse(written)
         Files.delete(from)

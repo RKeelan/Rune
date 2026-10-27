@@ -100,7 +100,11 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
             // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home.
             val waited = waitedFor((save as? SaveState.Saving)?.since)
             when {
-                save == SaveState.Conflict -> ConflictBar(onCancel = document::cancelSave, onOverwrite = { document.save(overwrite = true) })
+                save == SaveState.Conflict -> ConflictBar(
+                    changedMessage(document),
+                    onCancel = document::cancelSave,
+                    onOverwrite = { document.save(overwrite = true) },
+                )
 
                 save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
 
@@ -130,7 +134,7 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
                     canUndo = document.canUndo,
                     canRedo = document.canRedo,
                     canCopy = document.hasSelection,
-                    canSave = save !is SaveState.Saving && (document.dirty || save is SaveState.Failed),
+                    canSave = canSave(document),
                     onUndo = {
                         interactions.start("undo")
                         editor?.undo()
@@ -171,18 +175,29 @@ internal fun editorStatus(document: OpenDocument): String {
     val notice = document.notice
     if (notice == null) document.arrivalStopped?.let { return it }
     val save = document.saveState
-    val where = document.file.changedWhere
     val state =
         notice ?: when {
-            document.changedOnDisk -> "Changed $where; Rune has stopped reading it"
+            document.changedOnDisk -> "Changed ${document.file.changedWhere}; Rune has stopped reading it"
             save is SaveState.Saving -> "Saving…"
             save is SaveState.Failed -> save.message
             document.suspect -> "Edits put back on a changed file"
-            document.fileChanged -> "Changed $where since opened"
+            document.fileChanged -> changedMessage(document)
             document.dirty -> "Unsaved edits"
             else -> document.file.location
         }
     return "$state · ${linesStatus(document.lineCount, document.indexed)}"
+}
+
+/** That [document]'s file has changed since it was opened or last saved, and where: "Changed on disk since opened", or on OneDrive. */
+internal fun changedMessage(document: OpenDocument): String = "Changed ${document.file.changedWhere} since opened"
+
+/**
+ * Whether Save is enabled: while the document has unsaved edits, or a save failed, and no save is in progress, unless the document
+ * is of a file in OneDrive that stopped arriving before it was whole, which cannot be saved.
+ */
+internal fun canSave(document: OpenDocument): Boolean {
+    val save = document.saveState
+    return save !is SaveState.Saving && (document.dirty || save is SaveState.Failed) && document.arrivalStopped == null
 }
 
 /**
@@ -314,11 +329,11 @@ internal fun ReviewBar(change: Int, count: Int, onPrevious: () -> Unit, onNext: 
     }
 }
 
-/** In place of the bar when saving found the file changed on disk: Cancel, or Overwrite it. */
+/** In place of the bar when saving found the file changed on disk or on OneDrive, as [message] says: Cancel, or Overwrite it. */
 @Composable
-private fun ConflictBar(onCancel: () -> Unit, onOverwrite: () -> Unit) {
+private fun ConflictBar(message: String, onCancel: () -> Unit, onOverwrite: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Changed on disk since opened", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(message, Modifier.weight(1f).testTag("conflict"), style = MaterialTheme.typography.bodyMedium)
         TextButton(onClick = onCancel, modifier = Modifier.focusProperties { canFocus = false }.testTag("cancel")) { Text("Cancel") }
         TextButton(onClick = onOverwrite, modifier = Modifier.focusProperties { canFocus = false }.testTag("overwrite")) { Text("Overwrite") }
     }

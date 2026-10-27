@@ -33,6 +33,10 @@ fun main(args: Array<String>) {
     println("and back at Microsoft's with the same command without --es origin. Slow its downloads, or speed them up again, with")
     println("  curl -X POST \"http://127.0.0.1:$port/fake/download-rate?bytesPerSecond=20000\"")
     println("  curl -X POST \"http://127.0.0.1:$port/fake/download-rate?bytesPerSecond=0\"")
+    println("Change a file as another device might, delete one, or hold the answer to each save's last fragment once it has committed, with")
+    println("  curl -X POST --data-binary \"Changed elsewhere\" \"http://127.0.0.1:$port/fake/write?path=Notes/Log.md\"")
+    println("  curl -X POST \"http://127.0.0.1:$port/fake/delete?path=Notes/Log.md\"")
+    println("  curl -X POST \"http://127.0.0.1:$port/fake/answer-delay?millis=5000\"")
     println("Stop the task to stop the fake.")
     Thread.currentThread().join()
 }

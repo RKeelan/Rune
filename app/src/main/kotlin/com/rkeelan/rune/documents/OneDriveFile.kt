@@ -10,6 +10,7 @@ import com.rkeelan.rune.core.graph.DownloadSource
 import com.rkeelan.rune.core.graph.DownloadStoppedException
 import com.rkeelan.rune.core.graph.Downloaded
 import com.rkeelan.rune.core.graph.GraphClient
+import com.rkeelan.rune.core.graph.GraphItem
 import com.rkeelan.rune.core.graph.GraphResult
 import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.core.graph.OneDriveKey
@@ -36,7 +37,8 @@ import kotlin.concurrent.thread
  * returns a [OneDriveDownload], which reads the download as it arrives. Once the download is whole, the document makes it its
  * original, as it does a copy made on opening. The download needs room for the whole file, which [freeSpace] says whether there is.
  *
- * Rune cannot save to OneDrive yet, so a save is refused before it begins ([saveRefusal]).
+ * Saving uploads the file whole, with `If-Match` on the `cTag` the document recorded, so that OneDrive itself refuses to replace a
+ * file changed since (see [write]). Only Overwrite uploads without it.
  */
 class OneDriveFile(
     val ref: ItemRef,
@@ -56,7 +58,22 @@ class OneDriveFile(
 
     override val changedWhere: String get() = "on OneDrive"
 
-    override val saveRefusal: String get() = CANNOT_SAVE
+    override val writesWhole: Boolean get() = true
+
+    override val checksAsItWrites: Boolean get() = true
+
+    /**
+     * What a write sent once it had gone on to send what completes the file: the file's `quickXorHash` and size, and the tag it
+     * matched, if it matched one.
+     */
+    private class Sent(val hash: String, val size: Long, val matched: String?)
+
+    /**
+     * What the last write sent once it had gone on to send what completes the file, until its outcome is known, so that a later
+     * write, or [holdsUnconfirmedWrite], can tell from the file's hash whether it took effect.
+     */
+    @Volatile
+    private var sent: Sent? = null
 
     override fun describe(cancel: CancellationSignal?) {
         if (currentName != null) return
@@ -137,7 +154,126 @@ class OneDriveFile(
         return OneDriveDownload(source, into, cancellation, finished)
     }
 
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress): FileStamp? = throw FileUnchangedException(IOException(CANNOT_SAVE))
+    /**
+     * Uploads [from] over the file, replacing it whole or not at all (see [GraphClient.upload]), with `If-Match` on the tag
+     * [recorded] holds, unless [overwrite]. A stamp with no tag, and a file whose last write is unconfirmed, have the item fetched
+     * first ([tagToMatch]). It never says it is [WriteProgress.written], since the file's stamp comes with the commit; instead it
+     * asks [WriteProgress.committing] before sending what completes the file.
+     *
+     * Every failure is told as an exception whose message the line under the document's name shows: [FileChangedException] for a
+     * file changed since [recorded], [CannotSaveException] for one left as it was, and [WriteUnconfirmedException] where whether
+     * the file took the upload is unknown, which the file's hash may tell later ([holdsUnconfirmedWrite]).
+     */
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? {
+        val cancellation = Cancellation()
+        cancel.setOnCancelListener(cancellation::cancel)
+        // This write's own, once it has gone on to send what completes the file.
+        var gone: Sent? = null
+        try {
+            val graph = graph()
+            val ifMatch = if (overwrite) null else tagToMatch(graph, recorded, cancellation)
+            val size = Files.size(from)
+            val started = SystemClock.elapsedRealtime()
+            val result =
+                graph.upload(ref, from, ifMatch, cancellation, progress = progress::wrote, committing = { hash ->
+                    progress.committing().also { goOn ->
+                        if (goOn) {
+                            gone = Sent(hash, size, ifMatch).also { sent = it }
+                        }
+                    }
+                })
+            val millis = SystemClock.elapsedRealtime() - started
+            // A result holds no token or pre-authenticated URL, and a success is logged without its tag.
+            runeLog(
+                when (result) {
+                    is GraphResult.Success -> {
+                        val tag = if (result.value.stamp.tag != null) "present" else "absent"
+                        "upload of $name complete: $size bytes in $millis ms, tag $tag"
+                    }
+
+                    else -> "upload of $name ended after $millis ms: $result"
+                },
+            )
+            // Cancel has said what became of the file, and an outcome it came too late for stays unknown.
+            if (cancel.isCanceled) throw OperationCanceledException()
+            val mine = gone
+            if (mine != null && result !is GraphResult.Unconfirmed && sent === mine) sent = null
+            if (result is GraphResult.Success) {
+                currentName = result.value.name
+                return result.value.stamp
+            }
+            throw saveFailure(result)
+        } catch (e: OperationCanceledException) {
+            throw e
+        } catch (e: FileUnchangedException) {
+            throw e
+        } catch (e: WriteUnconfirmedException) {
+            throw e
+        } catch (e: Exception) {
+            // Whatever else the write threw, as anything Graph's client did not expect. Only the class: a message could quote a URL.
+            runeLog("upload of $name failed: ${e.javaClass.simpleName}")
+            throw if (gone != null) WriteUnconfirmedException(SAVE_UNCONFIRMED) else CannotSaveException(SAVE_FAILED)
+        } finally {
+            cancel.setOnCancelListener(null)
+        }
+    }
+
+    /**
+     * The tag a write sends in `If-Match`: the one [recorded] holds, unless it holds none or the last write is unconfirmed, when
+     * the item is fetched first. A last write that the file's hash shows took effect gives the file's own tag, since the file then
+     * holds Rune's own text; a stamp with no tag gives the file's, if its size and last-modified time are still those recorded.
+     * Otherwise a file that has changed throws [FileChangedException], and one Graph gives no tag throws [CannotSaveException],
+     * since a save sends no `If-Match` only to overwrite.
+     */
+    private fun tagToMatch(graph: GraphClient, recorded: FileStamp?, cancel: Cancellation): String {
+        val earlier = sent
+        val tag = recorded?.tag
+        if (tag != null && earlier == null) return tag
+        val item = when (val result = graph.item(ref, cancel)) {
+            is GraphResult.Success -> result.value
+            else -> throw saveFailure(result)
+        }
+        val now = item.stamp
+        if (earlier != null && tookEffect(earlier, item)) return now.tag ?: throw CannotSaveException(SAVE_FAILED)
+        if (tag != null) return tag
+        val unchanged = recorded != null && recorded.size == now.size && recorded.lastModified != null && recorded.lastModified == now.lastModified
+        if (!unchanged) throw FileChangedException()
+        return now.tag ?: throw CannotSaveException(SAVE_FAILED)
+    }
+
+    /**
+     * Whether [item], the file as it now is, holds what [earlier], an unconfirmed write, sent, as its hash shows. The write is
+     * forgotten once its outcome is known: the hash shows it either way, or the file still has the tag it matched, which its
+     * commit would have changed.
+     */
+    private fun tookEffect(earlier: Sent, item: GraphItem): Boolean {
+        val hash = item.quickXorHash
+        val took = hash != null && hash == earlier.hash && item.stamp.size == earlier.size
+        val known = hash != null || (earlier.matched != null && item.stamp.tag == earlier.matched)
+        if (known && sent === earlier) sent = null
+        return took
+    }
+
+    override fun holdsUnconfirmedWrite(cancel: CancellationSignal?): FileStamp? {
+        val earlier = sent ?: return null
+        val item = when (val result = call(cancel) { graph().item(ref, it) }) {
+            is GraphResult.Success -> result.value
+            GraphResult.Cancelled -> throw OperationCanceledException()
+            else -> return null
+        }
+        return if (tookEffect(earlier, item)) item.stamp else null
+    }
+
+    /** What a write that came to [result], anything but a success, throws. */
+    private fun saveFailure(result: GraphResult<*>): Exception = when (result) {
+        GraphResult.Cancelled -> OperationCanceledException()
+        GraphResult.PreconditionFailed -> FileChangedException()
+        GraphResult.NotFound -> CannotSaveException(SAVE_GONE)
+        GraphResult.SignInNeeded -> CannotSaveException(SAVE_SIGN_IN)
+        GraphResult.Unconfirmed -> WriteUnconfirmedException(SAVE_UNCONFIRMED)
+        is GraphResult.Failed -> CannotSaveException(if (result.offline) SAVE_OFFLINE else SAVE_FAILED)
+        else -> CannotSaveException(SAVE_FAILED)
+    }
 
     override fun failureMessage(e: Exception): String? = when (e) {
         is DownloadStoppedException -> when (e.reason) {
@@ -178,7 +314,11 @@ class OneDriveFile(
         /** What a file in OneDrive goes by before Graph has given its name, when no recent file remembers it. */
         const val STAND_IN_NAME = "OneDrive file"
 
-        const val CANNOT_SAVE = "Rune can't save to OneDrive yet. Your edits are kept."
+        const val SAVE_OFFLINE = "Can't save while offline. Edits kept."
+        const val SAVE_SIGN_IN = "Sign in again to save. Edits kept."
+        const val SAVE_FAILED = "Couldn't save to OneDrive. Edits kept."
+        const val SAVE_UNCONFIRMED = "OneDrive didn't confirm the save. Edits kept."
+        const val SAVE_GONE = "No longer in OneDrive, so not saved. Edits kept."
 
         // Numbers the downloads made in this process, so that each has a file of its own.
         private val downloads = AtomicLong()
