@@ -83,13 +83,20 @@ class OneDriveAccountTest {
         assertTrue(account.signedIn)
     }
 
-    /** Sends the browser to the redirect URI with [query], and runs what that leaves the main thread to do. */
+    /**
+     * Sends the browser to the redirect URI with [query], with the `/` Microsoft adds after its host, and runs what that leaves the
+     * main thread to do.
+     */
     private fun redirect(query: String, account: OneDriveAccount = this.account) {
-        account.finishSignIn(Uri.parse("$REDIRECT?$query"))
+        account.finishSignIn(Uri.parse("$REDIRECT/?$query"))
         idle()
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** Whether the log says the redirect did not answer the sign-in in progress because [reason]. */
+    private fun loggedNotThisSignIn(reason: String) =
+        ShadowLog.getLogs().any { it.msg == "RUNE sign-in redirect does not answer the sign-in in progress: $reason" }
 
     @Test
     fun `Sign in opens Microsoft's page in a Custom Tab, never a WebView`() {
@@ -112,7 +119,7 @@ class OneDriveAccountTest {
     fun `the redirect's code is redeemed with the verifier, and the refresh token kept encrypted`() {
         val query = signIn()
         val code = endpoint.issueCode(query.getValue("code_challenge"))
-        account.finishSignIn(Uri.parse("$REDIRECT?code=$code&state=${query["state"]}"))
+        account.finishSignIn(Uri.parse("$REDIRECT/?code=$code&state=${query["state"]}"))
         assertTrue(account.signingIn)
         idle()
         assertTrue(account.signedIn)
@@ -128,11 +135,12 @@ class OneDriveAccountTest {
     }
 
     @Test
-    fun `a redirect without the sign-in's state redeems nothing, and ends the sign-in`() {
+    fun `a redirect without the sign-in's state redeems nothing, says why in the log, and ends the sign-in`() {
         val query = signIn()
         val code = endpoint.issueCode(query.getValue("code_challenge"))
         redirect("code=$code&state=${query.getValue("state").reversed()}")
         assertEquals(OneDriveAccount.INTERRUPTED, account.problem)
+        assertTrue(loggedNotThisSignIn("its state differs"))
 
         redirect("code=$code&state=${query["state"]}")
         assertTrue(endpoint.forms.isEmpty())
@@ -144,9 +152,10 @@ class OneDriveAccountTest {
     fun `a redirect to another host redeems nothing`() {
         val query = signIn()
         val code = endpoint.issueCode(query.getValue("code_challenge"))
-        account.finishSignIn(Uri.parse("${REDIRECT}2?code=$code&state=${query["state"]}"))
+        account.finishSignIn(Uri.parse("${REDIRECT}2/?code=$code&state=${query["state"]}"))
         idle()
         assertEquals(OneDriveAccount.INTERRUPTED, account.problem)
+        assertTrue(loggedNotThisSignIn("it is not to the redirect URI"))
         assertTrue(endpoint.forms.isEmpty())
     }
 

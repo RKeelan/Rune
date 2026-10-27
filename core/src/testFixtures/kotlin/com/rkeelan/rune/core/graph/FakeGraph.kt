@@ -588,7 +588,8 @@ class FakeGraph(
     /** Sends the browser to [redirectUri] with [parameters] and the request's `state`. */
     private fun redirect(redirectUri: String, query: Map<String, String>, vararg parameters: Pair<String, String>): Answer {
         val all = parameters.toList() + listOfNotNull(query["state"]?.let { "state" to it })
-        val location = redirectUri + "?" + all.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, Charsets.UTF_8)}" }
+        // Microsoft adds a '/' after the redirect URI's host, as in com.rkeelan.rune.dev://auth/?code=…, and so does the fake.
+        val location = "$redirectUri/?" + all.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, Charsets.UTF_8)}" }
         return Answer(302, headers = mapOf("Location" to location))
     }
 

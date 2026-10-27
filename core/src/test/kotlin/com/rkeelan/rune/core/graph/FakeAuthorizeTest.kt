@@ -51,7 +51,7 @@ class FakeAuthorizeTest {
         assertEquals(200, page.status)
         val signedIn = submit(page.body, "Sign in")
         assertEquals(302, signedIn.status)
-        assertTrue(signedIn.location!!.startsWith("$REDIRECT?code="))
+        assertTrue(signedIn.location!!.startsWith("$REDIRECT/?code="))
 
         val answer = signIn.answer(signedIn.location)
         assertTrue(answer is SignInAnswer.Code)

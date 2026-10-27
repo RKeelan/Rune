@@ -121,8 +121,9 @@ class OneDriveAccount(
                 problem = REFUSED
             }
 
-            SignInAnswer.NotThisSignIn -> {
-                runeLog("sign-in redirect does not answer the sign-in in progress")
+            is SignInAnswer.NotThisSignIn -> {
+                // The reason's words hold none of the redirect's values.
+                runeLog("sign-in redirect does not answer the sign-in in progress: ${answer.reason.description}")
                 problem = INTERRUPTED
             }
         }

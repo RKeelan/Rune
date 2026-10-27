@@ -31,6 +31,8 @@ class ManifestTest {
     @Test
     fun `the sign-in's redirect, and only it, reaches the main activity from a browser`() {
         assertEquals(listOf(MainActivity::class.java.name), activitiesFor("$REDIRECT?code=c&state=s"))
+        // As Microsoft sends it, with a '/' after the host.
+        assertEquals(listOf(MainActivity::class.java.name), activitiesFor("$REDIRECT/?code=c&state=s"))
         assertEquals(emptyList<String>(), activitiesFor("${BuildConfig.APPLICATION_ID}://other?code=c&state=s"))
         assertEquals(emptyList<String>(), activitiesFor("https://auth?code=c&state=s"))
     }

@@ -1,5 +1,7 @@
 package com.rkeelan.rune.core.graph
 
+import com.rkeelan.rune.core.graph.SignInAnswer.NotThisSignIn
+import com.rkeelan.rune.core.graph.SignInAnswer.NotThisSignIn.Reason
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -45,15 +47,25 @@ class SignIn private constructor(
         }
 
     /**
-     * What [redirect], the URI the browser was sent to, says of this sign-in. It answers this sign-in only if it is [redirectUri]
-     * exactly, followed by a query that holds this sign-in's `state` once, and only the first time it does.
+     * What [redirect], the URI the browser was sent to, says of this sign-in. It answers this sign-in only if it is [redirectUri],
+     * exactly or with a single `/` after it, as Microsoft sends it, followed by a query that holds this sign-in's `state` once and
+     * no fragment, and only the first time it does. Otherwise it names the first check the redirect failed.
      */
     fun answer(redirect: String): SignInAnswer {
-        if (redirect.substringBefore('?') != redirectUri || '#' in redirect) return SignInAnswer.NotThisSignIn
-        val parameters = parameters(redirect.substringAfter('?', "")) ?: return SignInAnswer.NotThisSignIn
-        val returned = parameters["state"] ?: return SignInAnswer.NotThisSignIn
-        if (!MessageDigest.isEqual(returned.toByteArray(), state.toByteArray())) return SignInAnswer.NotThisSignIn
-        if (!answered.compareAndSet(false, true)) return SignInAnswer.NotThisSignIn
+        val target = redirect.substringBefore('?')
+        if (target != redirectUri && target != "$redirectUri/") return NotThisSignIn(Reason.NOT_THE_REDIRECT_URI)
+        if ('#' in redirect) return NotThisSignIn(Reason.FRAGMENT)
+        val parameters = HashMap<String, String>()
+        for (pair in redirect.substringAfter('?', "").split('&')) {
+            if (pair.isEmpty()) continue
+            val name = decoded(pair.substringBefore('=')) ?: return NotThisSignIn(Reason.UNDECODABLE)
+            val value = decoded(pair.substringAfter('=', "")) ?: return NotThisSignIn(Reason.UNDECODABLE)
+            // A parameter named twice makes the query ambiguous.
+            if (parameters.put(name, value) != null) return NotThisSignIn(Reason.NAMED_TWICE)
+        }
+        val returned = parameters["state"] ?: return NotThisSignIn(Reason.NO_STATE)
+        if (!MessageDigest.isEqual(returned.toByteArray(), state.toByteArray())) return NotThisSignIn(Reason.STATE_DIFFERS)
+        if (!answered.compareAndSet(false, true)) return NotThisSignIn(Reason.ALREADY_ANSWERED)
         val error = parameters["error"]
         val code = parameters["code"]
         return when {
@@ -92,18 +104,6 @@ class SignIn private constructor(
         private fun query(vararg parameters: Pair<String, String>): String =
             parameters.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")}" }
 
-        /** [query]'s parameters, or null if it names one twice or cannot be decoded, either of which makes it ambiguous. */
-        private fun parameters(query: String): Map<String, String>? {
-            val parameters = HashMap<String, String>()
-            for (pair in query.split('&')) {
-                if (pair.isEmpty()) continue
-                val name = decoded(pair.substringBefore('=')) ?: return null
-                val value = decoded(pair.substringAfter('=', "")) ?: return null
-                if (parameters.put(name, value) != null) return null
-            }
-            return parameters
-        }
-
         private fun decoded(text: String): String? = try {
             URLDecoder.decode(text, Charsets.UTF_8)
         } catch (_: IllegalArgumentException) {
@@ -129,8 +129,18 @@ sealed interface SignInAnswer {
     data class Refused(val error: String?) : SignInAnswer
 
     /**
-     * The redirect does not answer the sign-in: it is not to the redirect URI exactly, it does not carry the sign-in's `state`,
-     * or it comes after one that did. Another app may have sent it, or it may answer an earlier sign-in.
+     * The redirect does not answer the sign-in, for [reason]. Another app may have sent it, or it may answer an earlier sign-in.
      */
-    data object NotThisSignIn : SignInAnswer
+    data class NotThisSignIn(val reason: Reason) : SignInAnswer {
+        /** The check the redirect failed, with [description] saying so for the log, in words that hold none of its values. */
+        enum class Reason(val description: String) {
+            NOT_THE_REDIRECT_URI("it is not to the redirect URI"),
+            FRAGMENT("it has a fragment"),
+            UNDECODABLE("its query cannot be decoded"),
+            NAMED_TWICE("it names a parameter twice"),
+            NO_STATE("it has no state"),
+            STATE_DIFFERS("its state differs"),
+            ALREADY_ANSWERED("the sign-in was already answered"),
+        }
+    }
 }
