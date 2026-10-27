@@ -2,7 +2,9 @@ package com.rkeelan.rune.documents
 
 import android.os.Handler
 import android.os.Looper
+import com.rkeelan.rune.CountingPool
 import com.rkeelan.rune.linesStatus
+import com.rkeelan.rune.shutDownWhenDone
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,8 +18,6 @@ import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 
 /**
@@ -33,7 +33,7 @@ class MainThreadReadsTest {
     private lateinit var dir: File
     private lateinit var large: File
     private val main get() = shadowOf(Looper.getMainLooper())
-    private val pools = CopyOnWriteArrayList<ExecutorService>()
+    private val pools = CopyOnWriteArrayList<CountingPool>()
     private val slowFiles = ArrayList<SlowFile>()
     private val uncaught: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
 
@@ -57,18 +57,18 @@ class MainThreadReadsTest {
     @After
     fun tearDown() {
         slowFiles.forEach { it.answer() }
-        pools.forEach { it.shutdown() }
+        shutDownWhenDone(pools)
         assertEquals(emptyList<Throwable>(), uncaught.toList())
     }
 
     /** Documents opened on threads of their own, each working on its file on another, and reading the file rather than a copy. */
     private fun documents(): Documents {
         val host =
-            DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), Executors.newCachedThreadPool(threads).also { pools += it }) {
-                Executors.newSingleThreadExecutor(threads).also { pools += it }
+            DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), CountingPool.cached(threads).also { pools += it }) {
+                CountingPool.single(threads).also { pools += it }
             }
         host.copyLimit = 0
-        return Documents(host, Recents(File(dir, "recents.json"), Executors.newSingleThreadExecutor(threads).also { pools += it }))
+        return Documents(host, Recents(File(dir, "recents.json"), CountingPool.single(threads).also { pools += it }))
     }
 
     private fun slow(hangRead: (Long) -> Boolean = { false }) = SlowFile(large, hangOpen = false).also {

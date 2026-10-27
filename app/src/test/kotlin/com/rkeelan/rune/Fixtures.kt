@@ -18,8 +18,15 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.BlockingQueue
 import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -69,6 +76,64 @@ class QueuedExecutor : AbstractExecutorService() {
     override fun isTerminated() = false
 
     override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
+}
+
+/**
+ * A pool of threads, made as [java.util.concurrent.Executors] makes them, that counts the tasks it has been given and not yet
+ * finished, so that a test's teardown can wait for them ([shutDownWhenDone]).
+ */
+class CountingPool private constructor(threads: Int, maxThreads: Int, keepAliveSeconds: Long, queue: BlockingQueue<Runnable>, factory: ThreadFactory) :
+    ThreadPoolExecutor(threads, maxThreads, keepAliveSeconds, TimeUnit.SECONDS, queue, factory) {
+    private val unfinished = AtomicInteger()
+
+    /** Whether every task given to the pool has finished, including whatever it posted to the main thread on the way. */
+    val isDone: Boolean get() = unfinished.get() == 0
+
+    override fun execute(command: Runnable) {
+        unfinished.incrementAndGet()
+        try {
+            super.execute {
+                try {
+                    command.run()
+                } finally {
+                    unfinished.decrementAndGet()
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            unfinished.decrementAndGet()
+            throw e
+        }
+    }
+
+    companion object {
+        /** A thread for each task, reused once idle, as `Executors.newCachedThreadPool` makes. */
+        fun cached(factory: ThreadFactory) = CountingPool(0, Int.MAX_VALUE, 60, SynchronousQueue(), factory)
+
+        /** One thread, which runs the tasks in order, as `Executors.newSingleThreadExecutor` makes. */
+        fun single(factory: ThreadFactory) = CountingPool(1, 1, 0, LinkedBlockingQueue(), factory)
+    }
+}
+
+/**
+ * Waits for the tasks given to [pools] to finish, running the main thread meanwhile, since what they post there can give the pools
+ * more, and then shuts the pools down, without an interrupt, as the app shuts down its own threads. A test's teardown calls it once
+ * whatever its threads wait on has been answered. A task still going when its test ends, as a copy made on opening can be, would
+ * otherwise post to the main thread during the next test, which would run it against pools already shut down.
+ */
+fun shutDownWhenDone(pools: Collection<CountingPool>) {
+    val main = shadowOf(Looper.getMainLooper())
+    val deadline = System.nanoTime() + 5_000_000_000
+    try {
+        while (true) {
+            main.idle()
+            // A task posts before it counts as finished, so once every pool is done, the main thread holds all they posted.
+            if (pools.all { it.isDone } && main.isIdle) return
+            check(System.nanoTime() < deadline) { "Timed out waiting for the test's threads to finish" }
+            Thread.sleep(1)
+        }
+    } finally {
+        pools.forEach { it.shutdown() }
+    }
 }
 
 /** A [ByteSource] over [bytes] in memory. */

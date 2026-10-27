@@ -92,7 +92,8 @@ class DocumentHost(
     val privateDir: File,
     /**
      * Runs each open, and each copy of a file that an open makes, on a thread of its own, so that a provider that never answers
-     * holds up nothing else.
+     * holds up nothing else. It is never shut down, since what it runs gives it more, such as deleting a copy no longer wanted,
+     * which it must not refuse.
      */
     val opens: Executor,
     /** Makes the thread a document, named by its file's name, works on its file with: checking its stamp, saving, and closing. */

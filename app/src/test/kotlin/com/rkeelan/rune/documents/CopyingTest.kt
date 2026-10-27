@@ -2,10 +2,12 @@ package com.rkeelan.rune.documents
 
 import android.os.Handler
 import android.os.Looper
+import com.rkeelan.rune.CountingPool
 import com.rkeelan.rune.MemorySource
 import com.rkeelan.rune.QueuedExecutor
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.openFile
+import com.rkeelan.rune.shutDownWhenDone
 import com.rkeelan.rune.testDocuments
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -23,8 +25,6 @@ import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 
@@ -43,7 +43,7 @@ class CopyingTest {
     private val main get() = shadowOf(Looper.getMainLooper())
 
     /** Added to by the threads that open files, as each makes its document's file thread, while [tearDown] may be reading it. */
-    private val pools = CopyOnWriteArrayList<ExecutorService>()
+    private val pools = CopyOnWriteArrayList<CountingPool>()
     private val slowFiles = ArrayList<SlowFile>()
     private val uncaught: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
 
@@ -64,8 +64,7 @@ class CopyingTest {
     @After
     fun tearDown() {
         slowFiles.forEach { it.answer() }
-        // Without an interrupt, as the app shuts down its own threads.
-        pools.forEach { it.shutdown() }
+        shutDownWhenDone(pools)
         assertEquals(emptyList<Throwable>(), uncaught.toList())
     }
 
@@ -73,10 +72,10 @@ class CopyingTest {
 
     /** Documents whose files are in [dir], each open and copy on a thread of its own, and each document's work on its file on another. */
     private fun threaded(): Documents {
-        opens = (Executors.newCachedThreadPool(threads) as ThreadPoolExecutor).also { pools += it }
+        opens = CountingPool.cached(threads).also { pools += it }
         val host =
-            DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), opens) { Executors.newSingleThreadExecutor(threads).also { pools += it } }
-        return Documents(host, Recents(File(dir, "recents.json"), Executors.newSingleThreadExecutor(threads).also { pools += it }))
+            DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), opens) { CountingPool.single(threads).also { pools += it } }
+        return Documents(host, Recents(File(dir, "recents.json"), CountingPool.single(threads).also { pools += it }))
     }
 
     /** Documents whose opens, copies, and work on their files wait in [io] until the test runs them. */

@@ -2,6 +2,7 @@ package com.rkeelan.rune.documents
 
 import android.os.Handler
 import android.os.Looper
+import com.rkeelan.rune.CountingPool
 import com.rkeelan.rune.InlineExecutor
 import com.rkeelan.rune.core.graph.AccessTokens
 import com.rkeelan.rune.core.graph.DownloadStoppedException
@@ -13,6 +14,7 @@ import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.core.graph.OneDriveKey
 import com.rkeelan.rune.core.graph.RefreshTokenStore
 import com.rkeelan.rune.editorStatus
+import com.rkeelan.rune.shutDownWhenDone
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,8 +32,6 @@ import java.io.File
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 
 /**
@@ -60,7 +60,7 @@ class OneDriveOpeningTest {
     private val main get() = shadowOf(Looper.getMainLooper())
 
     /** Added to by the threads that open files, as each makes its document's file thread, while [tearDown] may be reading it. */
-    private val pools = CopyOnWriteArrayList<ExecutorService>()
+    private val pools = CopyOnWriteArrayList<CountingPool>()
     private val releases = ArrayList<CountDownLatch>()
     private val opened = ArrayList<Documents>()
     private val uncaught: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
@@ -92,8 +92,7 @@ class OneDriveOpeningTest {
             }
         }
         releases.forEach { it.countDown() }
-        // Without an interrupt, as the app shuts down its own threads.
-        pools.forEach { it.shutdown() }
+        shutDownWhenDone(pools)
         fake.close()
         Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         assertEquals(emptyList<Throwable>(), uncaught.toList())
@@ -119,9 +118,9 @@ class OneDriveOpeningTest {
 
     /** Documents whose private files are in [root], each open on a thread of its own, and each document's work on its file on another. */
     private fun threaded(root: File): Documents {
-        val opens = Executors.newCachedThreadPool(threads).also { pools += it }
-        host = DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), opens) { Executors.newSingleThreadExecutor(threads).also { pools += it } }
-        return Documents(host, Recents(File(root, "recents.json"), Executors.newSingleThreadExecutor(threads).also { pools += it })).also { opened += it }
+        val opens = CountingPool.cached(threads).also { pools += it }
+        host = DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), opens) { CountingPool.single(threads).also { pools += it } }
+        return Documents(host, Recents(File(root, "recents.json"), CountingPool.single(threads).also { pools += it })).also { opened += it }
     }
 
     /** Log.md in the fake's drive, whose journal [host] keeps, as the picker gives it. */

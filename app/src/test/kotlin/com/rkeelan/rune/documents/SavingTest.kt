@@ -2,9 +2,11 @@ package com.rkeelan.rune.documents
 
 import android.os.Handler
 import android.os.Looper
+import com.rkeelan.rune.CountingPool
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PageNotReadyException
+import com.rkeelan.rune.shutDownWhenDone
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +25,6 @@ import java.io.File
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 
@@ -42,7 +43,7 @@ class SavingTest {
     private val main get() = shadowOf(Looper.getMainLooper())
 
     /** Added to by the threads that open files, as each makes its document's file thread, while [tearDown] may be reading it. */
-    private val pools = CopyOnWriteArrayList<ExecutorService>()
+    private val pools = CopyOnWriteArrayList<CountingPool>()
     private val slowFiles = ArrayList<SlowFile>()
     private val uncaught: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
 
@@ -66,13 +67,11 @@ class SavingTest {
     @After
     fun tearDown() {
         slowFiles.forEach { it.answer() }
-        // Without an interrupt, as the app shuts down its own threads. A thread just answered can still be waiting in the slow
-        // provider, which an interrupt would make throw InterruptedException, as no call to a real provider does.
-        pools.forEach { it.shutdown() }
+        shutDownWhenDone(pools)
         assertEquals(emptyList<Throwable>(), uncaught.toList())
     }
 
-    private fun singleThread(): ExecutorService = Executors.newSingleThreadExecutor(threads).also { pools += it }
+    private fun singleThread(): ExecutorService = CountingPool.single(threads).also { pools += it }
 
     /**
      * Documents whose files are in [root], each opened on a thread of its own, and each document's work on its file on another.
@@ -80,7 +79,7 @@ class SavingTest {
      */
     private fun documents(root: File = dir, copies: Boolean = true): Documents {
         val host =
-            DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), Executors.newCachedThreadPool(threads).also { pools += it }) {
+            DocumentHost(Handler(Looper.getMainLooper()), File(root, "private"), CountingPool.cached(threads).also { pools += it }) {
                 singleThread().also { fileThreads += it }
             }
         if (!copies) host.copyLimit = 0

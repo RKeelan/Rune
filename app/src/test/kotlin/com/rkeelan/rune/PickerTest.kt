@@ -45,8 +45,6 @@ import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 
 /**
@@ -83,7 +81,7 @@ class PickerTest {
     private lateinit var projects: String
 
     /** The threads that open documents and work on their files, when a test opens files on threads as the app does. */
-    private val pools = CopyOnWriteArrayList<ExecutorService>()
+    private val pools = CopyOnWriteArrayList<CountingPool>()
     private val releases = ArrayList<CountDownLatch>()
 
     @Before
@@ -108,8 +106,7 @@ class PickerTest {
             documents.finishClose(document)
         }
         releases.forEach { it.countDown() }
-        // Without an interrupt, as the app shuts down its own threads.
-        pools.forEach { it.shutdown() }
+        shutDownWhenDone(pools)
         fake.close()
         val logged = ShadowLog.getLogs().joinToString("\n") { it.msg }
         for (part in listOf("://", "access-", "refresh-", "Bearer")) assertFalse("The log holds $part", logged.contains(part))
@@ -132,13 +129,10 @@ class PickerTest {
         val opener =
             if (opensFiles) {
                 val daemons = ThreadFactory { task -> Thread(task).apply { isDaemon = true } }
-                val opens = Executors.newCachedThreadPool(daemons).also { pools += it }
+                val opens = CountingPool.cached(daemons).also { pools += it }
                 val host =
                     DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), opens) {
-                        Executors.newSingleThreadExecutor(daemons).also {
-                            pools +=
-                                it
-                        }
+                        CountingPool.single(daemons).also { pools += it }
                     }
                 documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
                 Picker.FileOpener(documents) { item, chain ->
