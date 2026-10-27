@@ -289,6 +289,28 @@ class EditorView(context: Context) :
         rebuild()
     }
 
+    /**
+     * Lays out again from the document's new source, which holds the same text, so that pages asked for of the old one, which may
+     * never arrive, are read from the new one instead. A layout that stops for a page the new source has yet to read, as none of a
+     * save's own file's has been, leaves the blocks on screen as they were, since they show the same text; it has asked for the
+     * page, whose arrival lays out again.
+     */
+    override fun onSourceChanged() {
+        if (blocks.isEmpty() || jump != null) {
+            rebuild()
+            return
+        }
+        val shown = blocks.toList()
+        val shownScroll = scrollPx
+        val shownAnchor = anchor
+        if (rebuild()) return
+        blocks.clear()
+        blocks.addAll(shown)
+        scrollPx = shownScroll
+        anchor = shownAnchor
+        invalidate()
+    }
+
     override fun onLineIndexReady() {
         changed()
         // The index gives the document a new version, for which highlighting is asked for again.
@@ -370,15 +392,18 @@ class EditorView(context: Context) :
         return start
     }
 
-    /** Lays out the blocks that [anchor] (or [jump]) puts on screen, from scratch. */
-    private fun rebuild() {
+    /**
+     * Lays out the blocks that [anchor] (or [jump]) puts on screen, from scratch, and returns whether it laid out all it could
+     * without stopping for a page not yet read.
+     */
+    private fun rebuild(): Boolean {
         blocks.clear()
         val doc = document
         if (width == 0 || doc == null) {
             invalidate()
-            return
+            return true
         }
-        reading(Unit) {
+        val whole = reading(false) {
             jump?.let { offset ->
                 anchor = ScrollAnchor(lineStartFor(offset.coerceIn(0, doc.length)))
                 jump = null
@@ -394,8 +419,10 @@ class EditorView(context: Context) :
                 scrollPx -= height - 2 * rowHeight
                 fill()
             }
+            true
         }
         afterLayout()
+        return whole
     }
 
     /** Adds and drops blocks so that they cover the view, and keeps [scrollPx] within the first block. Reads pages. */

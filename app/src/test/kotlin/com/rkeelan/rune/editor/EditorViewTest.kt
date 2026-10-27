@@ -2,6 +2,7 @@ package com.rkeelan.rune.editor
 
 import android.os.Looper
 import android.view.View
+import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.openFile
 import com.rkeelan.rune.testDocuments
 import org.junit.Assert.assertEquals
@@ -14,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLooper
 
 /** The editor view's scroll position, kept as an anchor of block, row, and pixel, and its jumps by byte position. */
 @RunWith(RobolectricTestRunner::class)
@@ -115,5 +117,38 @@ class EditorViewTest {
         assertTrue(document.dirty)
         view.undo()
         assertEquals("Line 0 of", String(document.document.tree.bytes(0, 9)))
+    }
+
+    @Test
+    fun `a save keeps the text on screen while the pages of the file it wrote are read`() {
+        val (view, document) = editor()
+        val main = shadowOf(Looper.getMainLooper())
+        view.moveCursorTo(0)
+        view.typeAsKeyboard("x")
+        main.idle()
+        val shown = view.textsOnScreen.map { it.toString() }
+        assertTrue(shown.first().startsWith("xLine 0"))
+        val before = document.document.buffers.original
+        document.save()
+        // A task at a time, so that the screen is seen as the save makes its file the original, before any of that file's pages
+        // can have been read.
+        waitFor(main, "the save's file to become the original", oneTask = true) { document.document.buffers.original !== before }
+        assertEquals(shown, view.textsOnScreen.map { it.toString() })
+
+        waitFor(main, "the save") { document.saveState == SaveState.Idle && !document.dirty }
+        assertEquals(shown, view.textsOnScreen.map { it.toString() })
+    }
+
+    /** Runs the main thread, all its tasks or [oneTask] at a time, until [condition] holds. */
+    private fun waitFor(main: ShadowLooper, what: String, oneTask: Boolean = false, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "No $what within 10 seconds" }
+            when {
+                main.isIdle -> Thread.sleep(1)
+                oneTask -> main.runOneTask()
+                else -> main.idle()
+            }
+        }
     }
 }

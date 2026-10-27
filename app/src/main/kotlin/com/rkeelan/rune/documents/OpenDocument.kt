@@ -70,8 +70,14 @@ sealed interface SaveState {
 
 /** What the editor view showing a document needs to hear about it. Called on the main thread. */
 interface DocumentListener {
-    /** Pages it asked for have been read, or saving has given the document a new source to read them from. */
+    /** Pages it asked for have been read. */
     fun onPagesArrived()
+
+    /**
+     * The document reads the same text from a new source: a copy made on opening, a download once it is whole, or the file a save
+     * wrote. Pages it asked for and has yet to receive may now come from the new source, and a save's file has none read yet.
+     */
+    fun onSourceChanged()
 
     /** The line index is complete, and line numbers are known. */
     fun onLineIndexReady()
@@ -813,7 +819,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
         readsFile = false
         // Pages the editor asked for and has yet to receive are read from the copy, if the file's reader has not begun them.
-        listener?.onPagesArrived()
+        listener?.onSourceChanged()
         val from = if (key.startsWith("content:")) key.toUri().authority else "path"
         runeLog("copy name=$name bytes=${document.buffers.original?.size} ms=$millis from=$from")
         // So that the journal records the copy, once it has edits to keep.
@@ -849,7 +855,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
         readsFile = false
         // Pages the editor asked for and has yet to receive are read from the download where it now is.
-        listener?.onPagesArrived()
+        listener?.onSourceChanged()
         val (opened, now) = result.value
         if (now != null && opened.differsFrom(now)) {
             runeLog("file changed on OneDrive while it downloaded: $name: stamp $opened is now $now")
@@ -1018,7 +1024,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         attempt.finished = save
         readsFile = false
         onEdited(hasSelection)
-        listener?.onPagesArrived()
+        // None of the new original's pages has been read, so the editor keeps the text on screen, which is the same, until they are.
+        listener?.onSourceChanged()
         val journal = checkNotNull(document.journal)
         attempt.enter(Stage.RECORDING)
         fileThread.execute { writeToFile(attempt, journal, save) }
