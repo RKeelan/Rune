@@ -133,8 +133,7 @@ class OneDriveOpeningTest {
     private fun isDownload(request: FakeGraph.Recorded) = request.path.startsWith("/download/")
 
     /** A fetch of the item for its stamp alone, as once the download is whole, rather than for its download URL. */
-    private fun isStampFetch(request: FakeGraph.Recorded) =
-        request.method == "GET" && request.path.startsWith("/v1.0/drives/") && request.query["\$select"]?.contains("downloadUrl") == false
+    private fun isStampFetch(request: FakeGraph.Recorded) = request.method == "GET" && request.path.startsWith("/v1.0/drives/") && "\$select" in request.query
 
     private fun waitFor(what: String, condition: () -> Boolean) {
         val deadline = System.nanoTime() + 10_000_000_000

@@ -17,11 +17,12 @@ data class Downloaded(val opened: FileStamp, val now: FileStamp?)
 /**
  * A download of the file [ref] names into [into], read as it arrives through a [DownloadSource].
  *
- * The bytes come from the pre-authenticated URL Graph gives in a fetch of the item, which is sent no access token and never
- * recorded. A download that drops, or goes a read timeout (30 seconds) without a byte, fetches the item again, for a fresh URL
- * and the file's tag, and resumes where it stopped with `Range`. If the tag or the size is no longer the one the download began
- * with, the download ends with [GraphResult.ChangedDuringDownload], since the rest of the version it began with is gone. A
- * server that ignores `Range` and sends the whole file has the bytes already written skipped.
+ * The bytes come from a pre-authenticated URL, which is sent no access token and never recorded: the one Graph gives in a fetch
+ * of the whole item, or else the one the item's `/content` redirects to (see [GraphClient.fetchWhole]). A download that drops, or
+ * goes a read timeout (30 seconds) without a byte, fetches the item again in the same way, for a fresh URL and the file's tag,
+ * and resumes where it stopped with `Range`. If the tag or the size is no longer the one the download began with, the download
+ * ends with [GraphResult.ChangedDuringDownload], since the rest of the version it began with is gone. A server that ignores
+ * `Range` and sends the whole file has the bytes already written skipped.
  *
  * A download keeps trying through a lost network, with waits growing to 30 seconds, until it is cancelled. It ends on its own only
  * when the file has changed or been deleted, the sign-in is needed, Graph refuses it, or it cannot be written to storage. A
@@ -56,12 +57,12 @@ internal class Download(
     }
 
     private fun download(began: (DownloadSource) -> Unit): Downloaded {
-        var item = client.fetch(ref, cancel)
+        val item = client.fetchWhole(ref, cancel)
         if (item.folder != null) throw UnreadableAnswerException("A folder cannot be downloaded")
         val described = item.toItem(ref.driveId)
         val opened = described.stamp
-        val size = item.size
-        var url = item.downloadUrl ?: throw UnreadableAnswerException("Graph gave no download URL")
+        val size = item.size ?: throw UnreadableAnswerException("Graph gave no size")
+        var url = downloadUrl(item)
         val channel = storage { FileChannel.open(into, StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING) }
         try {
             val source = storage { DownloadSource(into, size, opened, described.name) }.also { source = it }
@@ -87,9 +88,7 @@ internal class Download(
                     refusals = 0
                 }
                 cancel.sleep(asked ?: if (have > before) 0 else waitAfter(idle++))
-                item = fetchAgain()
-                if (item.cTag != opened.tag || item.size != size) throw ChangedDuringDownloadException()
-                url = item.downloadUrl ?: throw UnreadableAnswerException("Graph gave no download URL")
+                url = fetchAgain(opened, size)
             }
             storage { channel.force(false) }
         } finally {
@@ -181,15 +180,21 @@ internal class Download(
         }
     }
 
+    /** The download URL [item] gives, or else the one its `/content` redirects to. */
+    private fun downloadUrl(item: WireItem): String = item.downloadUrl ?: client.contentUrl(ref, cancel)
+
     /**
-     * The item fetched again, for a fresh download URL and its tag. A fetch that fails for want of the network, or for Graph's
-     * own trouble, is tried again after a growing wait; one that shows the download cannot go on throws.
+     * A fresh download URL, from the item fetched again as at the start, which ends the download as changed if the file no longer
+     * has the tag it was [opened] with or its [size]. A fetch that fails for want of the network, or for Graph's own trouble, is
+     * tried again after a growing wait; one that shows the download cannot go on throws.
      */
-    private fun fetchAgain(): WireItem {
+    private fun fetchAgain(opened: FileStamp, size: Long): String {
         var waits = 0
         while (true) {
             try {
-                return client.fetch(ref, cancel)
+                val item = client.fetchWhole(ref, cancel)
+                if (item.cTag != opened.tag || item.size != size) throw ChangedDuringDownloadException()
+                return downloadUrl(item)
             } catch (e: IOException) {
                 if (!isTransient(e)) throw e
             }
@@ -201,7 +206,7 @@ internal class Download(
 
     private fun isTransient(e: IOException): Boolean = when (e) {
         is StatusException -> e.status == 429 || e.status >= 500
-        is CancelledException, is SignInNeededException, is UnreadableAnswerException -> false
+        is CancelledException, is SignInNeededException, is UnreadableAnswerException, is ChangedDuringDownloadException -> false
         else -> true
     }
 

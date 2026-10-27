@@ -77,13 +77,30 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
 
     internal fun itemUrl(ref: ItemRef) = "${endpoints.api}/drives/${encodeSegment(ref.driveId)}/items/${encodeSegment(ref.itemId)}"
 
-    /** The item [ref] names, with the fields an item gives, and its pre-authenticated download URL if it is a file. */
-    internal fun fetch(ref: ItemRef, cancel: Cancellation): WireItem =
-        decode(call("GET", "${itemUrl(ref)}?\$select=$ITEM_FIELDS,@microsoft.graph.downloadUrl", cancel).body)
+    /** The item [ref] names, with the fields an item gives. */
+    internal fun fetch(ref: ItemRef, cancel: Cancellation): WireItem = decode(call("GET", "${itemUrl(ref)}?\$select=$ITEM_FIELDS", cancel).body)
 
     /**
-     * Sends a request to Graph with an access token, and returns its answer if it is a success. A 401 refreshes the token and
-     * sends the request once more; another throws [SignInNeededException]. Any other failure throws [StatusException].
+     * The item [ref] names, with all its fields, among them a file's pre-authenticated download URL where Graph gives it. It is
+     * fetched without `$select`, since on a personal OneDrive `$select` drops `@microsoft.graph.downloadUrl` even when it names it.
+     */
+    internal fun fetchWhole(ref: ItemRef, cancel: Cancellation): WireItem = decode(call("GET", itemUrl(ref), cancel).body)
+
+    /**
+     * The pre-authenticated download URL of the file [ref] names: the `Location` of the redirect its `/content` answers with,
+     * which is not followed, so that the access token goes only to Graph. A refusal throws as a fetch of the item would.
+     */
+    internal fun contentUrl(ref: ItemRef, cancel: Cancellation): String {
+        // What /content redirects to is the file's bytes, not JSON.
+        val response = call("GET", "${itemUrl(ref)}/content", cancel, extraHeaders = mapOf("Accept" to "*/*"), redirect = true)
+        return response.header("Location")?.takeIf { response.isRedirect && isWebUrl(it) } ?: throw UnreadableAnswerException("Graph gave no download URL")
+    }
+
+    /**
+     * Sends a request to Graph with an access token, and returns its answer if it is a success, or with [redirect], a success or
+     * a redirect. A 401 refreshes the token and sends the request once more; another throws [SignInNeededException]. Any other
+     * failure throws [StatusException]. With [redirect], no more of an answer's body is read than an error needs, since a
+     * success could be the whole file.
      */
     internal fun call(
         method: String,
@@ -92,6 +109,7 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
         body: RequestBody? = null,
         contentType: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        redirect: Boolean = false,
     ): HttpResponse {
         var token = tokens.token(cancel)
         var refreshed = false
@@ -102,9 +120,9 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
                 contentType?.let { put("Content-Type", it) }
                 putAll(extraHeaders)
             }
-            val response = http.sendThrottled(method, url, headers, body, cancel)
+            val response = http.sendThrottled(method, url, headers, body, cancel, if (redirect) ERROR_BODY_LIMIT else Int.MAX_VALUE)
             if (response.status != 401) {
-                if (!response.isSuccess) throw StatusException(response.status, errorCode(response.body))
+                if (!response.isSuccess && !(redirect && response.isRedirect)) throw StatusException(response.status, errorCode(response.body))
                 return response
             }
             if (refreshed) throw SignInNeededException()
@@ -124,9 +142,20 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
 
     private fun portOf(uri: URI): Int = if (uri.port >= 0) uri.port else uri.toURL().defaultPort
 
+    /** Whether [url] is an absolute `http` or `https` URL, which [Http] can send a request to. */
+    private fun isWebUrl(url: String): Boolean = try {
+        val uri = URI(url)
+        (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) && uri.host != null
+    } catch (_: URISyntaxException) {
+        false
+    }
+
     internal companion object {
         const val ITEM_FIELDS = "id,name,size,lastModifiedDateTime,cTag,folder,file,parentReference"
         const val PAGE_SIZE = 200
+
+        /** The most of an answer's body read where only an error's is wanted, which is far less. */
+        const val ERROR_BODY_LIMIT = 64 * 1024
 
         /** [segment] percent-encoded for a URL's path, where `:` and `/` delimit Graph's paths, leaving `!` as item IDs have it. */
         fun encodeSegment(segment: String): String = buildString {

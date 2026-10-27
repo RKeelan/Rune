@@ -19,11 +19,13 @@ internal class RequestBody(val length: Long, val writeTo: (OutputStream) -> Unit
     }
 }
 
-/** An answer read whole. */
+/** An answer read whole, or as much of its body as the request asked to read. */
 internal class HttpResponse(val status: Int, private val headers: Map<String?, List<String>>, val body: ByteArray) {
     fun header(name: String): String? = headerOf(headers, name)
 
     val isSuccess: Boolean get() = status in 200..299
+
+    val isRedirect: Boolean get() = status in 300..399
 }
 
 /** An answer whose [body] is read as it arrives, while its connection is open. */
@@ -39,9 +41,18 @@ private fun headerOf(headers: Map<String?, List<String>>, name: String): String?
  * token, or a pre-authenticated URL.
  */
 internal class Http(private val timeouts: GraphTimeouts, private val clock: () -> Long = System::currentTimeMillis) {
-    /** Sends a request and reads its answer whole (see [exchange]). */
-    fun send(method: String, url: String, headers: Map<String, String>, body: RequestBody?, cancel: Cancellation): HttpResponse =
-        exchange(method, url, headers, body, cancel) { HttpResponse(it.status, it.headers, it.body.readBytes()) }
+    /**
+     * Sends a request and reads its answer (see [exchange]): the whole of its body, or at most [bodyLimit] bytes of it, for an
+     * answer that may bring a whole file where only its status and headers are wanted.
+     */
+    fun send(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: RequestBody?,
+        cancel: Cancellation,
+        bodyLimit: Int = Int.MAX_VALUE,
+    ): HttpResponse = exchange(method, url, headers, body, cancel) { HttpResponse(it.status, it.headers, it.body.readNBytes(bodyLimit)) }
 
     /**
      * Sends a request and gives its answer to [read], which reads the body as it arrives and returns what [exchange] returns. It
@@ -87,10 +98,17 @@ internal class Http(private val timeouts: GraphTimeouts, private val clock: () -
      * [send], sent again after a 429 or a 503 once the wait the answer asks for in `Retry-After` has passed, or a growing wait if
      * it asks for none, at most [MAX_WAITS] times. The last answer is returned, whatever its status.
      */
-    fun sendThrottled(method: String, url: String, headers: Map<String, String>, body: RequestBody?, cancel: Cancellation): HttpResponse {
+    fun sendThrottled(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: RequestBody?,
+        cancel: Cancellation,
+        bodyLimit: Int = Int.MAX_VALUE,
+    ): HttpResponse {
         var waits = 0
         while (true) {
-            val response = send(method, url, headers, body, cancel)
+            val response = send(method, url, headers, body, cancel, bodyLimit)
             if ((response.status != 429 && response.status != 503) || waits == MAX_WAITS) return response
             cancel.sleep(retryDelay(response.header("Retry-After"), waits))
             waits++

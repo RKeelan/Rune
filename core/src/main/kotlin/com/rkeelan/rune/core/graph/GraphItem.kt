@@ -79,7 +79,7 @@ object OneDriveKey {
 internal class WireItem(
     val id: String,
     val name: String = "",
-    val size: Long = 0,
+    val size: Long? = null,
     val lastModifiedDateTime: String? = null,
     val cTag: String? = null,
     val folder: WireFolder? = null,

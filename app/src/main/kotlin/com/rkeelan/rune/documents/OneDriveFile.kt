@@ -94,6 +94,8 @@ class OneDriveFile(
             val result =
                 try {
                     graph().download(ref, into, cancellation) { source ->
+                        // Whether Graph gave a cTag, which saving depends on, but not the tag itself.
+                        runeLog("download of $name began: ${source.size} bytes, tag ${if (source.opened.tag != null) "present" else "absent"}")
                         if (freeSpace(directory) < source.size) {
                             needed = source.size
                             unused = source

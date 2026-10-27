@@ -39,11 +39,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * in upper case, and items name their drive by [givenDriveId], with its leading zero dropped (see [OneDriveKey]). It accepts a
  * drive ID in any of these forms.
  *
- * A file downloads from a pre-authenticated URL, given in a fetch of its item, which serves the file as it is when asked rather
- * than the version the URL was given for, the worst Graph's documentation allows, with an `ETag` for the version it serves, and
- * at [downloadRate], as over a slow network, if that is set. A `POST` to `/fake/download-rate?bytesPerSecond=<n>` sets it, so
- * that a fake the emulator reaches can be slowed from the PC. A file uploads through a session, which commits it whole once the
- * last fragment arrives. Neither URL accepts an access token, as Graph warns an upload's may not.
+ * A file downloads from a pre-authenticated URL, which serves the file as it is when asked rather than the version the URL was
+ * given for, the worst Graph's documentation allows, with an `ETag` for the version it serves, and at [downloadRate], as over a
+ * slow network, if that is set. A `POST` to `/fake/download-rate?bytesPerSecond=<n>` sets it, so that a fake the emulator reaches
+ * can be slowed from the PC. An item gives the URL, as `@microsoft.graph.downloadUrl`, only when asked for without `$select`, as
+ * Graph does for a personal OneDrive even when the selection names it, and only while [itemGivesDownloadUrl]; the item's
+ * `/content` redirects to one either way. A file uploads through a session, which commits it whole once the last fragment
+ * arrives. Neither URL accepts an access token, as Graph warns an upload's may not.
  *
  * A test can make the next requests that match fail, stall, or lose their answer (see [Fault] and [fail]), and reads what was
  * asked of it in [requests]. Its tokens are labels such as `access-1`, not credentials.
@@ -87,6 +89,10 @@ class FakeGraph(
     /** Whether a download ignores `Range` and sends the whole file, as Graph's documentation allows. */
     @Volatile
     var ignoreRange = false
+
+    /** Whether a file's item, asked for without `$select`, gives its download URL, as Graph's documentation says it does. */
+    @Volatile
+    var itemGivesDownloadUrl = true
 
     /** Whether each download URL gives an `ETag` of its own, rather than one for the version it serves. */
     @Volatile
@@ -392,8 +398,11 @@ class FakeGraph(
         }
         CONTENT.matchEntire(path)?.let { match ->
             val (drive, id) = match.destructured
-            if (request.method != "PUT") return Answer(405)
-            return replace(drive, decode(id), request)
+            return when (request.method) {
+                "GET" -> contentRedirect(drive, decode(id))
+                "PUT" -> replace(drive, decode(id), request)
+                else -> Answer(405)
+            }
         }
         CHILDREN.matchEntire(path)?.let { match ->
             val (drive, id) = match.destructured
@@ -402,7 +411,7 @@ class FakeGraph(
         ITEM.matchEntire(path)?.let { match ->
             val (drive, id) = match.destructured
             val item = itemIn(drive, decode(id)) ?: return Answer(404, graphError("itemNotFound"))
-            return json(200, itemJson(item))
+            return json(200, itemJson(item, withDownloadUrl = "\$select" !in request.query))
         }
         return when (path) {
             "/me/drive" -> json(200, buildJsonObject { put("id", givenDriveId) })
@@ -410,6 +419,16 @@ class FakeGraph(
             else -> Answer(404, graphError("itemNotFound"))
         }
     }
+
+    /** The redirect a file's `/content` answers a download with, to a pre-authenticated URL. */
+    private fun contentRedirect(drive: String, id: String): Answer {
+        val item = itemIn(drive, id) ?: return Answer(404, graphError("itemNotFound"))
+        if (item.isFolder) return Answer(400, graphError("invalidRequest"))
+        return Answer(302, headers = mapOf("Location" to downloadUrlOf(item)))
+    }
+
+    /** A fresh pre-authenticated URL for [item]'s content. */
+    private fun downloadUrlOf(item: Item): String = synchronized(lock) { "$origin/download/" + "d${++issued}".also { downloads[it] = item.id } }
 
     private fun itemIn(drive: String, id: String): Item? = if (OneDriveKey.driveId(decode(drive)) != normalDriveId) null else item(id)
 
@@ -422,7 +441,7 @@ class FakeGraph(
         return json(
             200,
             buildJsonObject {
-                put("value", JsonArray(page.map(::itemJson)))
+                put("value", JsonArray(page.map { itemJson(it, withDownloadUrl = "\$select" !in query) }))
                 if (start + size < all.size) {
                     val rest = query.filterKeys { it != "\$skiptoken" }.entries.joinToString("&") { (k, v) -> "$k=$v" }
                     put("@odata.nextLink", "${nextLinkOrigin ?: origin}/v1.0/drives/$drive/items/$id/children?$rest&\$skiptoken=${start + size}")
@@ -627,7 +646,8 @@ class FakeGraph(
         )
     }
 
-    private fun itemJson(item: Item): JsonObject = buildJsonObject {
+    /** The item as Graph gives it, with its download URL if it is a file and [withDownloadUrl], unless [itemGivesDownloadUrl] is off. */
+    private fun itemJson(item: Item, withDownloadUrl: Boolean = true): JsonObject = buildJsonObject {
         put("id", item.id)
         put("name", item.name)
         put("size", item.content.size)
@@ -646,8 +666,7 @@ class FakeGraph(
                 put("mimeType", "text/plain")
                 putJsonObject("hashes") { put("quickXorHash", QuickXorHash().apply { update(item.content) }.base64()) }
             }
-            val token = synchronized(lock) { "d${++issued}".also { downloads[it] = item.id } }
-            put("@microsoft.graph.downloadUrl", "$origin/download/$token")
+            if (withDownloadUrl && itemGivesDownloadUrl) put("@microsoft.graph.downloadUrl", downloadUrlOf(item))
         }
     }
 

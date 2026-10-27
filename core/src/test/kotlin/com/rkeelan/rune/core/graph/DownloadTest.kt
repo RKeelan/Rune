@@ -6,6 +6,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -49,7 +50,11 @@ class DownloadTest {
 
     private fun isDownload(request: FakeGraph.Recorded) = request.path.startsWith("/download/")
 
-    private fun isFetch(request: FakeGraph.Recorded) = request.method == "GET" && request.query["\$select"]?.contains("downloadUrl") == true
+    /** A fetch of the item for its download URL: the whole item, without `$select`. */
+    private fun isFetch(request: FakeGraph.Recorded) = request.method == "GET" && ITEM_PATH.matches(request.path) && "\$select" !in request.query
+
+    /** A request for the download URL that the item's `/content` redirects to. */
+    private fun isContent(request: FakeGraph.Recorded) = request.method == "GET" && request.path.endsWith("/content")
 
     /** A fetch of the item once the download has begun, to resume it. */
     private fun isRefetch(request: FakeGraph.Recorded) = isFetch(request) && fake.requests.any(::isDownload)
@@ -84,6 +89,28 @@ class DownloadTest {
     }
 
     @Test
+    fun `the download URL comes from the whole item, since a selection drops it even when it names it`() {
+        // As Graph does for a personal OneDrive.
+        val selected = decode<WireItem>(client.call("GET", "${client.itemUrl(ref)}?\$select=id,size,@microsoft.graph.downloadUrl", Cancellation()).body)
+        assertNull(selected.downloadUrl)
+
+        assertTrue(download() is GraphResult.Success)
+        assertArrayEquals(bytes, Files.readAllBytes(into))
+        assertEquals(1, fake.requests.count(::isFetch))
+        assertTrue(fake.requests.none(::isContent))
+    }
+
+    @Test
+    fun `when even the whole item gives no download URL, it comes from the redirect of the item's content, sent no access token`() {
+        fake.itemGivesDownloadUrl = false
+        assertTrue(download() is GraphResult.Success)
+        assertArrayEquals(bytes, Files.readAllBytes(into))
+        assertEquals(1, fake.requests.count(::isContent))
+        assertEquals(1, downloads.size)
+        assertTrue(downloads.none { it.header("Authorization") != null })
+    }
+
+    @Test
     fun `a download that drops resumes where it stopped, from a fresh URL`() {
         fake.fail(FakeGraph.Fault.Cut(100_000), matches = ::isDownload)
         assertTrue(download() is GraphResult.Success)
@@ -93,6 +120,32 @@ class DownloadTest {
         assertEquals("bytes=100000-", second.header("Range"))
         assertNotEquals(first.path, second.path)
         assertEquals(2, fake.requests.count(::isFetch))
+        assertTrue(fake.requests.none(::isContent))
+    }
+
+    @Test
+    fun `a resume takes its fresh URL from the content's redirect when the item gives none`() {
+        fake.itemGivesDownloadUrl = false
+        fake.fail(FakeGraph.Fault.Cut(100_000), matches = ::isDownload)
+        assertTrue(download() is GraphResult.Success)
+        assertArrayEquals(bytes, Files.readAllBytes(into))
+        val (first, second) = downloads
+        assertEquals("bytes=100000-", second.header("Range"))
+        assertNotEquals(first.path, second.path)
+        assertEquals(2, fake.requests.count(::isFetch))
+        assertEquals(2, fake.requests.count(::isContent))
+        assertTrue(downloads.none { it.header("Authorization") != null })
+    }
+
+    @Test
+    fun `a refusal of the content's redirect ends the download as the item's fetch would`() {
+        fake.itemGivesDownloadUrl = false
+        fake.fail(FakeGraph.Fault.Status(404, code = "itemNotFound"), matches = ::isContent)
+        assertEquals(GraphResult.NotFound, download())
+        fake.fail(FakeGraph.Fault.Status(403, code = "accessDenied"), matches = ::isContent)
+        assertEquals(403, (download() as GraphResult.Failed).status)
+        assertTrue(sources.isEmpty())
+        assertTrue(downloads.isEmpty())
     }
 
     @Test
@@ -290,5 +343,9 @@ class DownloadTest {
         val folder = fake.addFolder(fake.rootId, "Notes")
         assertTrue(Download(client, ItemRef(fake.givenDriveId, folder), into, Cancellation()).run { sources += it } is GraphResult.Failed)
         assertTrue(sources.isEmpty())
+    }
+
+    private companion object {
+        val ITEM_PATH = Regex("/v1\\.0/drives/[^/]+/items/[^/:]+")
     }
 }
