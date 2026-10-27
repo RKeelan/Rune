@@ -61,8 +61,9 @@ fun RuneTheme(content: @Composable () -> Unit) {
 }
 
 /**
- * Pads a screen for the system bars and the display cutout, and for the keyboard only when [typing]. Only the editor types, and
- * the keyboard is never up on the screens it opens from, so no screen opens above a closing keyboard and then grows downward.
+ * Pads a screen for the system bars and the display cutout, and for the keyboard only when [typing]. Only the editor, and a folder
+ * whose bar names a new file, type, and the keyboard is never up on the screens they open from, so no screen opens above a closing
+ * keyboard and then grows downward.
  */
 internal fun Modifier.screenPadding(typing: Boolean = false): Modifier {
     val padded = systemBarsPadding().displayCutoutPadding()

@@ -1,11 +1,14 @@
 package com.rkeelan.rune
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,12 +28,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.documents.formatWait
@@ -49,7 +67,8 @@ internal const val SIGN_IN_NOTE = "Sign in to OneDrive to see your folders and f
 
 /**
  * The picker's top level, which Open shows when no folder has been entered: OneDrive, with whether Rune is signed in, which
- * [onOneDrive] enters, and This phone, which [onPhone] hands off to the system's picker.
+ * [onOneDrive] enters, and This phone, which [onPhone] hands off to the system's picker. Shown by Home's New, it is titled New file,
+ * and [onPhone] starts the system's create-document picker instead.
  */
 @Composable
 fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Unit, onPhone: () -> Unit, onBack: () -> Unit) {
@@ -61,7 +80,7 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
         else -> "Not signed in"
     }
     PickerLayout(
-        title = "Open",
+        title = if (picker.forNew) "New file" else "Open",
         subtitle = subtitle(picker, Screen.Picker, usual = "", waited),
         onBack = onBack,
         picker = picker,
@@ -79,6 +98,9 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
  * A folder in OneDrive: its folders, then its files, each by name, as last listed, with the way to it from the root under its
  * name, unless something more pressing is said there. Without a sign-in it shows the listing it has kept, if any, with Sign in
  * in the bar, and once a sign-in succeeds it is listed again. Tapping a folder calls [onFolder], and tapping a file [onFile].
+ *
+ * Where the picker makes files, the bar holds New file here, which puts a field that names a new file in the bar, with Create (see
+ * [Picker.create]). It is disabled while the folder cannot be listed for want of a network.
  */
 @Composable
 fun FolderScreen(
@@ -97,6 +119,7 @@ fun FolderScreen(
     val listing = oneDrive.kept[folder]
     val now = System.currentTimeMillis()
     val refresh = picker.refreshOf(folder)
+    val naming = picker.naming == screen && oneDrive.signedIn
     val usual = when {
         oneDrive.signingIn -> "Signing in…"
 
@@ -116,6 +139,8 @@ fun FolderScreen(
 
         refresh == Picker.Refresh.FAILED -> "Couldn't refresh · as listed ${formatListedAt(listing.listedAt, now)}"
 
+        naming -> "New file in ${Picker.pathOf(screen.chain)}"
+
         else -> Picker.pathOf(screen.chain)
     }
     val waited = waitedFor(picker.waiting?.since)
@@ -125,14 +150,25 @@ fun FolderScreen(
         onBack = onBack,
         picker = picker,
         waited = waited,
+        typing = naming,
         bar = {
-            if (!oneDrive.signedIn) {
-                FilledTonalButton(
+            when {
+                !oneDrive.signedIn -> FilledTonalButton(
                     onClick = onSignIn,
                     enabled = !oneDrive.signingIn,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sign-in"),
                 ) {
                     Text("Sign in")
+                }
+
+                naming -> NameField(picker, screen, refused = picker.messageFor(screen) != null)
+
+                picker.createsFiles -> FilledTonalButton(
+                    onClick = { picker.startNaming(screen) },
+                    enabled = refresh != Picker.Refresh.OFFLINE,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new-file"),
+                ) {
+                    Text("New file here")
                 }
             }
         },
@@ -156,19 +192,64 @@ fun FolderScreen(
 }
 
 /**
- * What the line under [screen]'s title says: "Opening…" for the first second of waiting for a folder or a file tapped there, as
- * Home does for a file, then anything the picker has to say, and otherwise [usual].
+ * What the line under [screen]'s title says: "Opening…", or "Creating…" for a new file, for the first second of waiting for a folder
+ * or a file tapped or made there, as Home does for a file, then anything the picker has to say, and otherwise [usual].
  */
 private fun subtitle(picker: Picker, screen: Screen, usual: String, waited: Long?): String {
     val waiting = picker.waiting
-    if (waiting != null && waiting.from == screen && waited != null && waited < OFFER_CANCEL_MILLIS) return "Opening…"
+    if (waiting != null && waiting.from == screen && waited != null && waited < OFFER_CANCEL_MILLIS) {
+        return if (waiting.creating) "Creating…" else "Opening…"
+    }
     return picker.messageFor(screen) ?: usual
+}
+
+/**
+ * The field that names a new file, filled at first with [Picker.UNTITLED], its stem selected, and Create. The keyboard's Done
+ * creates it too, and editing the name clears what the line under the title said of it, which [refused] marks it for.
+ */
+@Composable
+private fun RowScope.NameField(picker: Picker, screen: Screen.Folder, refused: Boolean) {
+    var value by remember(screen) {
+        mutableStateOf(TextFieldValue(Picker.UNTITLED, selection = TextRange(0, Picker.UNTITLED.substringBeforeLast('.').length)))
+    }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(screen) { focus.requestFocus() }
+    val colours = MaterialTheme.colorScheme
+    BasicTextField(
+        value = value,
+        onValueChange = { changed ->
+            if (changed.text != value.text) picker.clearMessage(screen)
+            value = changed
+        },
+        modifier = Modifier.weight(1f).fillMaxHeight().focusRequester(focus).testTag("name-field"),
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
+        cursorBrush = SolidColor(colours.primary),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { picker.create(screen, value.text) }),
+        decorationBox = { field ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .border(if (refused) 2.dp else 1.dp, if (refused) colours.error else colours.outline, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) { field() }
+        },
+    )
+    FilledTonalButton(
+        onClick = { picker.create(screen, value.text) },
+        enabled = picker.waiting == null,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("create"),
+    ) {
+        Text("Create")
+    }
 }
 
 /**
  * A screen of the picker: the top, the list, and a bar of fixed height at the bottom, so that nothing moves when what it holds
  * changes. While a folder or a file has been waited for a second or more, the bar says how long, with Cancel, as Home does for a
- * file, in place of [bar].
+ * file, in place of [bar]. While [typing] in the bar, it rides above the keyboard.
  */
 @Composable
 private fun PickerLayout(
@@ -177,11 +258,12 @@ private fun PickerLayout(
     onBack: () -> Unit,
     picker: Picker,
     waited: Long?,
+    typing: Boolean = false,
     bar: @Composable RowScope.() -> Unit,
     list: LazyListScope.() -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.screenPadding()) {
+        Column(Modifier.screenPadding(typing)) {
             ScreenTop(title, subtitle, onBack)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), content = list)
             Row(
@@ -192,7 +274,7 @@ private fun PickerLayout(
                 val waiting = picker.waiting
                 if (waiting != null && waited != null && waited >= OFFER_CANCEL_MILLIS) {
                     Text(
-                        "Opening ${waiting.name}… ${formatWait(waited)}",
+                        "${if (waiting.creating) "Creating" else "Opening"} ${waiting.name}… ${formatWait(waited)}",
                         Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,

@@ -175,6 +175,44 @@ class OneDriveAccount(
         }
     }
 
+    /**
+     * Creates an empty file called [name] in [folder] on the listing threads, unless the folder holds an item of that name, and
+     * tells [done], on the main thread, what came of it: the file, or [GraphResult.Conflict] for a name taken. Whatever the call
+     * throws is caught there and reported as a failure, as for [list].
+     */
+    fun create(folder: FolderStep, name: String, cancel: Cancellation, done: (GraphResult<GraphItem>) -> Unit) {
+        calls.execute {
+            val started = System.nanoTime()
+            val result = try {
+                createNow(folder, name, cancel)
+            } catch (e: Exception) {
+                // Only the class: a message could quote a URL.
+                GraphResult.Failed(e.javaClass.simpleName)
+            }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            // A failure's reason never holds a token or a pre-authenticated URL (see GraphResult.Failed).
+            runeLog(
+                when (result) {
+                    is GraphResult.Success -> "created $name in ${folder.name} in $millis ms"
+
+                    is GraphResult.Failed -> {
+                        val offline = if (result.offline) " (offline)" else ""
+                        "creating $name in ${folder.name} failed after $millis ms: ${result.reason}$offline"
+                    }
+
+                    else -> "creating $name in ${folder.name} after $millis ms: $result"
+                },
+            )
+            main.post { done(result) }
+        }
+    }
+
+    private fun createNow(folder: FolderStep, name: String, cancel: Cancellation): GraphResult<GraphItem> {
+        folder.ref?.let { return graph.createEmptyFile(it, name, cancel) }
+        val root = graph.root(cancel)
+        return if (root is GraphResult.Success) graph.createEmptyFile(root.value.ref, name, cancel) else root
+    }
+
     // Every result but Success holds no value, so any other the root call gives is the listing's.
     @Suppress("UNCHECKED_CAST")
     private fun listNow(folder: FolderStep, cancel: Cancellation): GraphResult<List<GraphItem>> {

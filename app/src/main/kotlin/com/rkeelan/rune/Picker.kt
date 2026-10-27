@@ -28,18 +28,22 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  * starts, with the folders on the way to it behind it, each listed when Back reaches it if its listing is not kept.
  *
  * A file tapped in a folder opens with [opener], and its editor appears, with Home below it, once its first page has been read;
- * meanwhile [waiting] says which it is, as for a folder. Without [opener], as in the prod flavour until Rune can save to OneDrive,
- * a file says that Rune cannot open it.
+ * meanwhile [waiting] says which it is, as for a folder. Without [opener], as in the prod flavour until saving to OneDrive has been
+ * tried on the phone, a file says that Rune cannot open it.
+ *
+ * With [opener], each folder can also make a new, empty file, named in a field in place of its bar ([naming]), which opens once
+ * made, as a tapped file does. Home's New shows the picker for that ([new]): at the last folder entered, with the field open.
  *
  * Its state is read and changed on the main thread.
  */
 @Stable
 class Picker(private val navigation: Navigation, private val opener: FileOpener? = null, private val account: () -> OneDriveAccount) {
     /**
-     * A folder being listed, or a file being opened, before it is shown: [name] and [key] are the folder's or the file's, [from] was
-     * on top when it was tapped, [since] is a [SystemClock.elapsedRealtime], and [cancel] stops waiting for it.
+     * A folder being listed, a file being opened, or a file being made, before it is shown: [name] and [key] are the folder's or the
+     * file's, [from] was on top when it was tapped, [since] is a [SystemClock.elapsedRealtime], and [cancel] stops waiting for it.
+     * A file being made ([creating]) has no key yet, and no row to shade.
      */
-    class Waiting(val name: String, val key: String, val from: Screen, val since: Long, val cancel: () -> Unit)
+    class Waiting(val name: String, val key: String, val from: Screen, val since: Long, val creating: Boolean = false, val cancel: () -> Unit)
 
     /** What the picker opens a file in OneDrive with: [documents], and the file each listed item is, given the way to its folder. */
     class FileOpener(val documents: Documents, val fileOf: (ListedItem, List<FolderStep>) -> DocumentFile)
@@ -61,6 +65,17 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
     private var seen: OneDriveAccount? = null
     private var seenGeneration = 0
 
+    /** Whether the picker makes files in OneDrive, as it does wherever it opens them. */
+    val createsFiles: Boolean get() = opener != null
+
+    /** Whether the picker was shown by Home's New, so that its top level is titled New file and This phone makes a file. */
+    var forNew: Boolean by mutableStateOf(false)
+        private set
+
+    /** The folder whose bar holds the field that names a new file, if any. */
+    var naming: Screen.Folder? by mutableStateOf(null)
+        private set
+
     /** What the line under [screen]'s title says in place of its usual line, if anything. */
     fun messageFor(screen: Screen): String? = message?.takeIf { it.first == screen }?.second
 
@@ -68,16 +83,27 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
     fun refreshOf(folder: FolderStep): Refresh? = refreshes[folder.key]
 
     /** Shows the picker over Home: at the last folder entered, with the folders on the way to it behind it, or else at its top level. */
-    fun open() {
+    fun open() = show(forNew = false)
+
+    /**
+     * Shows the picker over Home to make a new file: at the last folder entered, as [open] does, with the field that names it open
+     * if Rune is signed in, or else at its top level, titled New file.
+     */
+    fun new() = show(forNew = true)
+
+    private fun show(forNew: Boolean) {
         val account = current()
         stop()
+        this.forNew = forNew
         account.kept.whenLoaded {
             val chain = account.kept.last.orEmpty()
             // Read from storage first, so that the folder on top appears with its listing, and those behind it have theirs for Back.
             account.kept.load(chain) {
                 val folders = chain.indices.map { Screen.Folder(chain.subList(0, it + 1).toList()) }
                 navigation.open(listOf(Screen.Picker) + folders, from = Screen.Home)
-                (navigation.current as? Screen.Folder)?.takeIf { it in folders }?.let(::refresh)
+                val top = (navigation.current as? Screen.Folder)?.takeIf { it in folders } ?: return@load
+                refresh(top)
+                if (forNew && createsFiles && account.signedIn) naming = top
             }
         }
     }
@@ -99,7 +125,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
 
                 else -> {
                     val cancellation = Cancellation()
-                    val waiting = Waiting(folder.name, folder.key, from, SystemClock.elapsedRealtime(), cancellation::cancel)
+                    val waiting = Waiting(folder.name, folder.key, from, SystemClock.elapsedRealtime(), cancel = cancellation::cancel)
                     this.waiting = waiting
                     list(account, folder, cancellation) { result ->
                         if (this.waiting !== waiting) return@list
@@ -133,6 +159,11 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
             message = screen to OPENS_LATER
             return
         }
+        openFile(opener, screen, item)
+    }
+
+    /** Opens [item], a file in [screen]'s folder, as [tapFile] does. */
+    private fun openFile(opener: FileOpener, screen: Screen.Folder, item: ListedItem) {
         val file = opener.fileOf(item, screen.chain)
         val documents = opener.documents
         val waiting = Waiting(item.name, file.key, screen, SystemClock.elapsedRealtime()) { documents.cancelOpening(file.key) }
@@ -152,24 +183,112 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
         if (!opens && this.waiting === waiting) this.waiting = null
     }
 
-    /** Stops waiting for the folder being listed or the file being opened, and says so under the title of the screen on top. */
+    /** Puts the field that names a new file in [screen]'s bar, in place of New file here. */
+    fun startNaming(screen: Screen.Folder) {
+        if (!createsFiles || navigation.current != screen) return
+        message = null
+        naming = screen
+    }
+
+    /** Clears what the line under [screen]'s title says, as editing the name it was about does. */
+    fun clearMessage(screen: Screen) {
+        if (message?.first == screen) message = null
+    }
+
+    /**
+     * Makes an empty file called [name] in [screen]'s folder, and opens it as a tapped file opens. A name that is empty, holds a
+     * character OneDrive refuses, or is already in the folder says so under the title, and the field stays for another. The folder
+     * is listed again first, and the file made only if that listing lacks the name, so that a file of that name is never replaced
+     * even if Graph overlooked the `conflictBehavior=fail` that [OneDriveAccount.create] sends; Graph's own 409 says the same.
+     */
+    fun create(screen: Screen.Folder, name: String) {
+        val account = current()
+        val opener = opener ?: return
+        if (naming != screen || navigation.current != screen || waiting != null) return
+        val wanted = name.trim()
+        val folder = screen.folder
+        val refusal =
+            when {
+                wanted.isEmpty() -> NO_NAME
+                wanted.any { it in FORBIDDEN } -> FORBIDDEN_CHARACTERS
+                account.kept[folder]?.holds(wanted) == true -> taken(wanted, folder)
+                else -> null
+            }
+        if (refusal != null) {
+            message = screen to refusal
+            return
+        }
+        message = null
+        val cancellation = Cancellation()
+        val waiting = Waiting(wanted, "", screen, SystemClock.elapsedRealtime(), creating = true, cancel = cancellation::cancel)
+        this.waiting = waiting
+        fun failed(result: GraphResult<*>) {
+            this.waiting = null
+            when (result) {
+                is GraphResult.Conflict -> message = screen to taken(wanted, folder)
+
+                GraphResult.NotFound -> gone(account, screen.chain)
+
+                is GraphResult.Failed -> message = screen to (if (result.offline) cannotCreateOffline(wanted) else cannotCreate(wanted))
+
+                // Without a sign-in, the screens ask for one; and Cancel has said what it stopped.
+                else -> Unit
+            }
+        }
+        list(account, folder, cancellation) { listed ->
+            if (this.waiting !== waiting) return@list
+            if (listed !is GraphResult.Success) return@list failed(listed)
+            if (listed.value.any { it.name.equals(wanted, ignoreCase = true) }) return@list failed(GraphResult.Conflict(NAME_TAKEN))
+            account.create(folder, wanted, cancellation) { created ->
+                if (this.waiting !== waiting) return@create
+                if (created !is GraphResult.Success) return@create failed(created)
+                this.waiting = null
+                naming = null
+                // So that the folder's listing holds the file, for when the picker shows it again.
+                refresh(screen)
+                val item = created.value
+                openFile(
+                    opener,
+                    screen,
+                    ListedItem(item.name, item.ref.driveId, item.ref.itemId, isFolder = false, item.stamp.size ?: 0, item.stamp.lastModified),
+                )
+            }
+        }
+    }
+
+    /** Stops waiting for the folder being listed or the file being opened or made, and says so under the title of the screen on top. */
     fun cancel() {
         val waiting = waiting ?: return
         this.waiting = null
         waiting.cancel()
         val top = navigation.current
-        if (top.inPicker) message = top to "Stopped opening ${waiting.name} after ${formatWait(SystemClock.elapsedRealtime() - waiting.since)}"
+        val waited = formatWait(SystemClock.elapsedRealtime() - waiting.since)
+        if (top.inPicker) message = top to "Stopped ${if (waiting.creating) "creating" else "opening"} ${waiting.name} after $waited"
     }
 
-    /** Stops waiting for a folder or a file, without saying so, and clears what the line under the title said, as the picker moves. */
+    /**
+     * Stops waiting for a folder or a file, without saying so, closes the field that names a new file, and clears what the line under
+     * the title said, as the picker moves.
+     */
     fun stop() {
         waiting?.cancel?.invoke()
         waiting = null
         message = null
+        naming = null
     }
 
-    /** Closes [from], if it is on top, and lists the folder that Back reaches if its listing is not kept. */
+    /**
+     * Closes the field that names a new file, if [from] holds it, and otherwise closes [from], if it is on top, and lists the folder
+     * that Back reaches if its listing is not kept.
+     */
     fun back(from: Screen) {
+        if (naming == from && navigation.current == from) {
+            waiting?.cancel?.invoke()
+            waiting = null
+            message = null
+            naming = null
+            return
+        }
         stop()
         navigation.back(from)
         val revealed = navigation.current as? Screen.Folder ?: return
@@ -244,6 +363,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
         }
         account.kept.drop(folder)
         if (account.kept.last?.startsWith(keys) == true) account.kept.remember(chain.dropLast(1))
+        if (naming?.chain?.startsWith(keys) == true) naming = null
         val top = navigation.current
         if (top.inPicker) message = top to "${folder.name} is no longer in OneDrive"
         (top as? Screen.Folder)?.let(::refresh)
@@ -264,7 +384,19 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
     companion object {
         const val OPENS_LATER = "Rune can't open files in OneDrive yet"
 
-        /** Whether the picker opens files in OneDrive: only in the dev flavour, until Rune can save to OneDrive. */
+        /** What the field that names a new file holds when it opens, with its stem selected. */
+        const val UNTITLED = "Untitled.md"
+
+        /** The characters OneDrive refuses in a name. */
+        private const val FORBIDDEN = "\\/:*?\"<>|"
+
+        const val NO_NAME = "Give the new file a name"
+        const val FORBIDDEN_CHARACTERS = "A name can't hold \\ / : * ? \" < > or |"
+
+        // Graph's code for a name already taken in a folder, as its 409 gives it.
+        private const val NAME_TAKEN = "nameAlreadyExists"
+
+        /** Whether the picker opens files in OneDrive: only in the dev flavour, until saving to OneDrive has been tried on the phone. */
         fun opensFiles(flavour: String = BuildConfig.FLAVOR): Boolean = flavour == "dev"
 
         /** The way to the folder at the end of [chain] from the drive's root, as the picker and the recent files show it: "OneDrive › Notes". */
@@ -273,6 +405,15 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
         fun cannotListOffline(folder: FolderStep) = "${folder.name} can't be listed while offline"
 
         fun cannotList(folder: FolderStep) = "OneDrive couldn't list ${folder.name}"
+
+        fun taken(name: String, folder: FolderStep) = "$name is already in ${folder.name}, so choose another name"
+
+        fun cannotCreateOffline(name: String) = "$name can't be created while offline"
+
+        fun cannotCreate(name: String) = "OneDrive couldn't create $name"
+
+        /** Whether this listing holds an item called [name], whatever its case, as OneDrive compares names. */
+        private fun Listing.holds(name: String): Boolean = items.any { it.name.equals(name, ignoreCase = true) }
 
         private fun List<FolderStep>.startsWith(keys: List<String>): Boolean = size >= keys.size && keys.indices.all { this[it].key == keys[it] }
     }

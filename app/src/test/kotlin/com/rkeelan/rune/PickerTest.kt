@@ -5,8 +5,10 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -14,6 +16,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextRange
 import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.EncryptedTokenFile
 import com.rkeelan.rune.core.graph.FakeGraph
@@ -49,8 +53,8 @@ import java.util.concurrent.ThreadFactory
 
 /**
  * Rune's file picker against the fake Graph: its top level, folders listed and entered, the last folder entered, a folder that is
- * slow to list, unreachable, deleted, or reached without a sign-in, and a file tapped, which opens in the dev flavour. After every
- * test, the log holds no token and no URL.
+ * slow to list, unreachable, deleted, or reached without a sign-in, a file tapped, which opens in the dev flavour, and a new file
+ * made in a folder, there or from Home's New. After every test, the log holds no token and no URL.
  */
 @RunWith(RobolectricTestRunner::class)
 // Robolectric puts Conscrypt first among the security providers, and the JDK refuses to load a cipher from it.
@@ -75,6 +79,7 @@ class PickerTest {
     private lateinit var picker: Picker
     private var phone = 0
     private var signIns = 0
+    private var news = 0
 
     private lateinit var readme: String
     private lateinit var notes: String
@@ -144,7 +149,7 @@ class PickerTest {
         picker = Picker(navigation, opener) { oneDrive }
         val actions = ScreenActions(
             openOnPhone = { phone++ },
-            new = {},
+            new = { news++ },
             reopen = {},
             createEditor = { EditorView(it) },
             signIn = { signIns++ },
@@ -453,6 +458,177 @@ class PickerTest {
         tap("Archive")
         subtitle("OneDrive › Archive")
         compose.onNodeWithTag("note").assertTextEquals("Archive is empty.")
+    }
+
+    /** The requests that made a file, as `createEmptyFile` does. */
+    private fun creations() = fake.graphRequests.filter { it.method == "PUT" && it.path.endsWith(":/content") }
+
+    /** Opens the picker at Notes, in the dev flavour unless [opensFiles] is false, and opens the field that names a new file. */
+    private fun naming(calls: Executor = InlineExecutor(), opensFiles: Boolean = true) {
+        show(signedIn(calls), opensFiles)
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        if (calls is QueuedExecutor) onUi(calls::runAll)
+        tap("Notes")
+        if (calls is QueuedExecutor) onUi(calls::runAll)
+        compose.onNodeWithTag("new-file").performClick()
+        compose.waitForIdle()
+    }
+
+    /** Names the new file [name] and taps Create. */
+    private fun create(name: String) {
+        compose.onNodeWithTag("name-field").performTextReplacement(name)
+        compose.onNodeWithTag("create").performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `each folder's bar holds New file here, which opens a field named Untitled md with its stem selected, and Back closes it`() {
+        naming()
+        compose.onNodeWithTag("name-field").assertTextEquals("Untitled.md")
+        compose.onNodeWithTag("name-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(0, 8)))
+        subtitle("New file in OneDrive › Notes")
+        compose.onNodeWithTag("new-file").assertDoesNotExist()
+
+        back()
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        compose.onNodeWithTag("new-file").assertTextEquals("New file here")
+        subtitle("OneDrive › Notes")
+    }
+
+    @Test
+    fun `only where the picker opens files does a folder make them`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        compose.onNodeWithTag("new-file").assertDoesNotExist()
+        back()
+        back()
+        compose.onNodeWithTag("new").performClick()
+        assertEquals("Home's New starts the system's picker", 1, news)
+        assertEquals(listOf(Screen.Home), navigation.stack)
+    }
+
+    @Test
+    fun `Create makes an empty file in the folder, refusing a name taken, and opens it with Home below it`() {
+        naming()
+        create("Plan.md")
+        waitUntil("the new file to open") { navigation.current is Screen.Editor }
+        val made = fake.childNames(notes)
+        assertTrue(made.toString(), "Plan.md" in made)
+        val creation = creations().single()
+        assertEquals("fail", creation.query["@microsoft.graph.conflictBehavior"])
+        val document = documents.open.single()
+        assertEquals("Plan.md", document.name)
+        assertEquals(0L, document.document.length)
+        assertEquals(listOf(Screen.Home, Screen.Editor(document.key)), navigation.stack)
+        assertEquals("OneDrive › Notes", documents.recents.files.single().location)
+        waitUntil("the folder's listing to hold the file") {
+            oneDrive.kept[FolderStep("Notes", fake.givenDriveId, notes)]?.items?.any { it.name == "Plan.md" } ==
+                true
+        }
+    }
+
+    @Test
+    fun `a name the folder's listing holds, whatever its case, is refused before Graph is asked, until the name changes`() {
+        naming()
+        create("Ideas.md")
+        subtitle("Ideas.md is already in Notes, so choose another name")
+        assertTrue(creations().isEmpty())
+        compose.onNodeWithTag("name-field").assertTextEquals("Ideas.md")
+
+        compose.onNodeWithTag("name-field").performTextReplacement("Ideas 2.md")
+        subtitle("New file in OneDrive › Notes")
+    }
+
+    @Test
+    fun `a name taken since the folder was listed is refused before the file is made, as one Graph refuses is`() {
+        naming()
+        val plan = fake.addFile(notes, "Plan.md", ByteArray(10))
+        create("Plan.md")
+        subtitle("Plan.md is already in Notes, so choose another name")
+        assertTrue(creations().isEmpty())
+        assertEquals("the file made elsewhere is left as it was", 10, fake.item(plan)!!.content.size)
+
+        fake.fail(FakeGraph.Fault.Status(409, code = "nameAlreadyExists")) { it.method == "PUT" && it.path.endsWith(":/content") }
+        create("Other.md")
+        subtitle("Other.md is already in Notes, so choose another name")
+        assertTrue(navigation.current is Screen.Folder)
+    }
+
+    @Test
+    fun `an empty name, or one with a character OneDrive refuses, is refused`() {
+        naming()
+        create("  ")
+        subtitle(Picker.NO_NAME)
+        create("a/b.md")
+        subtitle(Picker.FORBIDDEN_CHARACTERS)
+        assertTrue(creations().isEmpty())
+    }
+
+    @Test
+    fun `a file OneDrive will not make says so, and offline, says it can't be made, and New file here is disabled`() {
+        naming()
+        fake.fail(FakeGraph.Fault.Status(500, code = "generalException")) { it.method == "PUT" && it.path.endsWith(":/content") }
+        create("Plan.md")
+        subtitle("OneDrive couldn't create Plan.md")
+        assertTrue(navigation.current is Screen.Folder)
+
+        fake.close()
+        create("Plan.md")
+        subtitle("Plan.md can't be created while offline")
+        back()
+        onUi(picker::foreground)
+        compose.onNodeWithTag("new-file").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `a file slow to make says so, after a second with Cancel, which stops waiting for it`() {
+        val calls = QueuedExecutor()
+        naming(calls)
+        create("Plan.md")
+        subtitle("Creating…")
+        waitFor(2)
+        compose.onNodeWithTag("opening").assertTextEquals("Creating Plan.md… 2 s")
+        compose.onNodeWithTag("cancel-opening").performClick()
+        subtitle("Stopped creating Plan.md after 2 s")
+        onUi(calls::runAll)
+        title("Notes")
+        assertTrue(creations().isEmpty())
+    }
+
+    @Test
+    fun `Home's New opens the picker at the last folder entered with the field open, or else at its top level, titled New file`() {
+        show(signedIn(), opensFiles = true)
+        compose.onNodeWithTag("new").performClick()
+        title("New file")
+        compose.onNodeWithTag("picker-phone").performClick()
+        assertEquals("This phone makes the file on the phone", 1, news)
+        tap("OneDrive")
+        title("OneDrive")
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        tap("Notes")
+        repeat(3) { back() }
+        assertEquals(listOf(Screen.Home), navigation.stack)
+
+        compose.onNodeWithTag("new").performClick()
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertTextEquals("Untitled.md")
+        subtitle("New file in OneDrive › Notes")
+        back()
+        back()
+        title("OneDrive")
+        back()
+        title("New file")
+        back()
+
+        compose.onNodeWithTag("open").performClick()
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        back()
+        back()
+        title("Open")
     }
 
     @Test
