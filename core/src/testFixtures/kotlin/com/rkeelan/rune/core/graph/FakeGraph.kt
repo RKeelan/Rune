@@ -2,6 +2,8 @@ package com.rkeelan.rune.core.graph
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -45,7 +47,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * can be slowed from the PC. An item gives the URL, as `@microsoft.graph.downloadUrl`, only when asked for without `$select`, as
  * Graph does for a personal OneDrive even when the selection names it, and only while [itemGivesDownloadUrl]; the item's
  * `/content` redirects to one either way. A file uploads through a session, which commits it whole once the last fragment
- * arrives, and answers it [answerDelayMillis] later. Neither URL accepts an access token, as Graph warns an upload's may not.
+ * arrives, and answers it [answerDelayMillis] later. Neither URL accepts an access token, as Graph warns an upload's may not. As a
+ * personal OneDrive does, it refuses a session whose item gives `fileSize`, with 400 `invalidRequest` and no inner code, though
+ * Graph's documentation offers `fileSize` for personal accounts alone, and it answers an `If-Match` that no longer matches with
+ * 412 `notAllowed`.
  *
  * So that a fake the emulator reaches can be changed from the PC, as another device might change the drive, a `POST` to
  * `/fake/write?path=<path>` replaces the content of the file at that path from the root, such as `Notes/Log.md`, with the
@@ -527,11 +532,21 @@ class FakeGraph(
     /** Whether [ifMatch], if given, is the item's `cTag` or its `eTag`, either of which `If-Match` takes. */
     private fun matches(item: Item, ifMatch: String?) = ifMatch == null || ifMatch == cTagOf(item.id) || ifMatch == "\"{${item.id}},${item.version}\""
 
+    /** Graph's answer to an `If-Match` that no longer matches the item. */
+    private fun preconditionFailed() = Answer(412, graphError("notAllowed", "ETag does not match current item's value"))
+
+    /** Whether [request] creates a session whose item gives a `fileSize`. */
+    private fun givesFileSize(request: Recorded): Boolean = try {
+        ((Json.parseToJsonElement(request.body.decodeToString()) as? JsonObject)?.get("item") as? JsonObject)?.containsKey("fileSize") == true
+    } catch (_: SerializationException) {
+        false
+    }
+
     /** A simple upload of an existing file's content, as an empty file is saved. */
     private fun replace(drive: String, id: String, request: Recorded): Answer {
         val item = synchronized(lock) {
             val item = itemIn(drive, id) ?: return Answer(404, graphError("itemNotFound"))
-            if (!matches(item, request.header("If-Match"))) return Answer(412, graphError("preconditionFailed"))
+            if (!matches(item, request.header("If-Match"))) return preconditionFailed()
             item.apply {
                 content = request.body
                 version++
@@ -543,8 +558,9 @@ class FakeGraph(
 
     private fun createSession(drive: String, id: String, request: Recorded): Answer = synchronized(lock) {
         val item = itemIn(drive, id) ?: return Answer(404, graphError("itemNotFound"))
+        if (givesFileSize(request)) return Answer(400, graphError("invalidRequest", "Invalid request"))
         val ifMatch = request.header("If-Match")
-        if (!matches(item, ifMatch)) return Answer(412, graphError("preconditionFailed"))
+        if (!matches(item, ifMatch)) return preconditionFailed()
         val session = "s${++issued}"
         sessions[session] = Session(item.id, ifMatch)
         json(
@@ -589,7 +605,7 @@ class FakeGraph(
         if (session.received.size() < total) return json(202, expecting(session))
         sessions.remove(id)
         val item = items[session.itemId] ?: return Answer(404, graphError("itemNotFound"))
-        if (recheckIfMatchAtCommit && !matches(item, session.ifMatch)) return Answer(412, graphError("preconditionFailed"))
+        if (recheckIfMatchAtCommit && !matches(item, session.ifMatch)) return preconditionFailed()
         item.content = session.received.toByteArray()
         item.version++
         item.modified = tick()
@@ -739,10 +755,10 @@ class FakeGraph(
         val CHILDREN = Regex("/drives/([^/]+)/items/([^/:]+)/children")
         val ITEM = Regex("/drives/([^/]+)/items/([^/:]+)")
 
-        fun graphError(code: String): ByteArray = buildJsonObject {
+        fun graphError(code: String, message: String = "The fake says $code"): ByteArray = buildJsonObject {
             putJsonObject("error") {
                 put("code", code)
-                put("message", "The fake says $code")
+                put("message", message)
             }
         }.toString().toByteArray()
 

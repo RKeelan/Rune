@@ -79,11 +79,10 @@ internal class Upload(
     }
 
     private fun upload(file: FileChannel, size: Long): WireItem {
+        // No fileSize, though Graph's documentation offers it for personal accounts alone: a personal OneDrive refuses a session
+        // whose item gives one, with 400 invalidRequest.
         val body = buildJsonObject {
-            putJsonObject("item") {
-                put("@microsoft.graph.conflictBehavior", "replace")
-                put("fileSize", size)
-            }
+            putJsonObject("item") { put("@microsoft.graph.conflictBehavior", "replace") }
         }.toString().toByteArray()
         val created = client.call("POST", "${client.itemUrl(ref)}/createUploadSession", cancel, RequestBody.of(body), "application/json", ifMatchHeader())
         val url = decode<WireSession>(created.body).uploadUrl ?: throw UnreadableAnswerException("Graph gave no upload URL")

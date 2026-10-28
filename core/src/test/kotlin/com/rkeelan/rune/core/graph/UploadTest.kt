@@ -2,10 +2,15 @@ package com.rkeelan.rune.core.graph
 
 import com.rkeelan.rune.core.eventually
 import com.rkeelan.rune.core.returnsAtOnce
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -90,6 +95,24 @@ class UploadTest {
             fragments.map { it.header("Content-Range") },
         )
         assertTrue(fake.requests.filter(::isSession).none { it.header("Authorization") != null })
+        assertEquals(0, fake.openSessions)
+    }
+
+    @Test
+    fun `creates the session with no fileSize, which a personal OneDrive refuses`() {
+        success(upload())
+        val expected = buildJsonObject { putJsonObject("item") { put("@microsoft.graph.conflictBehavior", "replace") } }
+        assertEquals(expected, Json.parseToJsonElement(fake.requests.single(::isCreate).body.decodeToString()))
+    }
+
+    @Test
+    fun `the fake refuses a session whose item gives fileSize, as a personal OneDrive does`() {
+        val body = """{"item":{"@microsoft.graph.conflictBehavior":"replace","fileSize":${bytes.size}}}""".toByteArray()
+        val refused = assertThrows(StatusException::class.java) {
+            client.call("POST", "${client.itemUrl(ref)}/createUploadSession", Cancellation(), RequestBody.of(body), "application/json")
+        }
+        assertEquals(400, refused.status)
+        assertEquals("invalidRequest", refused.code)
         assertEquals(0, fake.openSessions)
     }
 
