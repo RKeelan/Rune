@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The launcher icon in a light theme: a pale page on deep teal. values-night swaps them. -->
-    <color name="ic_launcher_background">#0B4F4A</color>
-    <color name="ic_launcher_foreground">#E8F3F1</color>
+    <!-- The launcher icon in a light theme: an oxblood R and a gold arrow on cream. values-night sets a gold R and a cream arrow on oxblood. -->
+    <color name="ic_launcher_background">#ECE4D2</color>
+    <color name="ic_launcher_foreground">#7F0000</color>
+    <color name="ic_launcher_accent">#D4A843</color>
 </resources>
