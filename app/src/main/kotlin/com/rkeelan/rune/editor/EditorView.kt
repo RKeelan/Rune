@@ -55,8 +55,11 @@ import java.io.IOException
 import java.text.BreakIterator
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 
 private const val NEWLINE = '\n'.code.toByte()
+
+private const val DIGITS = "0123456789"
 
 /**
  * The most bytes Copy and Cut put on the clipboard. Android hands the clipboard's text to the system in one Binder transaction,
@@ -76,10 +79,19 @@ private const val TOO_FAR = -1L
 private const val PAGE_NOT_READY = -2L
 
 /**
- * A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in one.
- * [spans] are the highlighting it was laid out with, as [Highlights.charSpans] gives them.
+ * A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in one,
+ * and [startsLine] if it starts a line rather than continuing one, so that only a line's first block is numbered. [spans] are the
+ * highlighting it was laid out with, as [Highlights.charSpans] gives them.
  */
-private class Block(val start: Long, val end: Long, val decoded: Utf8.Decoded, val newline: Boolean, val layout: StaticLayout, val spans: IntArray?) {
+private class Block(
+    val start: Long,
+    val end: Long,
+    val decoded: Utf8.Decoded,
+    val newline: Boolean,
+    val startsLine: Boolean,
+    val layout: StaticLayout,
+    val spans: IntArray?,
+) {
     val textBytes: Int get() = decoded.charToByte.last()
     val height: Int get() = layout.height
 }
@@ -99,13 +111,15 @@ data class EditorColours(
     val selection: Int,
     val handle: Int,
     val scrollbar: Int,
+    val lineNumber: Int,
     val highlight: HighlightColours,
 )
 
 /**
  * A text editor for documents of any size. It lays out only the blocks on screen, keeps its scroll position as a [ScrollAnchor]
  * rather than a pixel offset from the top, draws what the page cache holds while the pages it lacks are read in the background,
- * and gives the keyboard a window of text around the cursor instead of the whole document.
+ * numbers the lines in a gutter at its left once the line breaks before them are known, and gives the keyboard a window of text
+ * around the cursor instead of the whole document.
  */
 class EditorView(context: Context) :
     View(context),
@@ -134,6 +148,32 @@ class EditorView(context: Context) :
     private val scrollbarPaint = Paint()
     private var backgroundColour = Color.WHITE
     private val selectionPath = Path()
+
+    // The gutter of line numbers, at the left of the text, in the text's font and size, with the numbers' right edges aligned.
+    private val numberPaint =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textPaint.textSize
+            textAlign = Paint.Align.RIGHT
+        }
+    private var lineNumberColour = Color.GRAY
+    private var digitWidth = 0f
+    private val gutterGap = dp(12f)
+    private val numberChars = CharArray(20)
+
+    /** How many digits wide the gutter is, or 0 with no document shown. */
+    internal var gutterDigits = 0
+        private set
+
+    /**
+     * Whether the gutter is as wide as the document's line count needs, rather than as wide as the most lines its bytes could hold,
+     * as it is until the line index is complete.
+     */
+    private var gutterExact = false
+
+    // The number of line breaks before [numberedStart], the offset of a block on screen, or -1 while that is not known. It moves with
+    // the first block as blocks pass the top, so that scrolling never counts line breaks again, and holds until an edit before it.
+    private var topNewlines = 0L
+    private var numberedStart = -1L
 
     private val imm = context.getSystemService(InputMethodManager::class.java)
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -221,7 +261,12 @@ class EditorView(context: Context) :
         isFocusableInTouchMode = true
     }
 
-    private val textWidth: Int get() = maxOf(1, width - 2 * padding - scrollbarTouchWidth.toInt() / 2)
+    private val gutterWidth: Int get() = if (gutterDigits == 0) 0 else ceil(gutterDigits * digitWidth + gutterGap).toInt()
+
+    /** Where the text starts: after the padding and the gutter. */
+    private val textLeft: Int get() = padding + gutterWidth
+
+    private val textWidth: Int get() = maxOf(1, width - 2 * padding - gutterWidth - scrollbarTouchWidth.toInt() / 2)
 
     /** Shows [document], or nothing, keeping where the editor was in the document it showed before. */
     fun show(document: OpenDocument?) {
@@ -238,6 +283,13 @@ class EditorView(context: Context) :
         document?.clearNotice()
         textPaint.typeface = if (document?.monospace == false) Typeface.DEFAULT else Typeface.MONOSPACE
         rowHeight = textPaint.getFontMetricsInt(null)
+        numberPaint.typeface = textPaint.typeface
+        digitWidth = (0..9).maxOf { numberPaint.measureText(DIGITS, it, it + 1) }
+        // Counts the index has published since the document last took them, as a small file's scan can finish before the editor shows.
+        val lineCount = document?.document?.tree?.let { it.lineCount ?: it.withLineCounts().lineCount }
+        gutterDigits = if (document == null) 0 else Gutter.digitsFor(lineCount, document.document.length)
+        gutterExact = lineCount != null
+        numberedStart = -1
         layoutCache.evictAll()
         highlightAsked = null
         val position = document?.position ?: EditorPosition.at(0)
@@ -262,6 +314,7 @@ class EditorView(context: Context) :
         selectionPaint.color = colours.selection
         handlePaint.color = colours.handle
         scrollbarPaint.color = colours.scrollbar
+        lineNumberColour = colours.lineNumber
         styles.colours = colours.highlight
         invalidate()
     }
@@ -311,7 +364,19 @@ class EditorView(context: Context) :
         invalidate()
     }
 
+    override fun onLinesCounted() {
+        val first = blocks.firstOrNull() ?: return
+        if (numberedStart >= 0) return
+        numberTop(first)
+        if (numberedStart >= 0) invalidate()
+    }
+
     override fun onLineIndexReady() {
+        // The count is known now, unless it waits for a page, whose arrival lays out again and fits the gutter then.
+        if (blocks.isNotEmpty()) {
+            fitGutter()
+            if (numberedStart < 0) numberTop(blocks.first())
+        }
         changed()
         // The index gives the document a new version, for which highlighting is asked for again.
         if (blocks.isNotEmpty() && needsHighlighting()) requestHighlighting()
@@ -333,30 +398,36 @@ class EditorView(context: Context) :
             .also { layoutCache.put(key, it) }
     }
 
-    private fun makeBlock(start: Long, end: Long, bytes: ByteArray, from: Int, to: Int, newline: Boolean): Block {
+    private fun makeBlock(start: Long, end: Long, bytes: ByteArray, from: Int, to: Int, newline: Boolean, startsLine: Boolean): Block {
         val decoded = Utf8.decode(bytes, from, to)
         val spans = open?.highlights()?.charSpans(start, decoded)
-        return Block(start, end, decoded, newline, layoutFor(decoded.text, spans), spans)
+        return Block(start, end, decoded, newline, startsLine, layoutFor(decoded.text, spans), spans)
     }
 
-    /** The block that starts at [start]: up to and including the next newline, or a segment of a longer line. */
-    private fun blockAt(start: Long): Block? {
+    /**
+     * The block that starts at [start]: up to and including the next newline, or a segment of a longer line. [startsLine] if
+     * [start] is a line's start rather than within a line too long to lay out whole.
+     */
+    private fun blockAt(start: Long, startsLine: Boolean): Block? {
         val tree = document!!.tree
         val length = tree.length
         if (start > length) return null
         if (start == length) {
             // The empty last line after a final newline, or of an empty document.
             if (length > 0 && tree.byteAt(length - 1) != NEWLINE) return null
-            return makeBlock(start, start, ByteArray(0), 0, 0, false)
+            return makeBlock(start, start, ByteArray(0), 0, 0, false, startsLine)
         }
         val n = minOf(Blocks.MAX_BLOCK + 1L, length - start).toInt()
         val bytes = tree.bytes(start, n)
         val newline = bytes.indexOf(NEWLINE)
-        if (newline >= 0) return makeBlock(start, start + newline + 1, bytes, 0, newline, true)
-        if (start + n == length && n <= Blocks.MAX_BLOCK) return makeBlock(start, length, bytes, 0, n, false)
+        if (newline >= 0) return makeBlock(start, start + newline + 1, bytes, 0, newline, true, startsLine)
+        if (start + n == length && n <= Blocks.MAX_BLOCK) return makeBlock(start, length, bytes, 0, n, false, startsLine)
         val cut = Blocks.cut(bytes, Blocks.MAX_BLOCK)
-        return makeBlock(start, start + cut, bytes, 0, cut, false)
+        return makeBlock(start, start + cut, bytes, 0, cut, false, startsLine)
     }
+
+    /** Whether [start] is a line's start, or false if the page that tells has not been read, which is then asked for. */
+    private fun startsLine(start: Long): Boolean = start == 0L || reading(false) { document!!.tree.byteAt(start - 1) == NEWLINE }
 
     /** The block that ends at [end], which is greater than zero. */
     private fun blockBefore(end: Long): Block {
@@ -375,7 +446,11 @@ class EditorView(context: Context) :
                 else -> maxOf(0, textEnd - Blocks.MAX_BLOCK)
             }
         while (from < textEnd && Utf8.isContinuation(bytes[from])) from++
-        return makeBlock(base + from, end, bytes, from, textEnd, newline)
+        // A line's start if a newline read comes before it. Without one, a block that starts the bytes read, as a line of exactly
+        // [Blocks.MAX_BLOCK] bytes does, is a line's start if the byte before them is a newline or there is none; any other block is
+        // a segment of a line too long to lay out whole.
+        val atLineStart = i >= 0 || (from == 0 && startsLine(base))
+        return makeBlock(base + from, end, bytes, from, textEnd, newline, atLineStart)
     }
 
     private fun isFinal(block: Block) = block.end == document!!.tree.length && !block.newline
@@ -410,7 +485,7 @@ class EditorView(context: Context) :
                 highlightAsked = null
             }
             val start = anchor.start.coerceIn(0, doc.length)
-            val first = blockAt(start) ?: blockBefore(start)
+            val first = blockAt(start, startsLine(start)) ?: blockBefore(start)
             blocks.addLast(first)
             scrollPx = Blocks.scrollPx(anchor, first.layout.lineCount) { first.layout.getLineTop(it) }
             fill()
@@ -435,6 +510,10 @@ class EditorView(context: Context) :
                 break
             }
             val block = blockBefore(first.start)
+            if (numberedStart == first.start) {
+                if (block.newline) topNewlines--
+                numberedStart = block.start
+            }
             blocks.addFirst(block)
             scrollPx += block.height
         }
@@ -442,7 +521,7 @@ class EditorView(context: Context) :
         while (total - scrollPx < height) {
             val last = blocks.last()
             if (isFinal(last)) break
-            val next = blockAt(last.end) ?: break
+            val next = blockAt(last.end, last.newline) ?: break
             blocks.addLast(next)
             total += next.height
         }
@@ -453,6 +532,10 @@ class EditorView(context: Context) :
         var total = blocks.sumOf { it.height }
         while (blocks.size > 1 && scrollPx >= blocks.first().height) {
             val first = blocks.removeFirst()
+            if (numberedStart == first.start) {
+                if (first.newline) topNewlines++
+                numberedStart = first.end
+            }
             scrollPx -= first.height
             total -= first.height
         }
@@ -461,11 +544,17 @@ class EditorView(context: Context) :
         while (blocks.size > 1 && total - blocks.last().height - scrollPx >= height) total -= blocks.removeLast().height
     }
 
-    /** Records the anchor of what is on screen, asks for its highlighting if it needs it, and logs the first frame of text. */
+    /**
+     * Records the anchor of what is on screen, finds the number of its first line and fits the gutter to the numbers, asks for its
+     * highlighting if it needs it, and logs the first frame of text.
+     */
     private fun afterLayout() {
         val first = blocks.firstOrNull()
         if (first != null) {
             anchor = Blocks.anchor(first.start, first.layout.lineCount, scrollPx) { first.layout.getLineTop(it) }
+            numberTop(first)
+            // Fitting the gutter lays the text out again, which comes back here.
+            if (fitGutter()) return
             if (needsHighlighting()) requestHighlighting()
             if (!firstTextFrameLogged) {
                 firstTextFrameLogged = true
@@ -536,25 +625,100 @@ class EditorView(context: Context) :
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w != oldw) {
-            // Rewrapping keeps the top row's first character at the top, so the text stays where it was.
-            val first = blocks.firstOrNull()
-            if (first != null) {
-                val row = first.layout.getLineForVertical(scrollPx)
-                val char = first.layout.getLineStart(row)
-                layoutCache.evictAll()
-                val relaid = layoutFor(first.decoded.text, first.spans)
-                val newRow = relaid.getLineForOffset(char)
-                anchor = ScrollAnchor(first.start, newRow, 0)
-            } else {
-                layoutCache.evictAll()
-            }
-        }
+        if (w != oldw) rewrap()
         if (document != null) {
             rebuild()
             // The keyboard opening shortens the view; the text stays where it was unless that hides the cursor.
             if (h < oldh && hasFocus()) ensureCursorVisible()
         }
+    }
+
+    /**
+     * Readies the text to be laid out again at a new width, keeping the top row's first character at the top, so that the text
+     * stays where it was.
+     */
+    private fun rewrap() {
+        val first = blocks.firstOrNull()
+        if (first != null) {
+            val row = first.layout.getLineForVertical(scrollPx)
+            val char = first.layout.getLineStart(row)
+            layoutCache.evictAll()
+            val relaid = layoutFor(first.decoded.text, first.spans)
+            val newRow = relaid.getLineForOffset(char)
+            anchor = ScrollAnchor(first.start, newRow, 0)
+        } else {
+            layoutCache.evictAll()
+        }
+    }
+
+    // Line numbers
+
+    /**
+     * Finds the number of line breaks before [first], the first block on screen, unless it is known already. It stays unknown
+     * while the line index has not reached the block, or counting needs a page not yet read, which is then asked for.
+     */
+    private fun numberTop(first: Block) {
+        if (numberedStart == first.start) return
+        val tree = document?.tree ?: return
+        val newlines = reading(null) { tree.knownLineOf(first.start) }
+        if (newlines == null) {
+            numberedStart = -1
+            return
+        }
+        topNewlines = newlines
+        numberedStart = first.start
+    }
+
+    /** The zero-based line the first block on screen is in, or -1 if that is not known. */
+    private val topLine: Long get() = if (numberedStart >= 0 && numberedStart == blocks.firstOrNull()?.start) topNewlines else -1
+
+    /** The zero-based line of the block on screen that holds [offset], or -1 if none does or the lines on screen are not numbered. */
+    private fun lineOnScreen(offset: Long): Long {
+        var line = topLine
+        if (line < 0) return -1
+        for (block in blocks) {
+            if (contains(block, offset)) return line
+            if (block.newline) line++
+        }
+        return -1
+    }
+
+    /** The number of the last line on screen, or 0 if the lines on screen are not numbered. */
+    private fun lastNumberOnScreen(): Long {
+        var line = topLine
+        if (line < 0) return 0
+        for (i in 0 until blocks.size - 1) if (blocks[i].newline) line++
+        return line + 1
+    }
+
+    /**
+     * Fits the gutter to the line numbers, and returns whether that changed its width, having laid the text out again at the new
+     * one. Sized by the most lines the document's bytes could hold while its line count is not known, it narrows, once, to the
+     * count when that is known; and it widens whenever an edit adds a line whose number needs another digit. It never narrows
+     * otherwise, so that nothing moves as lines are deleted.
+     */
+    private fun fitGutter(): Boolean {
+        if (gutterDigits == 0) return false
+        val count = document?.tree?.lineCount
+        val digits =
+            if (!gutterExact && count != null) {
+                gutterExact = true
+                Gutter.digitsFor(count)
+            } else {
+                maxOf(gutterDigits, Gutter.digitsFor(maxOf(count ?: 0, lastNumberOnScreen())))
+            }
+        if (digits == gutterDigits) return false
+        runeLog("gutter ${if (digits < gutterDigits) "narrowed" else "widened"} from $gutterDigits to $digits digits")
+        gutterDigits = digits
+        rewrap()
+        rebuild()
+        return true
+    }
+
+    private fun drawNumber(canvas: Canvas, line: Long, baseline: Int, current: Boolean) {
+        val from = Gutter.format(line + 1, numberChars)
+        numberPaint.color = if (current) textPaint.color else lineNumberColour
+        canvas.drawText(numberChars, from, numberChars.size - from, padding + gutterDigits * digitWidth, baseline.toFloat(), numberPaint)
     }
 
     // Highlighting
@@ -625,7 +789,7 @@ class EditorView(context: Context) :
                 val block = blocks[i]
                 val spans = highlights.charSpans(block.start, block.decoded)
                 if (spans.contentEquals(block.spans)) continue
-                blocks[i] = Block(block.start, block.end, block.decoded, block.newline, layoutFor(block.decoded.text, spans), spans)
+                blocks[i] = Block(block.start, block.end, block.decoded, block.newline, block.startsLine, layoutFor(block.decoded.text, spans), spans)
                 changed = true
             }
         }
@@ -655,10 +819,17 @@ class EditorView(context: Context) :
         if (document == null) return
         val selMin = minOf(selectionStart, selectionEnd)
         val selMax = maxOf(selectionStart, selectionEnd)
+        // The line numbers, while they are known, with the cursor's line in the text's colour while it has focus.
+        var line = if (gutterDigits > 0) topLine else -1
+        val cursorLine = if (line >= 0 && hasFocus()) lineOnScreen(selectionEnd) else -1
         var y = -scrollPx
         for (block in blocks) {
             if (y >= height) break
-            canvas.withTranslation(padding.toFloat(), y.toFloat()) {
+            if (line >= 0) {
+                if (block.startsLine) drawNumber(canvas, line, y + block.layout.getLineBaseline(0), line == cursorLine)
+                if (block.newline) line++
+            }
+            canvas.withTranslation(textLeft.toFloat(), y.toFloat()) {
                 if (selMin != selMax && selMax > block.start && selMin <= block.start + block.textBytes) {
                     val from = block.decoded.charAt((maxOf(selMin, block.start) - block.start).toInt())
                     val to = block.decoded.charAt((minOf(selMax, block.start + block.textBytes) - block.start).toInt())
@@ -725,7 +896,7 @@ class EditorView(context: Context) :
                 val line = block.layout.getLineForOffset(ch)
                 val layout = block.layout
                 return Caret(
-                    layout.getPrimaryHorizontal(ch) + padding,
+                    layout.getPrimaryHorizontal(ch) + textLeft,
                     y + layout.getLineTop(line),
                     y + layout.getLineBaseline(line),
                     y + layout.getLineBottom(line),
@@ -741,7 +912,8 @@ class EditorView(context: Context) :
         for (block in blocks) {
             if (y < top + block.height) {
                 val line = block.layout.getLineForVertical((y - top).toInt().coerceAtLeast(0))
-                val ch = block.layout.getOffsetForHorizontal(line, x - padding)
+                // A touch in the gutter goes to the start of the row beside it.
+                val ch = block.layout.getOffsetForHorizontal(line, x - textLeft)
                 return block.start + block.decoded.charToByte[ch]
             }
             top += block.height
@@ -827,6 +999,8 @@ class EditorView(context: Context) :
 
     /** Keeps the text on screen in place across an edit at [start] that replaced [oldLength] bytes with [newLength]. */
     private fun onDocumentChanged(start: Long, oldLength: Long, newLength: Long) {
+        // The line breaks before the numbered block are counted again only if the edit was before it.
+        if (start < numberedStart) numberedStart = -1
         val first = anchor.start
         var top =
             when {
@@ -890,6 +1064,7 @@ class EditorView(context: Context) :
         val tree = document!!.tree
         selectionEnd = cursor.coerceIn(0, tree.length)
         selectionStart = selectionEnd
+        numberedStart = -1
         if (anchor.start > tree.length) anchor = ScrollAnchor(tree.length)
         jump = jump ?: anchor.start.takeIf { start -> reading(false) { start > 0 && tree.byteAt(start - 1) != NEWLINE } }
         rebuild()
@@ -1341,7 +1516,7 @@ class EditorView(context: Context) :
                 if (start != null && end != null && start.top == end.top) {
                     outRect.set(start.x.toInt(), top, end.x.toInt() + 1, bottom)
                 } else {
-                    outRect.set(padding, top, width - padding, bottom)
+                    outRect.set(textLeft, top, width - padding, bottom)
                 }
             }
         }
@@ -1451,6 +1626,26 @@ class EditorView(context: Context) :
     /** The text of each block on screen, top to bottom, with the highlighting it was laid out with, for tests. */
     internal val textsOnScreen: List<CharSequence> get() = blocks.map { it.layout.text }
 
+    /** The bytes of the row at the top of the view, for tests. */
+    internal val topRow: LongRange?
+        get() {
+            val first = blocks.firstOrNull() ?: return null
+            val row = first.layout.getLineForVertical(scrollPx)
+            val bytes = first.decoded.charToByte
+            return first.start + bytes[first.layout.getLineStart(row)] until first.start + bytes[first.layout.getLineEnd(row)]
+        }
+
+    /** The line number shown beside each block on screen, top to bottom, or null beside one that shows none, for tests. */
+    internal val numbersOnScreen: List<Long?>
+        get() {
+            var line = if (gutterDigits > 0) topLine else -1
+            return blocks.map { block ->
+                val shown = if (line >= 0 && block.startsLine) line + 1 else null
+                if (line >= 0 && block.newline) line++
+                shown
+            }
+        }
+
     /** Types [text] through the keyboard's connection, as a keyboard's commitText does, for the debug receiver. */
     fun typeAsKeyboard(text: String) {
         val connection = EditorInputConnection(this, imeEditable)
@@ -1464,8 +1659,8 @@ class EditorView(context: Context) :
     }
 
     /**
-     * The editor's state, for the debug receiver: the version, the selection, the keyboard's window, the highlighting, and the
-     * text at the cursor.
+     * The editor's state, for the debug receiver: the version, the selection, the keyboard's window, the gutter's digits (marked ~
+     * while sized by the document's bytes) and the top line's number, the highlighting, and the text at the cursor.
      */
     fun describe(): String {
         val doc = document ?: return "no document"
@@ -1480,6 +1675,7 @@ class EditorView(context: Context) :
             }
         return "version=${doc.revision} length=${doc.length} pieces=${tree.pieceCount} cursor=$selectionEnd selection=$selectionStart..$selectionEnd " +
             "anchor=${anchor.start}/${anchor.row}/${anchor.pixel} window=${imeWindow.start}+${imeEditable.length} windowMoves=$windowMovesMade " +
+            "gutter=$gutterDigits${if (gutterExact) "" else "~"} topLine=${if (topLine >= 0) topLine + 1 else "?"} " +
             "notReady=$pagesNotReady highlights=${open?.highlights() ?: "none"} text=$around"
     }
 }

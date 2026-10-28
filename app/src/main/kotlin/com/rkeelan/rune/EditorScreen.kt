@@ -76,6 +76,7 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
             selection = colours.primary.copy(alpha = 0.3f).toArgb(),
             handle = colours.primary.toArgb(),
             scrollbar = colours.onSurfaceVariant.copy(alpha = 0.5f).toArgb(),
+            lineNumber = colours.onSurfaceVariant.toArgb(),
             highlight = highlightColours,
         )
     // The editor's text is in its first frame, since the screen opens only once its first page has been read.

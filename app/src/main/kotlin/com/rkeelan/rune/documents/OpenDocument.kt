@@ -79,6 +79,9 @@ interface DocumentListener {
      */
     fun onSourceChanged()
 
+    /** The line index has counted further through the file, so that the numbers of lines it had not reached may now be known. */
+    fun onLinesCounted()
+
     /** The line index is complete, and line numbers are known. */
     fun onLineIndexReady()
 
@@ -1241,7 +1244,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                         while (quartersRead < 4 && done * 4 >= size * (quartersRead + 1)) quarters[quartersRead++] = now - started
                         if (now - reported > 250) {
                             reported = now
-                            host.main.post { indexed = (done.toDouble() / maxOf(1L, size)).toFloat() }
+                            host.main.post {
+                                indexed = (done.toDouble() / maxOf(1L, size)).toFloat()
+                                if (!released) listener?.onLinesCounted()
+                            }
                         }
                     }, cancelled = { indexCancelled })
                 } catch (e: IOException) {
