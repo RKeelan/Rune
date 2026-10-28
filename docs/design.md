@@ -294,7 +294,7 @@ The window is what makes typing behave normally. Gboard's spacebar swipe moves t
 
 ### Line numbers
 
-* A gutter at the left of the text numbers each line on its first row, so a line that wraps is numbered once, as is a line longer than 8 KB, which is drawn in segments (see Text and line endings). The numbers are right-aligned, in the document's font and size and the theme's muted colour (`onSurfaceVariant`), with no divider. While the editor has focus, the number of the line holding the cursor is in the text's colour.
+* A gutter at the left of the text numbers each line on its first row, so a line that wraps is numbered once, as is a line longer than 8 KB, which is drawn in segments (see Text and line endings). The numbers are right-aligned, in the document's font and size, and while the editor has focus the number of the line holding the cursor stands out from the rest; [`appearance.md`](appearance.md) gives their colours and the margin rule beside them.
 * A line's number is one more than the line breaks before it. The view finds that count for the first line on screen from the line index, using only the pages the cache holds (see The line index), and numbers the lines below it by counting the line breaks on screen, so every number shown is exact, including those of lines just past where the index has reached. The count moves with the lines that scroll past the top, so scrolling counts nothing again, and only an edit above the top line has it found afresh.
 * A line whose number is unknown, because the index has not reached it or counting needs a page not yet read, has none: the gutter is blank beside it, at its full width. The view looks again as the index reports its progress, about four times a second, and as pages arrive. The first screen of a file is numbered at once, since its first line is line 1.
 * The gutter is as wide as the document's last line number needs, and at least three digits. Until the index is complete, that number is unknown, so the gutter is as wide as the most lines the document could have, one more than its bytes. When the count arrives, the gutter narrows to it, once, and the text rewraps as it does when the phone rotates, with the top row's first character kept at the top. This is the one exception to nothing on a screen moving as its state changes (see Appearance). A document whose count is known when the editor shows it, as a small file's usually is and any file's is once counted, has the count's width from the start.
@@ -380,12 +380,12 @@ The Gradle project has two modules, as Meals does.
 
 ## Appearance
 
+[`appearance.md`](appearance.md) specifies Rune's look: its colours, type, materials, and components, and how highlighting draws each kind of token. The rules here are those that concern behaviour.
+
 * Text meant for reading, including the document's, is 16 sp, Material 3's Body Large. Every touch target is at least 48 dp square.
-* Colours are Material 3's dynamic colours, from the wallpaper, following the system's light or dark theme.
 * The launcher icon is R↓, Crimson Pro's R beside a down arrow, in oxblood, gold and cream.
 * Nothing on a screen moves as its state changes: a count that appears has its place already, and a disabled button keeps its place. The one exception is the editor's gutter, which narrows once when a file's lines have been counted, rewrapping the text beside it (see Line numbers). Until then it is sized for the most lines the file could hold, one per byte, which wastes digits: a 2.2 GB file of 36 million lines needs 8, and its bound 10. Waiting for the count before showing the text is no answer, since the count of a large file comes seconds after it opens.
 * The font follows the file type. Markdown and MDX files (`.md`, `.mdx`, `.markdown`) are set in a proportional font, which suits prose, with code spans and fenced code in a monospaced one. Every other file, `.txt` and `.log` included, is monospaced, which suits logs and code.
-* Highlighting is restrained, and headings keep the size of the text. Headings are bold in the theme's primary colour, emphasis is italic or bold, and code is in the tertiary colour and the monospaced font, at 0.9 of the text's size, at which it looks the same size as the proportional text beside it. Links are in the primary colour with their destinations muted. List and quote markers are in the secondary colour, as are HTML and JSX tags and MDX's `import` and `export` lines and `{expressions}`. Front matter, fences, table pipes, rules, and comments are muted. `TokenStyles` maps each kind of token to its style.
 
 ## Rendered Markdown
 
