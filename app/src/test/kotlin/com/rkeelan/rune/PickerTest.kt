@@ -145,7 +145,7 @@ class PickerTest {
             createEditor = { EditorView(it) },
             signIn = { signIns++ },
         )
-        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, Closing(documents), picker, oneDrive, actions) } }
+        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, Closing(documents), picker, oneDrive, testPreferences(dir), actions) } }
     }
 
     /** Taps the row or button that says [text], and waits for what that posts to the main thread. */

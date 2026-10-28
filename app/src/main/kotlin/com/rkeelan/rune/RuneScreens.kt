@@ -36,7 +36,15 @@ class ScreenActions(
  * and going to the background writes the documents' journals to storage.
  */
 @Composable
-fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, picker: Picker, oneDrive: OneDriveAccount, actions: ScreenActions) {
+fun RuneScreens(
+    navigation: Navigation,
+    documents: Documents,
+    closing: Closing,
+    picker: Picker,
+    oneDrive: OneDriveAccount,
+    preferences: Preferences,
+    actions: ScreenActions,
+) {
     val interactions = LocalInteractions.current
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         documents.checkForChanges()
@@ -72,12 +80,18 @@ fun RuneScreens(navigation: Navigation, documents: Documents, closing: Closing, 
             } else {
                 // Keyed by the document, so that each has a view of its own.
                 key(screen.key) {
-                    EditorScreen(document, actions.createEditor, actions.editorReleased, onBack = { navigation.back(from = screen) })
+                    EditorScreen(
+                        document,
+                        lineNumbers = preferences.lineNumbers,
+                        createEditor = actions.createEditor,
+                        onReleased = actions.editorReleased,
+                        onBack = { navigation.back(from = screen) },
+                    )
                 }
             }
         }
 
-        Screen.Settings -> SettingsScreen(oneDrive, onSignIn = actions.signIn, onBack = { navigation.back(from = screen) })
+        Screen.Settings -> SettingsScreen(oneDrive, preferences, onSignIn = actions.signIn, onBack = { navigation.back(from = screen) })
 
         Screen.Picker -> PickerScreen(
             picker,

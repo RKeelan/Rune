@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * The gutter of line numbers: each line numbered on its first row once the line breaks before it are known, and nothing while they
  * are not; and its width, from the most lines the document's bytes could hold until the line index has counted them, then narrowed
- * once to the count, keeping the top row where it was.
+ * once to the count, keeping the top row where it was, as turning line numbers off and on does.
  */
 @RunWith(RobolectricTestRunner::class)
 class EditorGutterTest {
@@ -289,6 +289,50 @@ class EditorGutterTest {
         assertEquals(Gutter.digitsFor(2_001), view.gutterDigits)
         assertEquals(where, view.position())
         assertEquals(top, view.topRow)
+    }
+
+    // Native graphics, so that the text rewraps as the gutter comes and goes.
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `turning line numbers off and on keeps the top row at the top`() {
+        val text = (0 until 400).joinToString("") { "$it-" + "x".repeat(3_000) + "\n" }
+        val view = view(indexed(text))
+        view.scrollByPixels(20_000)
+        repeat(100) { if (view.position().anchor.row == 0) view.scrollByPixels(7) }
+        val start = view.position().anchor.start
+        val top = view.topRow!!
+
+        view.lineNumbers = false
+        assertEquals(0, view.gutterDigits)
+        assertTrue(view.numbersOnScreen.all { it == null })
+        assertNotEquals(top, view.topRow)
+        assertEquals(start, view.position().anchor.start)
+        assertTrue("${top.first} is in the top row, ${view.topRow}", top.first in view.topRow!!)
+
+        val unnumbered = view.topRow!!
+        view.lineNumbers = true
+        assertEquals(Gutter.digitsFor(401), view.gutterDigits)
+        assertEquals(start, view.position().anchor.start)
+        assertTrue("${unnumbered.first} is in the top row, ${view.topRow}", unnumbered.first in view.topRow!!)
+    }
+
+    @Test
+    fun `a document shown again with line numbers turned off keeps its top line at the top`() {
+        val document = indexed(lines)
+        val view = view(document)
+        view.scrollByPixels(3_000)
+        val start = view.position().anchor.start
+        view.show(null)
+
+        // As when Settings turns them off: the editor is made again, and shows the document where it was.
+        val again = EditorView(RuntimeEnvironment.getApplication())
+        again.lineNumbers = false
+        again.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
+        again.layout(0, 0, 1080, 1600)
+        again.show(document)
+        assertEquals(0, again.gutterDigits)
+        assertEquals(start, again.position().anchor.start)
+        assertTrue(again.numbersOnScreen.all { it == null })
     }
 
     @Test

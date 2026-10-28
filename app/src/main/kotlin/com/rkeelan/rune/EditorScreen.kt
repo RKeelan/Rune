@@ -47,11 +47,12 @@ import com.rkeelan.rune.editor.HighlightColours
 import java.text.NumberFormat
 
 /**
- * The editor: the document's name and state at the top, its text, and the bar of editing controls at the bottom, which rides
- * above the keyboard while it is up. [createEditor] makes the editor view, which the screen shows [document] in.
+ * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
+ * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
+ * screen shows [document] in.
  */
 @Composable
-fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, onReleased: (EditorView) -> Unit, onBack: () -> Unit) {
+fun EditorScreen(document: OpenDocument, lineNumbers: Boolean, createEditor: (Context) -> EditorView, onReleased: (EditorView) -> Unit, onBack: () -> Unit) {
     val interactions = LocalInteractions.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
     // Whether the changes to a document whose edits were put back on a changed file are being stepped through, and which.
@@ -94,6 +95,8 @@ fun EditorScreen(document: OpenDocument, createEditor: (Context) -> EditorView, 
                 },
                 update = { view ->
                     view.setColours(editorColours)
+                    // Before the document is shown, so that it is laid out once, at the gutter's width.
+                    view.lineNumbers = lineNumbers
                     view.show(document)
                 },
             )

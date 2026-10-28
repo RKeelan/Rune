@@ -160,7 +160,7 @@ class EditorView(context: Context) :
     private val gutterGap = dp(12f)
     private val numberChars = CharArray(20)
 
-    /** How many digits wide the gutter is, or 0 with no document shown. */
+    /** How many digits wide the gutter is, or 0 with no document shown or no line numbers. */
     internal var gutterDigits = 0
         private set
 
@@ -285,10 +285,7 @@ class EditorView(context: Context) :
         rowHeight = textPaint.getFontMetricsInt(null)
         numberPaint.typeface = textPaint.typeface
         digitWidth = (0..9).maxOf { numberPaint.measureText(DIGITS, it, it + 1) }
-        // Counts the index has published since the document last took them, as a small file's scan can finish before the editor shows.
-        val lineCount = document?.document?.tree?.let { it.lineCount ?: it.withLineCounts().lineCount }
-        gutterDigits = if (document == null) 0 else Gutter.digitsFor(lineCount, document.document.length)
-        gutterExact = lineCount != null
+        sizeGutter()
         numberedStart = -1
         layoutCache.evictAll()
         highlightAsked = null
@@ -306,6 +303,31 @@ class EditorView(context: Context) :
 
     /** Where the editor is now, to return to. */
     fun position(): EditorPosition = EditorPosition(anchor, selectionStart, selectionEnd, jump)
+
+    /**
+     * Whether the lines are numbered in a gutter beside the text. Changing it while a document is shown rewraps the text at its new
+     * width, keeping the top row's first character at the top.
+     */
+    var lineNumbers = true
+        set(value) {
+            if (field == value) return
+            field = value
+            sizeGutter()
+            rewrap()
+            if (document != null) rebuild()
+        }
+
+    /**
+     * Sizes the gutter for the document shown: wide enough for its line count if that is known, and otherwise for the most lines
+     * its bytes could hold, until the count is known (see [fitGutter]). None without line numbers or a document.
+     */
+    private fun sizeGutter() {
+        val doc = document
+        // Counts the index has published since the document last took them, as a small file's scan can finish before the editor shows.
+        val lineCount = doc?.tree?.let { it.lineCount ?: it.withLineCounts().lineCount }
+        gutterDigits = if (doc == null || !lineNumbers) 0 else Gutter.digitsFor(lineCount, doc.length)
+        gutterExact = lineCount != null
+    }
 
     fun setColours(colours: EditorColours) {
         textPaint.color = colours.text

@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,6 +17,7 @@ import com.rkeelan.rune.onedrive.TokenEndpoint
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -55,14 +58,28 @@ class SettingsScreenTest {
     @After
     fun tearDown() = endpoint.close()
 
-    private fun show(oneDrive: OneDriveAccount) {
-        compose.setContent { MaterialTheme { SettingsScreen(oneDrive, onSignIn = { signIns++ }, onBack = {}) } }
+    private fun show(oneDrive: OneDriveAccount, preferences: Preferences = testPreferences(dir)) {
+        compose.setContent { MaterialTheme { SettingsScreen(oneDrive, preferences, onSignIn = { signIns++ }, onBack = {}) } }
     }
 
     /** A sign-in that an earlier process kept, whose refresh token the endpoint never issued, and so refuses. */
     private fun keptSignIn(): OneDriveAccount {
         EncryptedTokenFile(tokenFile, key).save("refresh-kept")
         return testOneDrive(dir, endpoint.endpoints, key)
+    }
+
+    @Test
+    fun `line numbers are on until the row turns them off, and the choice is kept`() {
+        val preferences = testPreferences(dir)
+        show(testOneDrive(dir, endpoint.endpoints, key), preferences)
+        compose.onNodeWithTag("line-numbers").assertIsOn()
+        compose.onNodeWithTag("line-numbers").performClick()
+        compose.onNodeWithTag("line-numbers").assertIsOff()
+        assertFalse(preferences.lineNumbers)
+        assertFalse("read again as the app starts", testPreferences(dir).lineNumbers)
+        compose.onNodeWithTag("line-numbers").performClick()
+        compose.onNodeWithTag("line-numbers").assertIsOn()
+        assertTrue(testPreferences(dir).lineNumbers)
     }
 
     @Test

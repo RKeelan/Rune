@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
                 // Test tags become resource ids in uiautomator dumps, which validation scripts read.
                 Box(Modifier.semantics { testTagsAsResourceId = true }) {
                     CompositionLocalProvider(LocalInteractions provides interactions) {
-                        RuneScreens(navigation, documents, closing, picker, app.oneDrive, actions)
+                        RuneScreens(navigation, documents, closing, picker, app.oneDrive, app.preferences, actions)
                     }
                 }
             }

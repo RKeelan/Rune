@@ -90,7 +90,7 @@ class SuspectScreenTest {
         val actions = ScreenActions(openOnPhone = {}, new = {}, reopen = {}, createEditor = { context -> EditorView(context).also { editor = it } })
         val oneDrive = testOneDrive(dir)
         val picker = testPicker(navigation, documents, oneDrive)
-        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, Closing(documents), picker, oneDrive, actions) } }
+        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, Closing(documents), picker, oneDrive, testPreferences(dir), actions) } }
     }
 
     private fun selection() = editor.position().let { it.selectionStart to it.selectionEnd }

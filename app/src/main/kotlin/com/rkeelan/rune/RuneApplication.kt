@@ -27,6 +27,10 @@ class RuneApplication : Application() {
     lateinit var documents: Documents
         private set
 
+    /** The choices made in Settings. */
+    lateinit var preferences: Preferences
+        private set
+
     // Snapshot state, so that the screens follow the dev flavour's debug receiver when it points the sign-in elsewhere.
     private var account: OneDriveAccount? by mutableStateOf(null)
 
@@ -65,6 +69,7 @@ class RuneApplication : Application() {
         val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
         host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
+        preferences = Preferences(File(filesDir, "preferences.json"), singleThread("preferences"))
         oneDriveThread = singleThread("onedrive")
         listingsThread = singleThread("onedrive-listings")
         val listed = AtomicInteger()

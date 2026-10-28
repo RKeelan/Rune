@@ -155,6 +155,9 @@ class MemorySource(private val bytes: ByteArray) : ByteSource {
     }
 }
 
+/** The choices made in Settings, kept in [dir] and written on the calling thread. */
+fun testPreferences(dir: File) = Preferences(File(dir, "preferences.json"), InlineExecutor())
+
 /**
  * Documents whose files are in [dir], opened, copied, and saved on the calling thread, with what the main thread runs left to the
  * test. Files up to [copyLimit] bytes are copied on opening.
