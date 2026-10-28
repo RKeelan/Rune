@@ -77,7 +77,7 @@ class ScreensTest {
                 createEditor = { EditorView(it) },
             )
         val oneDrive = testOneDrive(dir)
-        val picker = Picker(navigation) { oneDrive }
+        val picker = testPicker(navigation, documents, oneDrive)
         compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, picker, oneDrive, actions) } }
     }
 

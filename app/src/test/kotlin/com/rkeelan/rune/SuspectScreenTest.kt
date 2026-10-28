@@ -89,7 +89,7 @@ class SuspectScreenTest {
         compose.runOnUiThread { navigation.reset(screens) }
         val actions = ScreenActions(openOnPhone = {}, new = {}, reopen = {}, createEditor = { context -> EditorView(context).also { editor = it } })
         val oneDrive = testOneDrive(dir)
-        val picker = Picker(navigation) { oneDrive }
+        val picker = testPicker(navigation, documents, oneDrive)
         compose.setContent { MaterialTheme { RuneScreens(navigation, documents, Closing(documents), picker, oneDrive, actions) } }
     }
 

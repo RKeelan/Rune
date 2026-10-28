@@ -53,8 +53,8 @@ import java.util.concurrent.ThreadFactory
 
 /**
  * Rune's file picker against the fake Graph: its top level, folders listed and entered, the last folder entered, a folder that is
- * slow to list, unreachable, deleted, or reached without a sign-in, a file tapped, which opens in the dev flavour, and a new file
- * made in a folder, there or from Home's New. After every test, the log holds no token and no URL.
+ * slow to list, unreachable, deleted, or reached without a sign-in, a file tapped, which opens, and a new file made in a folder,
+ * there or from Home's New. After every test, the log holds no token and no URL.
  */
 @RunWith(RobolectricTestRunner::class)
 // Robolectric puts Conscrypt first among the security providers, and the JDK refuses to load a cipher from it.
@@ -85,14 +85,13 @@ class PickerTest {
     private lateinit var notes: String
     private lateinit var projects: String
 
-    /** The threads that open documents and work on their files, when a test opens files on threads as the app does. */
+    /** The threads that open documents and work on their files, as the app's do. */
     private val pools = CopyOnWriteArrayList<CountingPool>()
     private val releases = ArrayList<CountDownLatch>()
 
     @Before
     fun setUp() {
         dir = folder.newFolder()
-        documents = testDocuments(dir)
         val root = fake.rootId
         readme = fake.addFile(root, "README.md", ByteArray(86))
         fake.addFolder(root, "Archive")
@@ -125,27 +124,19 @@ class PickerTest {
 
     private fun signedOut(calls: Executor = InlineExecutor()) = testOneDrive(dir, fake.endpoints, key, calls = calls)
 
-    /**
-     * Shows the screens over [account]. With [opensFiles], as in the dev flavour, a file tapped opens, on threads of its own, as the
-     * app opens files; otherwise it says that Rune cannot open it, as in the prod flavour.
-     */
-    private fun show(account: OneDriveAccount, opensFiles: Boolean = false) {
+    /** Shows the screens over [account]. A file tapped opens, on threads of its own, as the app opens files. */
+    private fun show(account: OneDriveAccount) {
         oneDrive = account
-        val opener =
-            if (opensFiles) {
-                val daemons = ThreadFactory { task -> Thread(task).apply { isDaemon = true } }
-                val opens = CountingPool.cached(daemons).also { pools += it }
-                val host =
-                    DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), opens) {
-                        CountingPool.single(daemons).also { pools += it }
-                    }
-                documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
-                Picker.FileOpener(documents) { item, chain ->
-                    OneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), { oneDrive.graph }, host::journalDirectory)
-                }
-            } else {
-                null
+        val daemons = ThreadFactory { task -> Thread(task).apply { isDaemon = true } }
+        val opens = CountingPool.cached(daemons).also { pools += it }
+        val host =
+            DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), opens) {
+                CountingPool.single(daemons).also { pools += it }
             }
+        documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        val opener = Picker.FileOpener(documents) { item, chain ->
+            OneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), { oneDrive.graph }, host::journalDirectory)
+        }
         picker = Picker(navigation, opener) { oneDrive }
         val actions = ScreenActions(
             openOnPhone = { phone++ },
@@ -387,7 +378,7 @@ class PickerTest {
 
     @Test
     fun `a file tapped opens in the editor, with Home below it, so that Back goes Home`() {
-        show(signedIn(), opensFiles = true)
+        show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
         tap("Notes")
@@ -406,7 +397,7 @@ class PickerTest {
 
     @Test
     fun `a file slow to open says so, after a second with Cancel, which stops waiting for it`() {
-        show(signedIn(), opensFiles = true)
+        show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
         tap("Notes")
@@ -430,7 +421,7 @@ class PickerTest {
 
     @Test
     fun `a file that can't be opened says why under the title, and its folder is listed again`() {
-        show(signedIn(), opensFiles = true)
+        show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
         fake.delete(readme)
@@ -442,30 +433,12 @@ class PickerTest {
         assertTrue(documents.open.isEmpty())
     }
 
-    @Test
-    fun `only the dev flavour opens files in OneDrive`() {
-        assertTrue(Picker.opensFiles("dev"))
-        assertFalse(Picker.opensFiles("prod"))
-    }
-
-    @Test
-    fun `an empty folder says so, and without opening files, a file says Rune can't open it yet`() {
-        show(signedIn())
-        compose.onNodeWithTag("open").performClick()
-        tap("OneDrive")
-        tap("README.md")
-        subtitle(Picker.OPENS_LATER)
-        tap("Archive")
-        subtitle("OneDrive › Archive")
-        compose.onNodeWithTag("note").assertTextEquals("Archive is empty.")
-    }
-
     /** The requests that made a file, as `createEmptyFile` does. */
     private fun creations() = fake.graphRequests.filter { it.method == "PUT" && it.path.endsWith(":/content") }
 
-    /** Opens the picker at Notes, in the dev flavour unless [opensFiles] is false, and opens the field that names a new file. */
-    private fun naming(calls: Executor = InlineExecutor(), opensFiles: Boolean = true) {
-        show(signedIn(calls), opensFiles)
+    /** Opens the picker at Notes, and opens the field that names a new file. */
+    private fun naming(calls: Executor = InlineExecutor()) {
+        show(signedIn(calls))
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
         if (calls is QueuedExecutor) onUi(calls::runAll)
@@ -495,19 +468,6 @@ class PickerTest {
         compose.onNodeWithTag("name-field").assertDoesNotExist()
         compose.onNodeWithTag("new-file").assertTextEquals("New file here")
         subtitle("OneDrive › Notes")
-    }
-
-    @Test
-    fun `only where the picker opens files does a folder make them`() {
-        show(signedIn())
-        compose.onNodeWithTag("open").performClick()
-        tap("OneDrive")
-        compose.onNodeWithTag("new-file").assertDoesNotExist()
-        back()
-        back()
-        compose.onNodeWithTag("new").performClick()
-        assertEquals("Home's New starts the system's picker", 1, news)
-        assertEquals(listOf(Screen.Home), navigation.stack)
     }
 
     @Test
@@ -600,7 +560,7 @@ class PickerTest {
 
     @Test
     fun `Home's New opens the picker at the last folder entered with the field open, or else at its top level, titled New file`() {
-        show(signedIn(), opensFiles = true)
+        show(signedIn())
         compose.onNodeWithTag("new").performClick()
         title("New file")
         compose.onNodeWithTag("picker-phone").performClick()

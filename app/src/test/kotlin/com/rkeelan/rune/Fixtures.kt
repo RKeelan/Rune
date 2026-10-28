@@ -229,3 +229,7 @@ fun testOneDrive(
     files = InlineExecutor(),
     calls = calls,
 )
+
+/** Rune's file picker over [navigation] and [oneDrive], for a test that never taps a file in OneDrive: one tapped fails it. */
+fun testPicker(navigation: Navigation, documents: Documents, oneDrive: OneDriveAccount) =
+    Picker(navigation, Picker.FileOpener(documents) { item, _ -> throw AssertionError("${item.name} was tapped") }) { oneDrive }

@@ -28,16 +28,15 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  * starts, with the folders on the way to it behind it, each listed when Back reaches it if its listing is not kept.
  *
  * A file tapped in a folder opens with [opener], and its editor appears, with Home below it, once its first page has been read;
- * meanwhile [waiting] says which it is, as for a folder. Without [opener], as in the prod flavour until saving to OneDrive has been
- * tried on the phone, a file says that Rune cannot open it.
+ * meanwhile [waiting] says which it is, as for a folder.
  *
- * With [opener], each folder can also make a new, empty file, named in a field in place of its bar ([naming]), which opens once
- * made, as a tapped file does. Home's New shows the picker for that ([new]): at the last folder entered, with the field open.
+ * Each folder can also make a new, empty file, named in a field in place of its bar ([naming]), which opens once made, as a tapped
+ * file does. Home's New shows the picker for that ([new]): at the last folder entered, with the field open.
  *
  * Its state is read and changed on the main thread.
  */
 @Stable
-class Picker(private val navigation: Navigation, private val opener: FileOpener? = null, private val account: () -> OneDriveAccount) {
+class Picker(private val navigation: Navigation, private val opener: FileOpener, private val account: () -> OneDriveAccount) {
     /**
      * A folder being listed, a file being opened, or a file being made, before it is shown: [name] and [key] are the folder's or the
      * file's, [from] was on top when it was tapped, [since] is a [SystemClock.elapsedRealtime], and [cancel] stops waiting for it.
@@ -64,9 +63,6 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
     // The sign-in, and the generation of its kept listings, that refreshes and waiting belong to.
     private var seen: OneDriveAccount? = null
     private var seenGeneration = 0
-
-    /** Whether the picker makes files in OneDrive, as it does wherever it opens them. */
-    val createsFiles: Boolean get() = opener != null
 
     /** Whether the picker was shown by Home's New, so that its top level is titled New file and This phone makes a file. */
     var forNew: Boolean by mutableStateOf(false)
@@ -103,7 +99,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
                 navigation.open(listOf(Screen.Picker) + folders, from = Screen.Home)
                 val top = (navigation.current as? Screen.Folder)?.takeIf { it in folders } ?: return@load
                 refresh(top)
-                if (forNew && createsFiles && account.signedIn) naming = top
+                if (forNew && account.signedIn) naming = top
             }
         }
     }
@@ -149,21 +145,15 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
     /**
      * Opens [item], a file tapped in [screen], and once its first page has been read, shows its editor with Home below it, so that
      * Back goes Home. A file that cannot be opened says why under the title, and its folder is listed again, in case it is gone.
-     * Without [opener], this says only that Rune cannot open it.
      */
     fun tapFile(screen: Screen.Folder, item: ListedItem) {
         current()
         stop()
-        val opener = opener
-        if (opener == null) {
-            message = screen to OPENS_LATER
-            return
-        }
-        openFile(opener, screen, item)
+        openFile(screen, item)
     }
 
     /** Opens [item], a file in [screen]'s folder, as [tapFile] does. */
-    private fun openFile(opener: FileOpener, screen: Screen.Folder, item: ListedItem) {
+    private fun openFile(screen: Screen.Folder, item: ListedItem) {
         val file = opener.fileOf(item, screen.chain)
         val documents = opener.documents
         val waiting = Waiting(item.name, file.key, screen, SystemClock.elapsedRealtime()) { documents.cancelOpening(file.key) }
@@ -185,7 +175,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
 
     /** Puts the field that names a new file in [screen]'s bar, in place of New file here. */
     fun startNaming(screen: Screen.Folder) {
-        if (!createsFiles || navigation.current != screen) return
+        if (navigation.current != screen) return
         message = null
         naming = screen
     }
@@ -203,7 +193,6 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
      */
     fun create(screen: Screen.Folder, name: String) {
         val account = current()
-        val opener = opener ?: return
         if (naming != screen || navigation.current != screen || waiting != null) return
         val wanted = name.trim()
         val folder = screen.folder
@@ -248,7 +237,6 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
                 refresh(screen)
                 val item = created.value
                 openFile(
-                    opener,
                     screen,
                     ListedItem(item.name, item.ref.driveId, item.ref.itemId, isFolder = false, item.stamp.size ?: 0, item.stamp.lastModified),
                 )
@@ -382,8 +370,6 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
     }
 
     companion object {
-        const val OPENS_LATER = "Rune can't open files in OneDrive yet"
-
         /** What the field that names a new file holds when it opens, with its stem selected. */
         const val UNTITLED = "Untitled.md"
 
@@ -395,9 +381,6 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener?
 
         // Graph's code for a name already taken in a folder, as its 409 gives it.
         private const val NAME_TAKEN = "nameAlreadyExists"
-
-        /** Whether the picker opens files in OneDrive: only in the dev flavour, until saving to OneDrive has been tried on the phone. */
-        fun opensFiles(flavour: String = BuildConfig.FLAVOR): Boolean = flavour == "dev"
 
         /** The way to the folder at the end of [chain] from the drive's root, as the picker and the recent files show it: "OneDrive › Notes". */
         fun pathOf(chain: List<FolderStep>): String = chain.joinToString(" › ") { it.name }

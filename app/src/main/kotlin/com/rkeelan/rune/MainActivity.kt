@@ -47,12 +47,7 @@ class MainActivity : ComponentActivity() {
         val recreated = saved?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
         closing = Closing(documents)
-        val opener =
-            if (Picker.opensFiles()) {
-                Picker.FileOpener(documents) { item, chain -> app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain)) }
-            } else {
-                null
-            }
+        val opener = Picker.FileOpener(documents) { item, chain -> app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain)) }
         picker = Picker(navigation, opener) { app.oneDrive }
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
         val actions =

@@ -99,7 +99,7 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
  * name, unless something more pressing is said there. Without a sign-in it shows the listing it has kept, if any, with Sign in
  * in the bar, and once a sign-in succeeds it is listed again. Tapping a folder calls [onFolder], and tapping a file [onFile].
  *
- * Where the picker makes files, the bar holds New file here, which puts a field that names a new file in the bar, with Create (see
+ * With a sign-in, the bar holds New file here, which puts a field that names a new file in the bar, with Create (see
  * [Picker.create]). It is disabled while the folder cannot be listed for want of a network.
  */
 @Composable
@@ -163,7 +163,7 @@ fun FolderScreen(
 
                 naming -> NameField(picker, screen, refused = picker.messageFor(screen) != null)
 
-                picker.createsFiles -> FilledTonalButton(
+                else -> FilledTonalButton(
                     onClick = { picker.startNaming(screen) },
                     enabled = refresh != Picker.Refresh.OFFLINE,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new-file"),
