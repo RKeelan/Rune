@@ -24,7 +24,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -262,30 +261,28 @@ private fun PickerLayout(
     bar: @Composable RowScope.() -> Unit,
     list: LazyListScope.() -> Unit,
 ) {
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.screenPadding(typing)) {
-            ScreenTop(title, subtitle, onBack)
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), content = list)
-            Row(
-                Modifier.fillMaxWidth().height(72.dp).padding(12.dp).testTag("picker-bar"),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val waiting = picker.waiting
-                if (waiting != null && waited != null && waited >= OFFER_CANCEL_MILLIS) {
-                    Text(
-                        "${if (waiting.creating) "Creating" else "Opening"} ${waiting.name}… ${formatWait(waited)}",
-                        Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    FilledTonalButton(onClick = picker::cancel, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel-opening")) {
-                        Text("Cancel")
-                    }
-                } else {
-                    bar()
+    Column(Modifier.fillMaxSize().screenPadding(typing)) {
+        ScreenTop(title, subtitle, onBack)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), content = list)
+        Row(
+            Modifier.fillMaxWidth().height(72.dp).padding(12.dp).testTag("picker-bar"),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val waiting = picker.waiting
+            if (waiting != null && waited != null && waited >= OFFER_CANCEL_MILLIS) {
+                Text(
+                    "${if (waiting.creating) "Creating" else "Opening"} ${waiting.name}… ${formatWait(waited)}",
+                    Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                FilledTonalButton(onClick = picker::cancel, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel-opening")) {
+                    Text("Cancel")
                 }
+            } else {
+                bar()
             }
         }
     }
@@ -298,7 +295,7 @@ private fun PickerRow(icon: ImageVector, name: String, detail: String, tag: Stri
         Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .background(if (waiting) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f) else Color.Transparent)
+            .background(if (waiting) LocalRuneColours.current.shade else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .testTag(tag),

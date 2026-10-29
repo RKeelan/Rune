@@ -15,10 +15,12 @@ import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OneDriveFile
 import com.rkeelan.rune.documents.RecentFile
 import com.rkeelan.rune.documents.Recents
+import com.rkeelan.rune.editor.EditorFaces
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.KeystoreTokenKey
 import com.rkeelan.rune.onedrive.OneDriveAccount
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -62,6 +64,10 @@ class RuneApplication : Application() {
     /** Where open documents keep their journals and the private copies saving makes. */
     val privateDir: File get() = File(filesDir, "documents")
 
+    // The editor's faces, and the size of text they were made for, which follows the font scale.
+    private var editorFaces: EditorFaces? = null
+    private var editorFacesSize = 0f
+
     override fun onCreate() {
         super.onCreate()
         // The dev flavour's SlowProvider runs in a process of its own, which must leave the documents' storage alone.
@@ -80,6 +86,21 @@ class RuneApplication : Application() {
         listingThreads = Executors.newCachedThreadPool { Thread(it, "onedrive-list-${listed.incrementAndGet()}").apply { isDaemon = true } }
         account = oneDriveAt(null)
         runeLog("application created (+${sinceProcessStart()} ms)")
+    }
+
+    /** The faces the editor sets text in, for text of [size] sp scaled by the font scale; the system's if the app's fonts fail to load. */
+    fun editorFaces(size: Float): EditorFaces {
+        editorFaces?.let { if (size == editorFacesSize) return it }
+        val faces =
+            try {
+                bundledEditorFaces(assets, size)
+            } catch (e: IOException) {
+                runeLog("the editor's fonts did not load: $e")
+                EditorFaces.SYSTEM
+            }
+        editorFaces = faces
+        editorFacesSize = size
+        return faces
     }
 
     /**

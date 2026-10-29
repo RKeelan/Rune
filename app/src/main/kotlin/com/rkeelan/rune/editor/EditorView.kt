@@ -11,16 +11,18 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Typeface
+import android.os.Build
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.Selection
+import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextWatcher
+import android.text.style.LineHeightSpan
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.ActionMode
@@ -56,10 +58,14 @@ import java.text.BreakIterator
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 private const val NEWLINE = '\n'.code.toByte()
 
 private const val DIGITS = "0123456789"
+
+/** The size of the editor's text, in sp: Material 3's Body Large, as `design.md` requires. */
+const val EDITOR_TEXT_SP = 16f
 
 /**
  * The most bytes Copy and Cut put on the clipboard. Android hands the clipboard's text to the system in one Binder transaction,
@@ -103,38 +109,69 @@ private class LayoutKey(val text: String, val spans: IntArray?) {
     override fun hashCode() = text.hashCode() * 31 + spans.contentHashCode()
 }
 
-/** The colours the editor draws in, from the app's Material theme. */
+/** The colours the editor draws in, from the app's theme. It draws no background: the window's, the paper, shows through it. */
 data class EditorColours(
     val text: Int,
-    val background: Int,
     val caret: Int,
     val selection: Int,
     val handle: Int,
     val scrollbar: Int,
     val lineNumber: Int,
+    val marginRule: Int,
     val highlight: HighlightColours,
 )
+
+/**
+ * Sets every row of the text it spans [height] pixels high, whatever the faces within it, with [ascent] and [descent], the base
+ * face's, centred in the row.
+ */
+private class RowHeight(val height: Int, ascent: Int, descent: Int) : LineHeightSpan {
+    private val top = ascent - (height - (descent - ascent)) / 2
+    private val bottom = top + height
+
+    /** The same, as the metrics of a row of empty text, which StaticLayout lays out without asking this span. */
+    val metrics =
+        Paint.FontMetrics().also {
+            it.top = top.toFloat()
+            it.ascent = top.toFloat()
+            it.descent = bottom.toFloat()
+            it.bottom = bottom.toFloat()
+        }
+
+    override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, lineHeight: Int, fm: Paint.FontMetricsInt) {
+        fm.top = top
+        fm.ascent = top
+        fm.descent = bottom
+        fm.bottom = bottom
+    }
+}
 
 /**
  * A text editor for documents of any size. It lays out only the blocks on screen, keeps its scroll position as a [ScrollAnchor]
  * rather than a pixel offset from the top, draws what the page cache holds while the pages it lacks are read in the background,
  * numbers the lines in a gutter at its left once the line breaks before them are known, and gives the keyboard a window of text
- * around the cursor instead of the whole document.
+ * around the cursor instead of the whole document. It sets the text in [faces].
  */
-class EditorView(context: Context) :
+class EditorView
+@JvmOverloads
+constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTEM) :
     View(context),
     DocumentListener {
     private val metrics = resources.displayMetrics
     private fun dp(value: Float) = value * metrics.density
 
+    private fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, metrics)
+
     private val textPaint =
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.MONOSPACE
-            // Material 3's Body Large.
-            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, metrics)
+            typeface = faces.face(code = true, bold = false, italic = false)
+            textSize = sp(EDITOR_TEXT_SP)
             color = Color.BLACK
         }
-    private var rowHeight = textPaint.getFontMetricsInt(null)
+    private var rows = rowsFor(code = true)
+
+    /** How high each row of text is. */
+    internal val rowHeight: Int get() = rows.height
     private val padding = dp(12f).toInt()
     private val scrollbarWidth = dp(4f)
     private val scrollbarDragWidth = dp(8f)
@@ -146,18 +183,25 @@ class EditorView(context: Context) :
     private val selectionPaint = Paint()
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scrollbarPaint = Paint()
-    private var backgroundColour = Color.WHITE
     private val selectionPath = Path()
 
-    // The gutter of line numbers, at the left of the text, in the text's font and size, with the numbers' right edges aligned.
+    // The gutter of line numbers, at the left of the text, in the text's font and size, with the numbers' right edges aligned and
+    // every digit as wide as the others.
     private val numberPaint =
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = textPaint.textSize
             textAlign = Paint.Align.RIGHT
+            fontFeatureSettings = "'tnum', 'lnum'"
         }
     private var lineNumberColour = Color.GRAY
     private var digitWidth = 0f
-    private val gutterGap = dp(12f)
+
+    // Between the numbers and the text, holding the margin rule: two lines, the first [ruleOffset] after the numbers' right edge.
+    private val gutterGap = dp(16f)
+    private val ruleOffset = dp(5f).roundToInt()
+    private val ruleWidth = dp(1f).roundToInt().coerceAtLeast(1)
+    private val ruleSpacing = dp(2f).roundToInt()
+    private val rulePaint = Paint()
     private val numberChars = CharArray(20)
 
     /** How many digits wide the gutter is, or 0 with no document shown or no line numbers. */
@@ -178,7 +222,7 @@ class EditorView(context: Context) :
     private val imm = context.getSystemService(InputMethodManager::class.java)
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
     private val layoutCache = LruCache<LayoutKey, StaticLayout>(256)
-    private val styles = TokenStyles(textPaint.textSize)
+    private val styles = TokenStyles(textPaint.textSize, faces)
     private val scanBuffer = ByteArray(4096)
 
     // The version whose highlighting was last asked for, or null to ask again, and how far the view has scrolled since.
@@ -281,8 +325,9 @@ class EditorView(context: Context) :
         // The selection a notice from Copy was about is the previous view's.
         refusedSelection = null
         document?.clearNotice()
-        textPaint.typeface = if (document?.monospace == false) Typeface.DEFAULT else Typeface.MONOSPACE
-        rowHeight = textPaint.getFontMetricsInt(null)
+        val code = document?.monospace != false
+        textPaint.typeface = faces.face(code, bold = false, italic = false)
+        rows = rowsFor(code)
         numberPaint.typeface = textPaint.typeface
         digitWidth = (0..9).maxOf { numberPaint.measureText(DIGITS, it, it + 1) }
         sizeGutter()
@@ -329,14 +374,23 @@ class EditorView(context: Context) :
         gutterExact = lineCount != null
     }
 
+    /**
+     * The rows the text is set in, in [textPaint]'s face: 24 sp high for Markdown and MDX, whose prose holds code a little smaller,
+     * and 22 sp for every other file, all in [code]'s face, so that a row is the same height whatever its spans hold.
+     */
+    private fun rowsFor(code: Boolean): RowHeight {
+        val metrics = textPaint.fontMetricsInt
+        return RowHeight(sp(if (code) 22f else 24f).roundToInt(), metrics.ascent, metrics.descent)
+    }
+
     fun setColours(colours: EditorColours) {
         textPaint.color = colours.text
-        backgroundColour = colours.background
         caretPaint.color = colours.caret
         selectionPaint.color = colours.selection
         handlePaint.color = colours.handle
         scrollbarPaint.color = colours.scrollbar
         lineNumberColour = colours.lineNumber
+        rulePaint.color = colours.marginRule
         styles.colours = colours.highlight
         invalidate()
     }
@@ -414,10 +468,19 @@ class EditorView(context: Context) :
     private fun layoutFor(text: String, spans: IntArray?): StaticLayout {
         val key = LayoutKey(text, spans)
         return layoutCache.get(key) ?: StaticLayout.Builder
-            .obtain(styles.styled(text, spans), 0, text.length, textPaint, textWidth)
+            .obtain(inRows(styles.styled(text, spans)), 0, text.length, textPaint, textWidth)
             .setIncludePad(false)
+            // An empty row takes no span, so it is given the rows' metrics this way. Android 14 has no way to, and lays it out at the
+            // face's own height.
+            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) setMinimumFontMetrics(rows.metrics) }
             .build()
             .also { layoutCache.put(key, it) }
+    }
+
+    /** [text] set in [rows]. */
+    private fun inRows(text: SpannableString): SpannableString {
+        if (text.isNotEmpty()) text.setSpan(rows, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        return text
     }
 
     private fun makeBlock(start: Long, end: Long, bytes: ByteArray, from: Int, to: Int, newline: Boolean, startsLine: Boolean): Block {
@@ -837,8 +900,8 @@ class EditorView(context: Context) :
     override fun onDraw(canvas: Canvas) {
         // Compose's host does not clip this view, so a block partly above the top would paint over the screen's other content.
         canvas.clipRect(0, 0, width, height)
-        canvas.drawColor(backgroundColour)
         if (document == null) return
+        drawMarginRule(canvas)
         val selMin = minOf(selectionStart, selectionEnd)
         val selMax = maxOf(selectionStart, selectionEnd)
         // The line numbers, while they are known, with the cursor's line in the text's colour while it has focus.
@@ -874,6 +937,16 @@ class EditorView(context: Context) :
             y += block.height
         }
         drawScrollbar(canvas)
+    }
+
+    /** Two vertical lines between the line numbers and the text, the full height of the view, which stay as the text scrolls. */
+    private fun drawMarginRule(canvas: Canvas) {
+        if (gutterDigits == 0) return
+        var left = (padding + gutterDigits * digitWidth).roundToInt() + ruleOffset
+        repeat(2) {
+            canvas.drawRect(left.toFloat(), 0f, (left + ruleWidth).toFloat(), height.toFloat(), rulePaint)
+            left += ruleWidth + ruleSpacing
+        }
     }
 
     private fun drawHandle(canvas: Canvas, block: Block, offset: Long) {
@@ -1647,6 +1720,14 @@ class EditorView(context: Context) :
 
     /** The text of each block on screen, top to bottom, with the highlighting it was laid out with, for tests. */
     internal val textsOnScreen: List<CharSequence> get() = blocks.map { it.layout.text }
+
+    /** How high each row on screen is, top to bottom, for tests. */
+    internal val rowHeightsOnScreen: List<Int> get() = blocks.flatMap { b ->
+        (0 until b.layout.lineCount).map {
+            b.layout.getLineBottom(it) -
+                b.layout.getLineTop(it)
+        }
+    }
 
     /** The bytes of the row at the top of the view, for tests. */
     internal val topRow: LongRange?

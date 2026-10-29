@@ -1,13 +1,12 @@
 package com.rkeelan.rune.editor
 
-import android.graphics.Typeface
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.MetricAffectingSpan
 import com.rkeelan.rune.core.highlight.TokenType
 
-/** The colours highlighting draws in, from the app's Material theme. */
+/** The colours highlighting draws in, from the app's theme. */
 data class HighlightColours(
     /** Headings and their `#` marks. */
     val heading: Int,
@@ -24,12 +23,12 @@ data class HighlightColours(
 )
 
 /**
- * How the editor draws each kind of highlighted span: its colour, its weight and slant, and whether it is set in the monospaced
- * font within Markdown's proportional one, at [MONOSPACE_SCALE] of [textSize], the proportional text's size, at which the two
- * look the same size. This is the one place that maps tokens to styles. A span reads its colour from [colours] as it draws, so a
- * change of theme needs no new layout.
+ * How the editor draws each kind of highlighted span: its colour, its weight and slant, and whether it is set in the code's face
+ * within Markdown's prose, at [MONOSPACE_SCALE] of [textSize], the prose's size, at which the two look the same size. Faces come
+ * from [faces]. This is the one place that maps tokens to styles. A span reads its colour from [colours] as it draws, so a change
+ * of theme needs no new layout.
  */
-class TokenStyles(private val textSize: Float) {
+class TokenStyles(private val textSize: Float, private val faces: EditorFaces) {
     /** The colours to draw in; until they are set, spans keep the text's colour. */
     var colours: HighlightColours? = null
 
@@ -64,10 +63,10 @@ class TokenStyles(private val textSize: Float) {
         Colour.MUTED -> muted
     }
 
-    /** [text] with [spans], triples of char start, end, and [TokenType] ordinal, applied in order; [text] itself if there are none. */
-    fun styled(text: String, spans: IntArray?): CharSequence {
-        if (spans == null || spans.isEmpty()) return text
+    /** [text] with [spans], triples of char start, end, and [TokenType] ordinal, applied in order. */
+    fun styled(text: String, spans: IntArray?): SpannableString {
         val styled = SpannableString(text)
+        if (spans == null) return styled
         for (i in 0 until spans.size / 3) {
             styled.setSpan(TokenSpan(styles[spans[i * 3 + 2]]), spans[i * 3], spans[i * 3 + 1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
@@ -85,25 +84,15 @@ class TokenStyles(private val textSize: Float) {
         }
 
         private fun applyFont(paint: TextPaint) {
-            val old = paint.typeface ?: Typeface.DEFAULT
-            val bold = old.isBold || style.bold
-            val italic = old.isItalic || style.italic
-            val want =
-                when {
-                    bold && italic -> Typeface.BOLD_ITALIC
-                    bold -> Typeface.BOLD
-                    italic -> Typeface.ITALIC
-                    else -> Typeface.NORMAL
-                }
-            val base = if (style.monospace) Typeface.MONOSPACE else old
-            val typeface = if (base === old && want == old.style) old else Typeface.create(base, want)
-            paint.typeface = typeface
+            val old = paint.typeface
+            paint.typeface = faces.face(
+                code = style.monospace || faces.isCode(old),
+                bold = style.bold || faces.isBold(old),
+                italic = style.italic || faces.isItalic(old),
+            )
             // Set rather than scaled, so that monospaced spans nested in one another, such as a fence's language in its line, are
             // the same size.
             if (style.monospace) paint.textSize = textSize * MONOSPACE_SCALE
-            // As StyleSpan does, for a font without a bold or italic face.
-            if (bold && !typeface.isBold) paint.isFakeBoldText = true
-            if (italic && !typeface.isItalic) paint.textSkewX = -0.25f
         }
     }
 

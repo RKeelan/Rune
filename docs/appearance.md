@@ -1,15 +1,15 @@
 # Rune's appearance
 
-Rune's look is Cloth and Paper: the text sits on cream paper, and the controls the thumb uses sit on oxblood bookcloth stamped in gold, after the launcher icon's oxblood, gold, and cream. This document specifies it as tokens, foundations, and components, so that implementing it is a matter of mapping them onto Compose's `MaterialTheme` and the editor view's paints.
+Rune's look is Cloth and Paper: the text sits on cream paper, and the controls the thumb uses sit on oxblood cloth stamped in gold, after the launcher icon's oxblood, gold, and cream. This document specifies it as tokens, foundations, and components, so that implementing it is a matter of mapping them onto Compose's `MaterialTheme` and the editor view's paints.
 
-Rune does not draw this look yet: it still uses Material 3's dynamic colours and Roboto.
+Rune draws the paper and not yet the cloth: its bars and buttons are still Material 3's.
 
 The rules about appearance that concern behaviour rather than the look, such as the size of text, the size of touch targets, nothing moving as state changes, and the font following the file type, are in the Appearance section of [`design.md`](design.md).
 
 ## Principles
 
 * Paper is for reading and writing, and cloth for pressing. The text, the lists, and the top of each screen are paper; the bars at the bottom, where the thumb works, are cloth, and everything on them is stamped in gold.
-* The document reads at least as well as it would in a plain editor. Textures are faint enough to stop being noticed after a minute of reading, and nothing decorative crosses the text.
+* The document reads at least as well as it would in a plain editor: it sits on flat paper, and nothing decorative crosses the text.
 * Depth appears only where it explains something: a press sinks into the cloth, a menu lies above the page, and a swiped row lifts off the cloth beneath it.
 * Nothing animates. Every state is drawn in its final form in a single frame.
 * The two themes share the binding and differ in the paper. The light theme is cream paper printed in ink; the dark theme is black paper written in cream and gold. The cloth, its gold, and its stamping are the same in both.
@@ -20,7 +20,7 @@ The rules about appearance that concern behaviour rather than the look, such as 
 
 Colours are tokens named by their role. Most are roles of Material 3's `ColorScheme`, so that the theme is a pair of `ColorScheme`s passed to `MaterialTheme`. The rest are Rune's own, for roles no Material role fits; they are provided beside the `ColorScheme`, for instance as a `RuneColours` class in a `CompositionLocal`, and the editor view's `EditorColours` and `HighlightColours` take their values from both.
 
-Each token gives its light value, then its dark value, with the contrast of the role on the ground it sits on. Contrast on the cloth is measured on the cloth as drawn, with its weave: first against the weave's average colour, then against its lightest twentieth of threads.
+Each token gives its light value, then its dark value, with the contrast of the role on the ground it sits on. Contrast on the cloth is measured against `cloth` itself, which is drawn flat.
 
 #### Paper and ink
 
@@ -40,10 +40,10 @@ Each token gives its light value, then its dark value, with the contrast of the 
 
 These are the same in both themes.
 
-* `cloth`, which is also `primaryContainer`, `secondaryContainer`, and `errorContainer`: oxblood bookcloth, #730603. Material components that fill with a container colour, such as `FilledTonalButton` and the background of a swiped row, are therefore cloth.
-* `gilt`, which is also `onPrimaryContainer`, `onSecondaryContainer`, and `onErrorContainer`: gold leaf, #D4A843, for whatever on the cloth can be pressed. 5.3:1, and 4.7:1 on the lightest threads.
-* `onCloth`: cream, #ECE4D2, for what a bar says as distinct from what it does, such as "Saving… 3 s". 9.3:1, and 8.1:1 on the lightest threads.
-* `burnished`: dusty rose, #B9877B, for a control on the cloth that cannot be used now. 3.8:1, and 3.3:1 on the lightest threads. It is only 1.4:1 from gilt in lightness, and is told from it by hue, rose rather than yellow, and by having half gilt's saturation.
+* `cloth`, which is also `primaryContainer`, `secondaryContainer`, and `errorContainer`: oxblood, #730603, drawn flat. Material components that fill with a container colour, such as `FilledTonalButton` and the background of a swiped row, are therefore cloth.
+* `gilt`, which is also `onPrimaryContainer`, `onSecondaryContainer`, and `onErrorContainer`: gold leaf, #D4A843, for whatever on the cloth can be pressed. 5.4:1.
+* `onCloth`: cream, #ECE4D2, for what a bar says as distinct from what it does, such as "Saving… 3 s". 9.4:1.
+* `burnished`: dusty rose, #B9877B, for a control on the cloth that cannot be used now. 3.9:1. It is only 1.4:1 from gilt in lightness, and is told from it by hue, rose rather than yellow, and by having half gilt's saturation.
 
 #### Marks in the text
 
@@ -60,7 +60,7 @@ These are Rune's own.
 
 The six colours of `HighlightColours` map onto the scheme: `heading` and `link` are `primary`, `code` is `tertiary`, `marker` and `markup` are `secondary`, and `muted` is `onSurfaceVariant`.
 
-`EditorColours` maps the same way: the text is `onSurface` on `surface`, with the paper's grain; the caret and handles are `primary`; the selection is `selection`; the scrollbar's thumb is `outline`; line numbers are `onSurfaceVariant`, and the number of the cursor's line `onSurface`; and the margin rule is `marginRule`.
+`EditorColours` maps the same way: the text is `onSurface` on `surface`; the caret and handles are `primary`; the selection is `selection`; the scrollbar's thumb is `outline`; line numbers are `onSurfaceVariant`, and the number of the cursor's line `onSurface`; and the margin rule is `marginRule`.
 
 ### Typography
 
@@ -112,15 +112,9 @@ Paper and cloth are flat. Nothing uses Material's tonal elevation, and the only 
 
 ### Materials
 
-The paper has a grain, drawn as a tiled bitmap behind every screen and behind the editor's text, which costs the editor one rectangle a frame.
+The paper is flat `surface`, with no texture. It is the window's background, so neither the screens nor the editor draw any of their own.
 
-* The tile is 220 dp square, of fractal noise in two octaves at a base frequency of 0.85 per dp. For a noise value n, a speck's opacity is 1.3n − 0.55, clamped to between 0 and 1 and scaled by 0.26, in light, and 1.3n − 0.58, clamped and scaled by 0.10, in dark. The specks are #52381F in light and #FFEDD9 in dark.
-
-The cloth is woven, drawn as one tiled bitmap 180 dp square, the length at which its parts all repeat.
-
-* The weft is a horizontal line 1 dp thick every 3 dp, in black at 14%, and the warp a vertical line 1 dp thick every 3 dp, in #FFCDB9 at 5.5%.
-* Over them lies a noise tile in two octaves, at a base frequency of 0.55 per dp across and 0.9 down, whose specks are #FFDBC7 at (1.4n − 0.62) × 0.16.
-* Its average colour is #720D0A. The contrasts given for the cloth are measured against that and against its lightest twentieth.
+The cloth is flat `cloth`, with no texture.
 
 Gold is applied by stamping.
 
@@ -139,7 +133,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Layout
 
 * The paper runs behind the status bar, whose icons are dark on the light paper and light on the dark. A bottom bar's cloth runs behind the navigation handle, which is light on it.
-* The top bar is 56 dp high. The editor's bottom bar is 56 dp high, and Home's and the picker's are 72 dp, holding 48 dp buttons 12 dp from the edges and from each other.
+* The top bar is 56 dp high, or taller if the font scale makes its title and subtitle need more. The editor's bottom bar is 56 dp high, and Home's and the picker's are 72 dp, holding 48 dp buttons 12 dp from the edges and from each other.
 * With line numbers on, 16 dp separate the gutter's numbers from the text, and hold the margin rule.
 
 ## Components
@@ -181,7 +175,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Text field
 
-* A text field is a paper label set into the cloth: `surface` with the paper's grain, with an inner shadow along its top, of black at 35% falling 1 dp and blurred over 2 dp, and a 1 dp light edge below it, of #FFD6BE at 17%.
+* A text field is a paper label set into the cloth: `surface`, with an inner shadow along its top, of black at 35% falling 1 dp and blurred over 2 dp, and a 1 dp light edge below it, of #FFD6BE at 17%.
 * In the dark theme the label also has a 1 dp border in `onSurfaceVariant`, at 4.0:1 on the cloth, since black paper is only 1.5:1 against it.
 * Its text is in `bodyLarge` and `onSurface`, 12 dp in from its start, with the caret in `primary` and selected text on `selection`. It is 40 dp high in the search bar and 48 dp in the bar that names a new file.
 * A name the field refuses gives it a 2 dp border in `error`, inside its edge.
@@ -199,7 +193,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Menus
 
-* A menu is `surfaceContainer` with the paper's grain, a 1 dp edge in `outlineVariant`, and a shadow. Its items are in `bodyLarge` and `onSurface`, each 48 dp high, and a pressed item is drawn on `shade`.
+* A menu is `surfaceContainer`, with a 1 dp edge in `outlineVariant` and a shadow. Its items are in `bodyLarge` and `onSurface`, each 48 dp high, and a pressed item is drawn on `shade`.
 
 ### Snackbar
 
@@ -207,11 +201,11 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Swiped row
 
-* A row swiped aside slides off the cloth beneath it: the background is `errorContainer`, with Close in `labelMedium` and `onErrorContainer`, 16 dp from the end. The row keeps its paper and grain, has the swiped row's shadow along its trailing edge, and carries its text with it, clipped at the edge of the screen.
+* A row swiped aside slides off the cloth beneath it: the background is `errorContainer`, with Close in `labelMedium` and `onErrorContainer`, 16 dp from the end. The row keeps its paper, has the swiped row's shadow along its trailing edge, and carries its text with it, clipped at the edge of the screen.
 
 ### The editor's text
 
-* The text is drawn on the paper, with its grain, in `onSurface`, in the faces and rows that Typography gives.
+* The text is drawn on the paper, in `onSurface`, in the faces and rows that Typography gives.
 * Headings keep the text's size, and are 600 in `heading`, with their `#` marks. Emphasis is italic, and strong emphasis 600.
 * Code spans and fenced code are in `code` and IBM Plex Mono. A fence's backtick lines are in `muted`, and its language name in `code`.
 * Links are in `link`, with their destinations in `muted`. List and quote markers are in `marker`; HTML and JSX tags, MDX's `import` and `export` lines, which are monospaced, and `{expressions}` are in `markup`.
@@ -234,7 +228,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ## Accessibility
 
 * Text has a contrast of at least 4.5:1 on its ground, and icons and other user interface, such as a button's border, the switch, and the scrollbar's thumb, at least 3:1. A disabled control is held to 3:1 too, so that a control that cannot be used now can still be found.
-* On the cloth, contrast is measured against the cloth as drawn, including its lightest threads, not against its flat colour.
+* On the cloth, contrast is measured against `cloth`, which is drawn flat.
 * A disabled control differs from a live one in hue, not only in lightness. A tone that clears 3:1 on the cloth is close to gilt in lightness, so `burnished` is rose where `gilt` is yellow.
 * File names keep 1, l, and I, and 0 and O, distinct: Source Serif 4 at 16 sp in rows, Crimson Pro at 600 and 21 sp in titles, and IBM Plex Mono. A face that replaces any of them must pass the same test with "Ch1-Seq1.mdx Il1 0O" at the size it is used.
 * Where two highlight colours are close, a second cue separates them: comments are italic, and headings bold.
@@ -245,7 +239,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 * Settings' Theme chooses the light theme, the dark theme, or System, the default, which follows the phone. The launcher icon, and its copy on the splash screen, follow the phone whatever Rune's setting, since Android draws them.
 * The light theme is cream paper printed in ink, with headings and links in oxblood. The dark theme is black paper written in cream, with headings and links in gold, and markers in a red lifted for the black paper, so that a long log reads in cream at 12.9:1 on warm black.
-* The cloth, its gold and cream, `burnished`, the stamping, and the cloth's weave are the same in both themes. The paper's grain is darker specks on the cream paper and lighter specks on the black.
+* The cloth, its gold and cream, `burnished`, and the stamping are the same in both themes.
 
 ## Code in fences (proposal)
 

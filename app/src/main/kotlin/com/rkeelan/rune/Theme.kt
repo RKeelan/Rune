@@ -1,0 +1,216 @@
+package com.rkeelan.rune
+
+import android.content.res.AssetManager
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTonalElevationEnabled
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+
+/*
+ * Rune's look, Cloth and Paper, as docs/appearance.md specifies it: a ColorScheme for each theme, the colours of Rune's own roles
+ * beside it, and the type scale in the fonts bundled in the APK's assets.
+ */
+
+private val Paper = Color(0xFFF2EBDC)
+private val Ink = Color(0xFF2A201B)
+private val Oxblood = Color(0xFF7F0000)
+private val BlackPaper = Color(0xFF1C1614)
+private val CreamInk = Color(0xFFE4DAC6)
+
+/** Gold leaf, which is also the dark theme's primary. */
+private val Gilt = Color(0xFFD4A843)
+
+/** Oxblood bookcloth, the same in both themes, which Material's container roles take, so that a container is cloth. */
+private val Cloth = Color(0xFF730603)
+
+private val LightColours =
+    lightColorScheme(
+        primary = Oxblood,
+        onPrimary = Paper,
+        primaryContainer = Cloth,
+        onPrimaryContainer = Gilt,
+        inversePrimary = Gilt,
+        secondary = Color(0xFF7A5612),
+        onSecondary = Paper,
+        secondaryContainer = Cloth,
+        onSecondaryContainer = Gilt,
+        tertiary = Color(0xFF2E4374),
+        onTertiary = Paper,
+        tertiaryContainer = Cloth,
+        onTertiaryContainer = Gilt,
+        background = Paper,
+        onBackground = Ink,
+        surface = Paper,
+        onSurface = Ink,
+        surfaceVariant = Color(0xFFF9F5EC),
+        onSurfaceVariant = Color(0xFF6B5D52),
+        // Nothing is tinted by its elevation.
+        surfaceTint = Paper,
+        inverseSurface = Ink,
+        inverseOnSurface = Color(0xFFECE4D2),
+        error = Color(0xFFA8301C),
+        onError = Paper,
+        errorContainer = Cloth,
+        onErrorContainer = Gilt,
+        outline = Color(0xFF8A7B6E),
+        outlineVariant = Color(0xFFDCD0BB),
+        scrim = Color.Black,
+        surfaceBright = Color(0xFFF9F5EC),
+        surfaceContainer = Color(0xFFF9F5EC),
+        surfaceContainerHigh = Color(0xFFF9F5EC),
+        surfaceContainerHighest = Color(0xFFF9F5EC),
+        surfaceContainerLow = Paper,
+        surfaceContainerLowest = Paper,
+        surfaceDim = Paper,
+    )
+
+private val DarkColours =
+    darkColorScheme(
+        primary = Gilt,
+        onPrimary = BlackPaper,
+        primaryContainer = Cloth,
+        onPrimaryContainer = Gilt,
+        inversePrimary = Oxblood,
+        secondary = Color(0xFFD98D7D),
+        onSecondary = BlackPaper,
+        secondaryContainer = Cloth,
+        onSecondaryContainer = Gilt,
+        tertiary = Color(0xFFA2B4DD),
+        onTertiary = BlackPaper,
+        tertiaryContainer = Cloth,
+        onTertiaryContainer = Gilt,
+        background = BlackPaper,
+        onBackground = CreamInk,
+        surface = BlackPaper,
+        onSurface = CreamInk,
+        surfaceVariant = Color(0xFF28201D),
+        onSurfaceVariant = Color(0xFFA29483),
+        surfaceTint = BlackPaper,
+        inverseSurface = CreamInk,
+        inverseOnSurface = Ink,
+        error = Color(0xFFEE8C72),
+        onError = BlackPaper,
+        errorContainer = Cloth,
+        onErrorContainer = Gilt,
+        outline = Color(0xFF7E7062),
+        outlineVariant = Color(0xFF3A302B),
+        scrim = Color.Black,
+        surfaceBright = Color(0xFF28201D),
+        surfaceContainer = Color(0xFF28201D),
+        surfaceContainerHigh = Color(0xFF28201D),
+        surfaceContainerHighest = Color(0xFF28201D),
+        surfaceContainerLow = BlackPaper,
+        surfaceContainerLowest = BlackPaper,
+        surfaceDim = BlackPaper,
+    )
+
+/** The colours of the roles no Material role fits, provided beside the [ColorScheme] as [LocalRuneColours]. */
+@Immutable
+class RuneColours(
+    /** The double rule beside the line numbers. */
+    val marginRule: Color,
+    /** The ground of selected text. */
+    val selection: Color,
+    /** The ground of a row that is pressed, or that is being opened or listed. */
+    val shade: Color,
+)
+
+private val LightRuneColours =
+    RuneColours(
+        marginRule = Oxblood.copy(alpha = 0.34f),
+        selection = Oxblood.copy(alpha = 0.22f),
+        shade = Ink.copy(alpha = 0.08f),
+    )
+
+private val DarkRuneColours =
+    RuneColours(
+        marginRule = Color(0xFFD98D7D).copy(alpha = 0.30f),
+        selection = Gilt.copy(alpha = 0.30f),
+        shade = CreamInk.copy(alpha = 0.08f),
+    )
+
+/** Rune's own colours for the theme shown; the light theme's outside [RuneTheme]. */
+val LocalRuneColours = staticCompositionLocalOf { LightRuneColours }
+
+/** Buttons, fields, menus, and the snackbar have corners of 2 dp. */
+private val RuneShapes = Shapes(extraSmall = RoundedCornerShape(2.dp))
+
+/**
+ * The type scale. Source Serif 4's optical size is set to the size of the text, so each size has a family of its own; Crimson Pro
+ * is used only at 600. Labels are set in capitals by the controls that show them, since a [TextStyle] cannot change case.
+ */
+private fun runeTypography(assets: AssetManager): Typography {
+    val crimson = FontFamily(Font(FontFiles.CRIMSON_PRO, assets, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))))
+
+    fun serif(size: TextUnit): FontFamily {
+        fun variation(style: FontStyle) = FontVariation.Settings(FontWeight.Normal, style, FontVariation.opticalSizing(size))
+        return FontFamily(
+            Font(FontFiles.SOURCE_SERIF, assets, FontWeight.Normal, FontStyle.Normal, variation(FontStyle.Normal)),
+            Font(FontFiles.SOURCE_SERIF_ITALIC, assets, FontWeight.Normal, FontStyle.Italic, variation(FontStyle.Italic)),
+        )
+    }
+
+    val base = TextStyle(lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None))
+
+    fun crimson(size: TextUnit, lineHeight: TextUnit, letterSpacing: TextUnit = TextUnit.Unspecified) =
+        base.copy(fontFamily = crimson, fontWeight = FontWeight.SemiBold, fontSize = size, lineHeight = lineHeight, letterSpacing = letterSpacing)
+
+    fun serif(size: TextUnit, lineHeight: TextUnit) =
+        base.copy(fontFamily = serif(size), fontWeight = FontWeight.Normal, fontSize = size, lineHeight = lineHeight)
+
+    return Typography(
+        titleLarge = crimson(27.sp, 30.sp),
+        titleMedium = crimson(21.sp, 25.sp),
+        bodyLarge = serif(16.sp, 22.sp),
+        bodyMedium = serif(14.sp, 20.sp),
+        bodySmall = serif(13.sp, 18.sp),
+        labelLarge = crimson(15.sp, 20.sp, 0.14.em),
+        labelMedium = crimson(14.sp, 18.sp, 0.12.em),
+        labelSmall = crimson(13.sp, 18.sp, 0.16.em),
+    )
+}
+
+/**
+ * Cloth and Paper, light or dark as Rune's Theme setting makes it, which follows the phone unless Light or Dark is chosen (see
+ * [Preferences.theme]). The paper is the window's background, which the screens draw on in ink.
+ */
+@Composable
+fun RuneTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val colours = if (dark) DarkColours else LightColours
+    val assets = LocalContext.current.assets
+    val typography = remember(assets) { runeTypography(assets) }
+    MaterialTheme(colorScheme = colours, typography = typography, shapes = RuneShapes) {
+        CompositionLocalProvider(
+            LocalRuneColours provides if (dark) DarkRuneColours else LightRuneColours,
+            LocalContentColor provides colours.onSurface,
+            // Paper and cloth are flat.
+            LocalTonalElevationEnabled provides false,
+            content = content,
+        )
+    }
+}

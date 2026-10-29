@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- The window behind the Compose content, light or dark to match it from the first frame. -->
-    <style name="Theme.Rune" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Rune" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+    </style>
 </resources>

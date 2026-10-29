@@ -18,7 +18,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +59,7 @@ fun EditorScreen(document: OpenDocument, lineNumbers: Boolean, createEditor: (Co
     var change by remember { mutableIntStateOf(0) }
     BackHandler(enabled = reviewing) { reviewing = false }
     val colours = MaterialTheme.colorScheme
+    val runeColours = LocalRuneColours.current
     val highlightColours =
         HighlightColours(
             heading = colours.primary.toArgb(),
@@ -72,98 +72,96 @@ fun EditorScreen(document: OpenDocument, lineNumbers: Boolean, createEditor: (Co
     val editorColours =
         EditorColours(
             text = colours.onSurface.toArgb(),
-            background = colours.surface.toArgb(),
             caret = colours.primary.toArgb(),
-            selection = colours.primary.copy(alpha = 0.3f).toArgb(),
+            selection = runeColours.selection.toArgb(),
             handle = colours.primary.toArgb(),
-            scrollbar = colours.onSurfaceVariant.copy(alpha = 0.5f).toArgb(),
+            scrollbar = colours.outline.toArgb(),
             lineNumber = colours.onSurfaceVariant.toArgb(),
+            marginRule = runeColours.marginRule.toArgb(),
             highlight = highlightColours,
         )
     // The editor's text is in its first frame, since the screen opens only once its first page has been read.
     ReportDrawn()
-    Surface(Modifier.fillMaxSize(), color = colours.surface) {
-        Column(Modifier.screenPadding(typing = true)) {
-            ScreenTop(document.name, subtitle = editorStatus(document), onBack = onBack)
-            AndroidView(
-                factory = { context -> createEditor(context).also { editor = it } },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                onRelease = { view ->
-                    view.context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
-                    view.show(null)
-                    onReleased(view)
-                },
-                update = { view ->
-                    view.setColours(editorColours)
-                    // Before the document is shown, so that it is laid out once, at the gutter's width.
-                    view.lineNumbers = lineNumbers
-                    view.show(document)
-                },
+    Column(Modifier.fillMaxSize().screenPadding(typing = true)) {
+        ScreenTop(document.name, subtitle = editorStatus(document), onBack = onBack)
+        AndroidView(
+            factory = { context -> createEditor(context).also { editor = it } },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            onRelease = { view ->
+                view.context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
+                view.show(null)
+                onReleased(view)
+            },
+            update = { view ->
+                view.setColours(editorColours)
+                // Before the document is shown, so that it is laid out once, at the gutter's width.
+                view.lineNumbers = lineNumbers
+                view.show(document)
+            },
+        )
+        val save = document.saveState
+        // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home.
+        val waited = waitedFor((save as? SaveState.Saving)?.since)
+        when {
+            save == SaveState.Conflict -> ConflictBar(
+                changedMessage(document),
+                onCancel = document::cancelSave,
+                onOverwrite = { document.save(overwrite = true) },
             )
-            val save = document.saveState
-            // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home.
-            val waited = waitedFor((save as? SaveState.Saving)?.since)
-            when {
-                save == SaveState.Conflict -> ConflictBar(
-                    changedMessage(document),
-                    onCancel = document::cancelSave,
-                    onOverwrite = { document.save(overwrite = true) },
-                )
 
-                save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
+            save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
 
-                save is SaveState.Saving && waited != null && waited >= OFFER_CANCEL_MILLIS -> SavingBar(save.fraction, waited, onCancel = document::cancelSave)
+            save is SaveState.Saving && waited != null && waited >= OFFER_CANCEL_MILLIS -> SavingBar(save.fraction, waited, onCancel = document::cancelSave)
 
-                reviewing -> {
-                    // Found again only when the version changes, as editing while reviewing can.
-                    val changes = remember(document.revision) { document.changes() }
-                    val shown = change.coerceIn(0, maxOf(0, changes.lastIndex))
-                    fun show(index: Int) {
-                        change = index
-                        changes.getOrNull(index)?.let { editor?.showSelected(it.offset, it.offset + it.length) }
-                    }
-                    ReviewBar(
-                        change = shown,
-                        count = changes.size,
-                        onPrevious = { show(shown - 1) },
-                        onNext = { show(shown + 1) },
-                        onDone = {
-                            document.markReviewed()
-                            reviewing = false
-                        },
-                    )
+            reviewing -> {
+                // Found again only when the version changes, as editing while reviewing can.
+                val changes = remember(document.revision) { document.changes() }
+                val shown = change.coerceIn(0, maxOf(0, changes.lastIndex))
+                fun show(index: Int) {
+                    change = index
+                    changes.getOrNull(index)?.let { editor?.showSelected(it.offset, it.offset + it.length) }
                 }
-
-                else -> EditorBar(
-                    canUndo = document.canUndo,
-                    canRedo = document.canRedo,
-                    canCopy = document.hasSelection,
-                    canSave = canSave(document),
-                    onUndo = {
-                        interactions.start("undo")
-                        editor?.undo()
-                    },
-                    onRedo = {
-                        interactions.start("redo")
-                        editor?.redo()
-                    },
-                    onCopy = { editor?.copy() },
-                    onPaste = {
-                        interactions.start("paste")
-                        editor?.paste()
-                    },
-                    onSave = document::save,
-                    onSelectAll = { editor?.selectAll() },
-                    onGoToStart = { editor?.goToStart() },
-                    onGoToEnd = { editor?.goToEnd() },
-                    canCheckEdits = document.suspect,
-                    onCheckEdits = {
-                        reviewing = true
-                        change = 0
-                        document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
+                ReviewBar(
+                    change = shown,
+                    count = changes.size,
+                    onPrevious = { show(shown - 1) },
+                    onNext = { show(shown + 1) },
+                    onDone = {
+                        document.markReviewed()
+                        reviewing = false
                     },
                 )
             }
+
+            else -> EditorBar(
+                canUndo = document.canUndo,
+                canRedo = document.canRedo,
+                canCopy = document.hasSelection,
+                canSave = canSave(document),
+                onUndo = {
+                    interactions.start("undo")
+                    editor?.undo()
+                },
+                onRedo = {
+                    interactions.start("redo")
+                    editor?.redo()
+                },
+                onCopy = { editor?.copy() },
+                onPaste = {
+                    interactions.start("paste")
+                    editor?.paste()
+                },
+                onSave = document::save,
+                onSelectAll = { editor?.selectAll() },
+                onGoToStart = { editor?.goToStart() },
+                onGoToEnd = { editor?.goToEnd() },
+                canCheckEdits = document.suspect,
+                onCheckEdits = {
+                    reviewing = true
+                    change = 0
+                    document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
+                },
+            )
         }
     }
 }
@@ -298,7 +296,11 @@ private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd:
 
 @Composable
 private fun MenuItem(text: String, tag: String, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(text) }, onClick = onClick, modifier = Modifier.focusProperties { canFocus = false }.testTag(tag))
+    DropdownMenuItem(
+        text = { Text(text, style = MaterialTheme.typography.bodyLarge) },
+        onClick = onClick,
+        modifier = Modifier.focusProperties { canFocus = false }.testTag(tag),
+    )
 }
 
 /**

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -45,7 +44,12 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.KeptJournal
@@ -189,99 +193,109 @@ fun HomeScreen(
     onCancelOpening: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.screenPadding()) {
-            Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Rune", style = MaterialTheme.typography.titleLarge)
-                    // Always present, so that nothing below moves when it says something.
-                    Text(
-                        status,
-                        Modifier.testTag("status"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                HomeMenu(onSettings)
+    Column(Modifier.fillMaxSize().screenPadding()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = TOP_HEIGHT).ruleBelow(MaterialTheme.colorScheme.outlineVariant).padding(start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Rune", style = MaterialTheme.typography.titleLarge)
+                // Always present, so that nothing below moves when it says something.
+                Text(
+                    status,
+                    Modifier.testTag("status"),
+                    style = subtitleStyle(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                if (open.isNotEmpty()) {
-                    item(key = "open-header", contentType = "header") { SectionHeader("Open") }
-                    items(open, key = { "open:" + it.key }, contentType = { "document" }) { document ->
-                        val state =
-                            when {
-                                document.isSaving -> "Saving…"
-                                document.suspect -> "Edits to check"
-                                document.dirty -> "Unsaved edits"
-                                else -> null
-                            }
-                        SwipeToClose(closable = !document.isSaving, onClose = { onClose(document) }, onRefused = { onCloseRefused(document) }) {
-                            FileRow(
-                                name = document.name,
-                                detail = listOfNotNull(document.location.ifEmpty { null }, state).joinToString(" · "),
-                                tag = "document",
-                                onClick = { onOpenDocument(document) },
-                            )
+            HomeMenu(onSettings)
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (open.isNotEmpty()) {
+                item(key = "open-header", contentType = "header") { SectionHeader("Open") }
+                items(open, key = { "open:" + it.key }, contentType = { "document" }) { document ->
+                    val state =
+                        when {
+                            document.isSaving -> "Saving…"
+                            document.suspect -> "Edits to check"
+                            document.dirty -> "Unsaved edits"
+                            else -> null
                         }
-                    }
-                }
-                if (recents.isNotEmpty()) {
-                    item(key = "recent-header", contentType = "header") { SectionHeader("Recent") }
-                    items(recents, key = { "recent:" + it.key }, contentType = { "recent" }) { recent ->
-                        FileRow(recent.name, recent.location, "recent", onClick = { onOpenRecent(recent) })
-                    }
-                }
-                if (open.isEmpty() && recents.isEmpty()) {
-                    item(key = "empty", contentType = "note") {
-                        Text(
-                            "Open a file, or make a new one.",
-                            Modifier.padding(16.dp).testTag("empty"),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // The state in italic and in primary, so that it stands apart from the folder.
+                    val detail =
+                        buildAnnotatedString {
+                            append(document.location)
+                            if (state != null) {
+                                if (document.location.isNotEmpty()) append(" · ")
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontStyle = FontStyle.Italic)) { append(state) }
+                            }
+                        }
+                    SwipeToClose(closable = !document.isSaving, onClose = { onClose(document) }, onRefused = { onCloseRefused(document) }) {
+                        FileRow(
+                            name = document.name,
+                            detail = detail,
+                            tag = "document",
+                            onClick = { onOpenDocument(document) },
                         )
                     }
                 }
             }
-            // Drawn whole, with no animation, as the screens are, and below the list rather than over it.
-            if (closed != null) {
-                Snackbar(
-                    modifier = Modifier.padding(horizontal = 12.dp).padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    action = {
-                        TextButton(
-                            onClick = onUndo,
-                            modifier = Modifier.testTag("undo"),
-                            colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
-                        ) {
-                            Text("Undo")
-                        }
-                    },
-                ) {
-                    Text(closed, Modifier.testTag("snackbar"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (recents.isNotEmpty()) {
+                item(key = "recent-header", contentType = "header") { SectionHeader("Recent") }
+                items(recents, key = { "recent:" + it.key }, contentType = { "recent" }) { recent ->
+                    FileRow(recent.name, AnnotatedString(recent.location), "recent", onClick = { onOpenRecent(recent) })
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // At the buttons' height, so that nothing above moves when it takes their place.
-                if (opening != null) {
+            if (open.isEmpty() && recents.isEmpty()) {
+                item(key = "empty", contentType = "note") {
                     Text(
-                        opening,
-                        Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        "Open a file, or make a new one.",
+                        Modifier.padding(16.dp).testTag("empty"),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    FilledTonalButton(onClick = onCancelOpening, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel-opening")) {
-                        Text("Cancel")
-                    }
-                } else {
-                    FilledTonalButton(onClick = onOpen, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open")) { Text("Open") }
-                    FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new")) { Text("New") }
                 }
+            }
+        }
+        // Drawn whole, with no animation, as the screens are, and below the list rather than over it.
+        if (closed != null) {
+            Snackbar(
+                modifier = Modifier.padding(horizontal = 12.dp).padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                action = {
+                    TextButton(
+                        onClick = onUndo,
+                        modifier = Modifier.testTag("undo"),
+                        colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+                    ) {
+                        Text("Undo")
+                    }
+                },
+            ) {
+                Text(closed, Modifier.testTag("snackbar"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // At the buttons' height, so that nothing above moves when it takes their place.
+            if (opening != null) {
+                Text(
+                    opening,
+                    Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                FilledTonalButton(onClick = onCancelOpening, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel-opening")) {
+                    Text("Cancel")
+                }
+            } else {
+                FilledTonalButton(onClick = onOpen, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open")) { Text("Open") }
+                FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new")) { Text("New") }
             }
         }
     }
@@ -297,7 +311,7 @@ private fun HomeMenu(onSettings: () -> Unit) {
         // A popup is a window of its own, outside the activity's content, so it needs its own test tags as resource ids.
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
             DropdownMenuItem(
-                text = { Text("Settings") },
+                text = { Text("Settings", style = MaterialTheme.typography.bodyLarge) },
                 onClick = {
                     open = false
                     onSettings()
@@ -310,16 +324,16 @@ private fun HomeMenu(onSettings: () -> Unit) {
 
 @Composable
 private fun SectionHeader(text: String) {
-    Text(
+    Capitals(
         text,
         Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.labelSmall,
+        colour = MaterialTheme.colorScheme.primary,
     )
 }
 
 @Composable
-private fun FileRow(name: String, detail: String, tag: String, onClick: () -> Unit) {
+private fun FileRow(name: String, detail: AnnotatedString, tag: String, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()

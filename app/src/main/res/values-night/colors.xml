@@ -3,4 +3,5 @@
     <color name="ic_launcher_background">#7F0000</color>
     <color name="ic_launcher_foreground">#D4A843</color>
     <color name="ic_launcher_accent">#ECE4D2</color>
+    <color name="paper">#1C1614</color>
 </resources>

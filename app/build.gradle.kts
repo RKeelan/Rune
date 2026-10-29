@@ -48,6 +48,11 @@ android {
         }
     }
 
+    androidResources {
+        // The fonts are mapped into memory from the APK as they load, which they can be only if stored uncompressed.
+        noCompress += "ttf"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

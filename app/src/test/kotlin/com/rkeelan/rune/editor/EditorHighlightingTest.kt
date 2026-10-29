@@ -2,6 +2,7 @@ package com.rkeelan.rune.editor
 
 import android.os.Looper
 import android.text.Spanned
+import android.text.style.CharacterStyle
 import android.view.KeyEvent
 import android.view.View
 import com.rkeelan.rune.documents.OpenDocument
@@ -62,7 +63,7 @@ class EditorHighlightingTest {
     private fun styled(view: EditorView, prefix: String): List<String> {
         val text = view.textsOnScreen.first { it.startsWith(prefix) }
         val spanned = text as? Spanned ?: return emptyList()
-        return spanned.getSpans(0, text.length, Any::class.java).map { text.substring(spanned.getSpanStart(it), spanned.getSpanEnd(it)) }
+        return spanned.getSpans(0, text.length, CharacterStyle::class.java).map { text.substring(spanned.getSpanStart(it), spanned.getSpanEnd(it)) }
     }
 
     /** Asserts that the highlighting followed the change just made, rather than being dropped while the highlighter catches up. */

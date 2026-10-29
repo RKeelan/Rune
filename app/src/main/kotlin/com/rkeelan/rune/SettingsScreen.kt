@@ -15,7 +15,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,13 +31,11 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  */
 @Composable
 fun SettingsScreen(oneDrive: OneDriveAccount, preferences: Preferences, onSignIn: () -> Unit, onBack: () -> Unit) {
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.screenPadding()) {
-            ScreenTop("Settings", subtitle = "Rune ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})", onBack = onBack)
-            LineNumbersRow(preferences)
-            ThemeRow(preferences)
-            OneDriveRow(oneDrive, onSignIn)
-        }
+    Column(Modifier.fillMaxSize().screenPadding()) {
+        ScreenTop("Settings", subtitle = "Rune ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})", onBack = onBack)
+        LineNumbersRow(preferences)
+        ThemeRow(preferences)
+        OneDriveRow(oneDrive, onSignIn)
     }
 }
 

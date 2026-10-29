@@ -17,6 +17,7 @@ import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.OpenAt
 import com.rkeelan.rune.documents.SafFile
+import com.rkeelan.rune.editor.EDITOR_TEXT_SP
 import com.rkeelan.rune.editor.EditorView
 
 class MainActivity : ComponentActivity() {
@@ -59,7 +60,7 @@ class MainActivity : ComponentActivity() {
                     open(fileFor(key), OpenAt.Start, fromHome = true)
                 },
                 createEditor = { context ->
-                    EditorView(context).apply {
+                    EditorView(context, app.editorFaces(EDITOR_TEXT_SP * context.resources.configuration.fontScale)).apply {
                         id = R.id.editor
                         windowPolicy = app.windowPolicy
                         app.editor = this

@@ -1,13 +1,12 @@
 package com.rkeelan.rune
 
 import android.os.SystemClock
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -15,8 +14,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,8 +22,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -52,14 +57,6 @@ internal fun waitedFor(since: Long?): Long? {
     return since?.let { (now - it).coerceAtLeast(0) }
 }
 
-/** Material 3 in the wallpaper's colours, light or dark to follow the system. */
-@Composable
-fun RuneTheme(content: @Composable () -> Unit) {
-    val context = LocalContext.current
-    val colours = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    MaterialTheme(colorScheme = colours, content = content)
-}
-
 /**
  * Pads a screen for the system bars and the display cutout, and for the keyboard only when [typing]. Only the editor, and a folder
  * whose bar names a new file, type, and the keyboard is never up on the screens they open from, so no screen opens above a closing
@@ -70,13 +67,35 @@ internal fun Modifier.screenPadding(typing: Boolean = false): Modifier {
     return if (typing) padded.imePadding() else padded
 }
 
+/** The height of the top of a screen, which grows with the font scale only when its title and the line under it need more. */
+internal val TOP_HEIGHT = 56.dp
+
+/** A 1 dp line of [colour] along the bottom, such as the rule under the top of a screen. */
+internal fun Modifier.ruleBelow(colour: Color): Modifier = drawBehind {
+    val width = 1.dp.toPx()
+    drawRect(colour, Offset(0f, size.height - width), Size(size.width, width))
+}
+
+/** The line under a screen's title, in italic. */
+@Composable
+internal fun subtitleStyle(): TextStyle = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic)
+
+/** [text] in capitals, as labels are set, whose semantics, which TalkBack reads, keep it as it is written. */
+@Composable
+internal fun Capitals(text: String, modifier: Modifier = Modifier, style: TextStyle, colour: Color = Color.Unspecified) {
+    Text(text.uppercase(), modifier.clearAndSetSemantics { this.text = AnnotatedString(text) }, color = colour, style = style, maxLines = 1)
+}
+
 /**
  * The top of a screen other than Home: a back arrow, the [title], and a [subtitle] line below it that is always there, so that
- * nothing below moves when it changes, with [trailing] content at the end.
+ * nothing below moves when it changes, with [trailing] content at the end, and a rule along its bottom.
  */
 @Composable
 fun ScreenTop(title: String, subtitle: String, onBack: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = TOP_HEIGHT).ruleBelow(MaterialTheme.colorScheme.outlineVariant),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         IconButton(onClick = onBack, modifier = Modifier.testTag("back")) {
             Icon(Icons.Back, contentDescription = "Back")
         }
@@ -85,7 +104,7 @@ fun ScreenTop(title: String, subtitle: String, onBack: () -> Unit, trailing: @Co
             Text(
                 subtitle,
                 Modifier.testTag("subtitle"),
-                style = MaterialTheme.typography.bodySmall,
+                style = subtitleStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

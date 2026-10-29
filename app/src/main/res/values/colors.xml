@@ -4,4 +4,6 @@
     <color name="ic_launcher_background">#ECE4D2</color>
     <color name="ic_launcher_foreground">#7F0000</color>
     <color name="ic_launcher_accent">#D4A843</color>
+    <!-- The paper, behind the window until the first frame and in the splash screen. values-night sets the black paper. -->
+    <color name="paper">#F2EBDC</color>
 </resources>
