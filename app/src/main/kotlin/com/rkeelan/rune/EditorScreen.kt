@@ -10,16 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,9 +28,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.PopupProperties
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.documents.formatWait
@@ -82,7 +76,8 @@ fun EditorScreen(document: OpenDocument, lineNumbers: Boolean, createEditor: (Co
         )
     // The editor's text is in its first frame, since the screen opens only once its first page has been read.
     ReportDrawn()
-    Column(Modifier.fillMaxSize().screenPadding(typing = true)) {
+    NavigationHandle(overCloth = true)
+    Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets(typing = true))) {
         ScreenTop(document.name, subtitle = editorStatus(document), onBack = onBack)
         AndroidView(
             factory = { context -> createEditor(context).also { editor = it } },
@@ -102,66 +97,72 @@ fun EditorScreen(document: OpenDocument, lineNumbers: Boolean, createEditor: (Co
         val save = document.saveState
         // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home.
         val waited = waitedFor((save as? SaveState.Saving)?.since)
-        when {
-            save == SaveState.Conflict -> ConflictBar(
-                changedMessage(document),
-                onCancel = document::cancelSave,
-                onOverwrite = { document.save(overwrite = true) },
-            )
+        ClothBar(EDITOR_BAR_HEIGHT) {
+            when {
+                save == SaveState.Conflict -> ConflictBar(
+                    changedMessage(document),
+                    onCancel = document::cancelSave,
+                    onOverwrite = { document.save(overwrite = true) },
+                )
 
-            save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
+                save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
 
-            save is SaveState.Saving && waited != null && waited >= OFFER_CANCEL_MILLIS -> SavingBar(save.fraction, waited, onCancel = document::cancelSave)
+                save is SaveState.Saving && waited != null && waited >= OFFER_CANCEL_MILLIS -> SavingBar(
+                    save.fraction,
+                    waited,
+                    onCancel = document::cancelSave,
+                )
 
-            reviewing -> {
-                // Found again only when the version changes, as editing while reviewing can.
-                val changes = remember(document.revision) { document.changes() }
-                val shown = change.coerceIn(0, maxOf(0, changes.lastIndex))
-                fun show(index: Int) {
-                    change = index
-                    changes.getOrNull(index)?.let { editor?.showSelected(it.offset, it.offset + it.length) }
+                reviewing -> {
+                    // Found again only when the version changes, as editing while reviewing can.
+                    val changes = remember(document.revision) { document.changes() }
+                    val shown = change.coerceIn(0, maxOf(0, changes.lastIndex))
+                    fun show(index: Int) {
+                        change = index
+                        changes.getOrNull(index)?.let { editor?.showSelected(it.offset, it.offset + it.length) }
+                    }
+                    ReviewBar(
+                        change = shown,
+                        count = changes.size,
+                        onPrevious = { show(shown - 1) },
+                        onNext = { show(shown + 1) },
+                        onDone = {
+                            document.markReviewed()
+                            reviewing = false
+                        },
+                    )
                 }
-                ReviewBar(
-                    change = shown,
-                    count = changes.size,
-                    onPrevious = { show(shown - 1) },
-                    onNext = { show(shown + 1) },
-                    onDone = {
-                        document.markReviewed()
-                        reviewing = false
+
+                else -> EditorBar(
+                    canUndo = document.canUndo,
+                    canRedo = document.canRedo,
+                    canCopy = document.hasSelection,
+                    canSave = canSave(document),
+                    onUndo = {
+                        interactions.start("undo")
+                        editor?.undo()
+                    },
+                    onRedo = {
+                        interactions.start("redo")
+                        editor?.redo()
+                    },
+                    onCopy = { editor?.copy() },
+                    onPaste = {
+                        interactions.start("paste")
+                        editor?.paste()
+                    },
+                    onSave = document::save,
+                    onSelectAll = { editor?.selectAll() },
+                    onGoToStart = { editor?.goToStart() },
+                    onGoToEnd = { editor?.goToEnd() },
+                    canCheckEdits = document.suspect,
+                    onCheckEdits = {
+                        reviewing = true
+                        change = 0
+                        document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
                     },
                 )
             }
-
-            else -> EditorBar(
-                canUndo = document.canUndo,
-                canRedo = document.canRedo,
-                canCopy = document.hasSelection,
-                canSave = canSave(document),
-                onUndo = {
-                    interactions.start("undo")
-                    editor?.undo()
-                },
-                onRedo = {
-                    interactions.start("redo")
-                    editor?.redo()
-                },
-                onCopy = { editor?.copy() },
-                onPaste = {
-                    interactions.start("paste")
-                    editor?.paste()
-                },
-                onSave = document::save,
-                onSelectAll = { editor?.selectAll() },
-                onGoToStart = { editor?.goToStart() },
-                onGoToEnd = { editor?.goToEnd() },
-                canCheckEdits = document.suspect,
-                onCheckEdits = {
-                    reviewing = true
-                    change = 0
-                    document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
-                },
-            )
         }
     }
 }
@@ -213,12 +214,9 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
     else -> "Counting lines"
 }
 
-/** The height of the bar and of whatever takes its place, so that the text above never moves as they change. */
-private val BAR_HEIGHT = 56.dp
-
 /**
- * Undo, Redo, Copy, Paste, Search, Save, and an overflow menu, as icons. None of them takes focus, so tapping one never closes the
- * keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always disabled.
+ * Undo, Redo, Copy, Paste, Search, Save, and an overflow menu, as stamped icons. None of them takes focus, so tapping one never closes
+ * the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always disabled.
  */
 @Composable
 fun EditorBar(
@@ -238,7 +236,7 @@ fun EditorBar(
     onCheckEdits: () -> Unit = {},
 ) {
     Row(
-        Modifier.fillMaxWidth().height(BAR_HEIGHT).testTag("bar"),
+        Modifier.fillMaxSize().testTag("bar"),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -254,9 +252,7 @@ fun EditorBar(
 
 @Composable
 private fun BarButton(icon: ImageVector, description: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.focusProperties { canFocus = false }.testTag(tag)) {
-        Icon(icon, contentDescription = description)
-    }
+    StampedIconButton(icon, description, enabled, onClick, Modifier.focusProperties { canFocus = false }.testTag(tag))
 }
 
 @Composable
@@ -265,12 +261,7 @@ private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd:
     Box {
         BarButton(Icons.More, "More", "menu", enabled = true) { open = true }
         // Not focusable, so that opening it does not take focus from the editor, which would close the keyboard.
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            properties = PopupProperties(focusable = false),
-            modifier = Modifier.semantics { testTagsAsResourceId = true },
-        ) {
+        Menu(expanded = open, onDismiss = { open = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }, focusable = false) {
             MenuItem("Select all", "menu-select-all") {
                 open = false
                 onSelectAll()
@@ -296,11 +287,7 @@ private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd:
 
 @Composable
 private fun MenuItem(text: String, tag: String, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(text, style = MaterialTheme.typography.bodyLarge) },
-        onClick = onClick,
-        modifier = Modifier.focusProperties { canFocus = false }.testTag(tag),
-    )
+    MenuItem(text, onClick, Modifier.focusProperties { canFocus = false }.testTag(tag))
 }
 
 /**
@@ -309,11 +296,17 @@ private fun MenuItem(text: String, tag: String, onClick: () -> Unit) {
  */
 @Composable
 private fun UncheckedBar(onCancel: () -> Unit, onSave: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Edits put back on a changed file", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = onCancel, modifier = Modifier.focusProperties { canFocus = false }.testTag("cancel-unchecked")) { Text("Cancel") }
-        TextButton(onClick = onSave, modifier = Modifier.focusProperties { canFocus = false }.testTag("save-anyway")) { Text("Save anyway") }
+    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarText("Edits put back on a changed file", Modifier.weight(1f))
+        BarTextButton("Cancel", onCancel, Modifier.focusProperties { canFocus = false }.testTag("cancel-unchecked"))
+        BarTextButton("Save anyway", onSave, Modifier.focusProperties { canFocus = false }.testTag("save-anyway"))
     }
+}
+
+/** What a bar says, on one line, or on [lines] where it needs them beside its buttons, cut short with an ellipsis. */
+@Composable
+private fun BarText(text: String, modifier: Modifier = Modifier, lines: Int = 1) {
+    Text(text, modifier, style = barTextStyle(), maxLines = lines, overflow = TextOverflow.Ellipsis)
 }
 
 /**
@@ -322,26 +315,22 @@ private fun UncheckedBar(onCancel: () -> Unit, onSave: () -> Unit) {
  */
 @Composable
 internal fun ReviewBar(change: Int, count: Int, onPrevious: () -> Unit, onNext: () -> Unit, onDone: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         val format = NumberFormat.getIntegerInstance()
-        Text(
-            if (count == 0) "No changes" else "Change ${format.format(change + 1)} of ${format.format(count)}",
-            Modifier.weight(1f).testTag("review"),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        BarText(if (count == 0) "No changes" else "Change ${format.format(change + 1)} of ${format.format(count)}", Modifier.weight(1f).testTag("review"))
         BarButton(Icons.Previous, "Previous change", "previous-change", enabled = change > 0, onClick = onPrevious)
         BarButton(Icons.Next, "Next change", "next-change", enabled = change < count - 1, onClick = onNext)
-        TextButton(onClick = onDone, modifier = Modifier.focusProperties { canFocus = false }.testTag("review-done")) { Text("Done") }
+        BarTextButton("Done", onDone, Modifier.focusProperties { canFocus = false }.testTag("review-done"))
     }
 }
 
 /** In place of the bar when saving found the file changed on disk or on OneDrive, as [message] says: Cancel, or Overwrite it. */
 @Composable
 private fun ConflictBar(message: String, onCancel: () -> Unit, onOverwrite: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(message, Modifier.weight(1f).testTag("conflict"), style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = onCancel, modifier = Modifier.focusProperties { canFocus = false }.testTag("cancel")) { Text("Cancel") }
-        TextButton(onClick = onOverwrite, modifier = Modifier.focusProperties { canFocus = false }.testTag("overwrite")) { Text("Overwrite") }
+    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarText(message, Modifier.weight(1f).testTag("conflict"), lines = 2)
+        BarTextButton("Cancel", onCancel, Modifier.focusProperties { canFocus = false }.testTag("cancel"))
+        BarTextButton("Overwrite", onOverwrite, Modifier.focusProperties { canFocus = false }.testTag("overwrite"))
     }
 }
 
@@ -351,13 +340,11 @@ private fun ConflictBar(message: String, onCancel: () -> Unit, onOverwrite: () -
  */
 @Composable
 internal fun SavingBar(fraction: Float, waited: Long, onCancel: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("Saving… ${formatWait(waited)}", Modifier.testTag("saving"), style = MaterialTheme.typography.bodyMedium)
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            BarText("Saving… ${formatWait(waited)}", Modifier.testTag("saving"))
+            SaveProgress(fraction, Modifier.padding(top = 8.dp))
         }
-        TextButton(onClick = onCancel, modifier = Modifier.padding(start = 8.dp).focusProperties { canFocus = false }.testTag("cancel-save")) {
-            Text("Cancel")
-        }
+        BarTextButton("Cancel", onCancel, Modifier.padding(start = 8.dp).focusProperties { canFocus = false }.testTag("cancel-save"))
     }
 }

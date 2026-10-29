@@ -1,21 +1,26 @@
 package com.rkeelan.rune
 
 import android.os.SystemClock
+import android.view.WindowInsetsController
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +31,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
@@ -58,13 +64,26 @@ internal fun waitedFor(since: Long?): Long? {
 }
 
 /**
- * Pads a screen for the system bars and the display cutout, and for the keyboard only when [typing]. Only the editor, and a folder
- * whose bar names a new file, type, and the keyboard is never up on the screens they open from, so no screen opens above a closing
- * keyboard and then grows downward.
+ * What a screen is padded by: the status bar and the display cutout, and the keyboard only when [typing]. Below, the screen's bar pads
+ * itself for the navigation bar, so that its cloth runs behind the navigation handle. Only the editor, and a folder whose bar names a
+ * new file, type, and the keyboard is never up on the screens they open from, so no screen opens above a closing keyboard and then
+ * grows downward.
  */
-internal fun Modifier.screenPadding(typing: Boolean = false): Modifier {
-    val padded = systemBarsPadding().displayCutoutPadding()
-    return if (typing) padded.imePadding() else padded
+@Composable
+internal fun screenInsets(typing: Boolean = false): WindowInsets {
+    val sides = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    return if (typing) sides.union(WindowInsets.ime) else sides
+}
+
+/** Draws the navigation handle light over a bar's cloth, if [overCloth], and otherwise as the paper behind it needs. */
+@Composable
+internal fun NavigationHandle(overCloth: Boolean) {
+    val view = LocalView.current
+    val light = !overCloth && !isSystemInDarkTheme()
+    SideEffect {
+        val flag = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        view.windowInsetsController?.setSystemBarsAppearance(if (light) flag else 0, flag)
+    }
 }
 
 /** The height of the top of a screen, which grows with the font scale only when its title and the line under it need more. */
@@ -96,9 +115,7 @@ fun ScreenTop(title: String, subtitle: String, onBack: () -> Unit, trailing: @Co
         Modifier.fillMaxWidth().heightIn(min = TOP_HEIGHT).ruleBelow(MaterialTheme.colorScheme.outlineVariant),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.testTag("back")) {
-            Icon(Icons.Back, contentDescription = "Back")
-        }
+        PaperIconButton(Icons.Back, "Back", onClick = onBack, modifier = Modifier.testTag("back"))
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(title, Modifier.testTag("title"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(

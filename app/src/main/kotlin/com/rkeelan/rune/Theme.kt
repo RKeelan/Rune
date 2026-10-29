@@ -1,6 +1,7 @@
 package com.rkeelan.rune
 
 import android.content.res.AssetManager
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -44,8 +45,8 @@ private val CreamInk = Color(0xFFE4DAC6)
 /** Gold leaf, which is also the dark theme's primary. */
 private val Gilt = Color(0xFFD4A843)
 
-/** Oxblood bookcloth, the same in both themes, which Material's container roles take, so that a container is cloth. */
-private val Cloth = Color(0xFF730603)
+/** The cloth, flat oxblood, the same in both themes, which Material's container roles take, so that a container is cloth. */
+internal val Cloth = Color(0xFF730603)
 
 private val LightColours =
     lightColorScheme(
@@ -131,26 +132,50 @@ private val DarkColours =
 /** The colours of the roles no Material role fits, provided beside the [ColorScheme] as [LocalRuneColours]. */
 @Immutable
 class RuneColours(
+    /** The cloth of the bars at the bottom, flat oxblood, the same in both themes, as are the four colours after it. */
+    val cloth: Color,
+    /** Gold leaf, for whatever on the cloth can be pressed. */
+    val gilt: Color,
+    /** Cream, for what a bar says as distinct from what it does. */
+    val onCloth: Color,
+    /** Dusty rose, for a control on the cloth that cannot be used now: rose where gilt is yellow, and half as saturated. */
+    val burnished: Color,
     /** The double rule beside the line numbers. */
     val marginRule: Color,
     /** The ground of selected text. */
     val selection: Color,
     /** The ground of a row that is pressed, or that is being opened or listed. */
     val shade: Color,
+    /** The colour shadows are drawn in. */
+    val shadow: Color,
+    /** The border of a text field set into the cloth, in the dark theme, whose black paper is only 1.5:1 against the cloth. */
+    val fieldBorder: Color,
 )
 
 private val LightRuneColours =
     RuneColours(
+        cloth = Cloth,
+        gilt = Gilt,
+        onCloth = Color(0xFFECE4D2),
+        burnished = Color(0xFFB9877B),
         marginRule = Oxblood.copy(alpha = 0.34f),
         selection = Oxblood.copy(alpha = 0.22f),
         shade = Ink.copy(alpha = 0.08f),
+        shadow = Color(0xFF28140A).copy(alpha = 0.24f),
+        fieldBorder = Color.Transparent,
     )
 
 private val DarkRuneColours =
     RuneColours(
+        cloth = Cloth,
+        gilt = Gilt,
+        onCloth = Color(0xFFECE4D2),
+        burnished = Color(0xFFB9877B),
         marginRule = Color(0xFFD98D7D).copy(alpha = 0.30f),
         selection = Gilt.copy(alpha = 0.30f),
         shade = CreamInk.copy(alpha = 0.08f),
+        shadow = Color.Black.copy(alpha = 0.50f),
+        fieldBorder = Color(0xFFA29483),
     )
 
 /** Rune's own colours for the theme shown; the light theme's outside [RuneTheme]. */
@@ -196,7 +221,8 @@ private fun runeTypography(assets: AssetManager): Typography {
 
 /**
  * Cloth and Paper, light or dark as Rune's Theme setting makes it, which follows the phone unless Light or Dark is chosen (see
- * [Preferences.theme]). The paper is the window's background, which the screens draw on in ink.
+ * [Preferences.theme]). The paper is the window's background, which the screens draw on in ink. What is pressed on the paper is drawn
+ * on shade, in place of Material's ripple.
  */
 @Composable
 fun RuneTheme(content: @Composable () -> Unit) {
@@ -205,12 +231,14 @@ fun RuneTheme(content: @Composable () -> Unit) {
     val assets = LocalContext.current.assets
     val typography = remember(assets) { runeTypography(assets) }
     MaterialTheme(colorScheme = colours, typography = typography, shapes = RuneShapes) {
-        CompositionLocalProvider(
-            LocalRuneColours provides if (dark) DarkRuneColours else LightRuneColours,
-            LocalContentColor provides colours.onSurface,
-            // Paper and cloth are flat.
-            LocalTonalElevationEnabled provides false,
-            content = content,
-        )
+        CompositionLocalProvider(LocalRuneColours provides if (dark) DarkRuneColours else LightRuneColours) {
+            CompositionLocalProvider(
+                LocalContentColor provides colours.onSurface,
+                LocalIndication provides shadePress(),
+                // Paper and cloth are flat.
+                LocalTonalElevationEnabled provides false,
+                content = content,
+            )
+        }
     }
 }

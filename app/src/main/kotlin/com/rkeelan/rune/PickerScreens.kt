@@ -11,21 +11,22 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,10 +35,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -45,6 +52,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.documents.formatWait
 import com.rkeelan.rune.onedrive.FolderStep
@@ -152,23 +160,16 @@ fun FolderScreen(
         typing = naming,
         bar = {
             when {
-                !oneDrive.signedIn -> FilledTonalButton(
-                    onClick = onSignIn,
-                    enabled = !oneDrive.signingIn,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sign-in"),
-                ) {
-                    Text("Sign in")
-                }
+                !oneDrive.signedIn -> ToolButton("Sign in", onSignIn, Modifier.weight(1f).testTag("sign-in"), enabled = !oneDrive.signingIn)
 
                 naming -> NameField(picker, screen, refused = picker.messageFor(screen) != null)
 
-                else -> FilledTonalButton(
+                else -> ToolButton(
+                    "New file here",
                     onClick = { picker.startNaming(screen) },
+                    modifier = Modifier.weight(1f).testTag("new-file"),
                     enabled = refresh != Picker.Refresh.OFFLINE,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new-file"),
-                ) {
-                    Text("New file here")
-                }
+                )
             }
         },
     ) {
@@ -204,7 +205,9 @@ private fun subtitle(picker: Picker, screen: Screen, usual: String, waited: Long
 
 /**
  * The field that names a new file, filled at first with [Picker.UNTITLED], its stem selected, and Create. The keyboard's Done
- * creates it too, and editing the name clears what the line under the title said of it, which [refused] marks it for.
+ * creates it too, and editing the name clears what the line under the title said of it, which [refused] marks it for, with a 2 dp
+ * border in error inside its edge. The field is a paper label set into the cloth: the paper, with an inner shadow along its top, and a
+ * light edge below it.
  */
 @Composable
 private fun RowScope.NameField(picker: Picker, screen: Screen.Folder, refused: Boolean) {
@@ -214,36 +217,45 @@ private fun RowScope.NameField(picker: Picker, screen: Screen.Folder, refused: B
     val focus = remember { FocusRequester() }
     LaunchedEffect(screen) { focus.requestFocus() }
     val colours = MaterialTheme.colorScheme
-    BasicTextField(
-        value = value,
-        onValueChange = { changed ->
-            if (changed.text != value.text) picker.clearMessage(screen)
-            value = changed
-        },
-        modifier = Modifier.weight(1f).fillMaxHeight().focusRequester(focus).testTag("name-field"),
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
-        cursorBrush = SolidColor(colours.primary),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { picker.create(screen, value.text) }),
-        decorationBox = { field ->
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .border(if (refused) 2.dp else 1.dp, if (refused) colours.error else colours.outline, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) { field() }
-        },
-    )
-    FilledTonalButton(
-        onClick = { picker.create(screen, value.text) },
-        enabled = picker.waiting == null,
-        modifier = Modifier.heightIn(min = 48.dp).testTag("create"),
-    ) {
-        Text("Create")
+    val runeColours = LocalRuneColours.current
+    val shape = MaterialTheme.shapes.extraSmall
+    CompositionLocalProvider(LocalTextSelectionColors provides TextSelectionColors(handleColor = colours.primary, backgroundColor = runeColours.selection)) {
+        BasicTextField(
+            value = value,
+            onValueChange = { changed ->
+                if (changed.text != value.text) picker.clearMessage(screen)
+                value = changed
+            },
+            modifier = Modifier.weight(1f).fillMaxHeight().focusRequester(focus).testTag("name-field"),
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
+            cursorBrush = SolidColor(colours.primary),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { picker.create(screen, value.text) }),
+            decorationBox = { field ->
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            // The light edge below the label, on the cloth.
+                            drawRect(FIELD_LIGHT_EDGE, Offset(0f, size.height), Size(size.width, 1.dp.toPx()))
+                        }.clip(shape)
+                        .background(colours.surface)
+                        .innerShadow(shape, FIELD_SHADOW)
+                        .border(1.dp, runeColours.fieldBorder, shape)
+                        .then(if (refused) Modifier.border(2.dp, colours.error, shape) else Modifier)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) { field() }
+            },
+        )
     }
+    ToolButton("Create", onClick = { picker.create(screen, value.text) }, modifier = Modifier.testTag("create"), enabled = picker.waiting == null)
 }
+
+/** A text field's inner shadow along its top, of black at 35% falling 1 dp and blurred over 2 dp, and the light edge below it. */
+private val FIELD_SHADOW = Shadow(radius = 2.dp, color = Color.Black.copy(alpha = 0.35f), offset = DpOffset(0.dp, 1.dp))
+private val FIELD_LIGHT_EDGE = Color(0xFFFFD6BE).copy(alpha = 0.17f)
 
 /**
  * A screen of the picker: the top, the list, and a bar of fixed height at the bottom, so that nothing moves when what it holds
@@ -261,28 +273,29 @@ private fun PickerLayout(
     bar: @Composable RowScope.() -> Unit,
     list: LazyListScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().screenPadding(typing)) {
+    NavigationHandle(overCloth = true)
+    Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets(typing))) {
         ScreenTop(title, subtitle, onBack)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), content = list)
-        Row(
-            Modifier.fillMaxWidth().height(72.dp).padding(12.dp).testTag("picker-bar"),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val waiting = picker.waiting
-            if (waiting != null && waited != null && waited >= OFFER_CANCEL_MILLIS) {
-                Text(
-                    "${if (waiting.creating) "Creating" else "Opening"} ${waiting.name}… ${formatWait(waited)}",
-                    Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                FilledTonalButton(onClick = picker::cancel, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel-opening")) {
-                    Text("Cancel")
+        ClothBar(BUTTON_BAR_HEIGHT) {
+            Row(
+                Modifier.fillMaxSize().padding(12.dp).testTag("picker-bar"),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val waiting = picker.waiting
+                if (waiting != null && waited != null && waited >= OFFER_CANCEL_MILLIS) {
+                    Text(
+                        "${if (waiting.creating) "Creating" else "Opening"} ${waiting.name}… ${formatWait(waited)}",
+                        Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
+                        style = barTextStyle(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ToolButton("Cancel", picker::cancel, Modifier.weight(1f).testTag("cancel-opening"))
+                } else {
+                    bar()
                 }
-            } else {
-                bar()
             }
         }
     }

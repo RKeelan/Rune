@@ -1,21 +1,17 @@
 package com.rkeelan.rune
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -31,7 +27,9 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  */
 @Composable
 fun SettingsScreen(oneDrive: OneDriveAccount, preferences: Preferences, onSignIn: () -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().screenPadding()) {
+    // Settings has no bar at the bottom, so the paper runs behind the navigation handle.
+    NavigationHandle(overCloth = false)
+    Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets()).navigationBarsPadding()) {
         ScreenTop("Settings", subtitle = "Rune ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})", onBack = onBack)
         LineNumbersRow(preferences)
         ThemeRow(preferences)
@@ -53,7 +51,21 @@ private fun LineNumbersRow(preferences: Preferences) {
     ) {
         Text("Line numbers", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         // The row takes the tap, so that the switch and its label are one target.
-        Switch(checked = preferences.lineNumbers, onCheckedChange = null)
+        val colours = MaterialTheme.colorScheme
+        val runeColours = LocalRuneColours.current
+        Switch(
+            checked = preferences.lineNumbers,
+            onCheckedChange = null,
+            colors =
+            SwitchDefaults.colors(
+                checkedTrackColor = runeColours.cloth,
+                checkedBorderColor = runeColours.cloth,
+                checkedThumbColor = runeColours.gilt,
+                uncheckedTrackColor = colours.surface,
+                uncheckedBorderColor = colours.outline,
+                uncheckedThumbColor = colours.outline,
+            ),
+        )
     }
 }
 
@@ -65,25 +77,14 @@ private fun LineNumbersRow(preferences: Preferences) {
 private fun ThemeRow(preferences: Preferences) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text("Theme", style = MaterialTheme.typography.bodyLarge)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            Theme.entries.forEachIndexed { index, theme ->
-                val chosen = preferences.theme == theme
-                SegmentedButton(
-                    selected = chosen,
-                    onClick = { preferences.theme = theme },
-                    shape = SegmentedButtonDefaults.itemShape(index, Theme.entries.size),
-                    modifier = Modifier.testTag("theme-${theme.name.lowercase()}"),
-                    // Every segment keeps room for the check, so that no label moves when it is chosen.
-                    icon = {
-                        Box(Modifier.size(SegmentedButtonDefaults.IconSize)) {
-                            if (chosen) Icon(Icons.Check, contentDescription = null)
-                        }
-                    },
-                ) {
-                    Text(theme.name)
-                }
-            }
-        }
+        SegmentedButtons(
+            Theme.entries,
+            chosen = preferences.theme,
+            label = { it.name },
+            onChoose = { preferences.theme = it },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            segment = { Modifier.testTag("theme-${it.name.lowercase()}") },
+        )
     }
 }
 
@@ -109,9 +110,9 @@ private fun OneDriveRow(oneDrive: OneDriveAccount, onSignIn: () -> Unit) {
                 )
             }
             if (oneDrive.signedIn && !oneDrive.signingIn) {
-                FilledTonalButton(onClick = oneDrive::signOut, modifier = Modifier.testTag("sign-out")) { Text("Sign out") }
+                ClothButton("Sign out", oneDrive::signOut, Modifier.testTag("sign-out"))
             } else {
-                FilledTonalButton(onClick = onSignIn, enabled = !oneDrive.signingIn, modifier = Modifier.testTag("sign-in")) { Text("Sign in") }
+                ClothButton("Sign in", onSignIn, Modifier.testTag("sign-in"), enabled = !oneDrive.signingIn)
             }
         }
         // Always there, so that nothing moves when it changes.

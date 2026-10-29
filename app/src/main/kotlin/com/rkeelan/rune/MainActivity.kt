@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import com.rkeelan.rune.core.graph.ItemRef
@@ -19,6 +21,14 @@ import com.rkeelan.rune.documents.OpenAt
 import com.rkeelan.rune.documents.SafFile
 import com.rkeelan.rune.editor.EDITOR_TEXT_SP
 import com.rkeelan.rune.editor.EditorView
+
+/**
+ * Animations take no time: Compose finishes each in the frame it starts, so that a menu, the switch's thumb, and a swiped row settling
+ * are drawn in their final state at once. Flings keep their own scale, and move as in any Android list.
+ */
+private object NoMotion : MotionDurationScale {
+    override val scaleFactor = 0f
+}
 
 class MainActivity : ComponentActivity() {
     private val app: RuneApplication get() = application as RuneApplication
@@ -69,7 +79,7 @@ class MainActivity : ComponentActivity() {
                 editorReleased = { view -> if (app.editor === view) app.editor = null },
                 signIn = { app.oneDrive.signIn(this) },
             )
-        setContent {
+        setContent(parent = window.decorView.createLifecycleAwareWindowRecomposer(NoMotion, lifecycle)) {
             RuneTheme {
                 // Test tags become resource ids in uiautomator dumps, which validation scripts read.
                 Box(Modifier.semantics { testTagsAsResourceId = true }) {

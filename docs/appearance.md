@@ -2,8 +2,6 @@
 
 Rune's look is Cloth and Paper: the text sits on cream paper, and the controls the thumb uses sit on oxblood cloth stamped in gold, after the launcher icon's oxblood, gold, and cream. This document specifies it as tokens, foundations, and components, so that implementing it is a matter of mapping them onto Compose's `MaterialTheme` and the editor view's paints.
 
-Rune draws the paper and not yet the cloth: its bars and buttons are still Material 3's.
-
 The rules about appearance that concern behaviour rather than the look, such as the size of text, the size of touch targets, nothing moving as state changes, and the font following the file type, are in the Appearance section of [`design.md`](design.md).
 
 ## Principles
@@ -126,13 +124,13 @@ Gold is applied by stamping.
 
 Screens replace one another in a single frame, as `design.md` requires, and nothing within a screen animates either.
 
-* Menus, the snackbar, the switch's thumb, and a segment's check appear in their final state at once. `DropdownMenu`'s and `Switch`'s animations are turned off.
+* Menus, the snackbar, the switch's thumb, and a segment's check appear in their final state at once. Menus, the snackbar, and segmented buttons are Rune's own, which do not animate, and Compose runs with an animation duration scale of 0, which finishes each animation in the frame it starts, the switch's thumb and a swiped row's settling among them.
 * A press shows at once, as Depth describes. A custom `Indication` takes the place of Material's ripple.
 * Scrolling and flinging move the text and the lists as in any Android list.
 
 ### Layout
 
-* The paper runs behind the status bar, whose icons are dark on the light paper and light on the dark. A bottom bar's cloth runs behind the navigation handle, which is light on it.
+* The paper runs behind the status bar, whose icons are dark on the light paper and light on the dark. A bottom bar's cloth runs behind the navigation handle, which is light on it. Settings has no bottom bar, so its paper runs behind the handle, which is dark on the light paper and light on the dark.
 * The top bar is 56 dp high, or taller if the font scale makes its title and subtitle need more. The editor's bottom bar is 56 dp high, and Home's and the picker's are 72 dp, holding 48 dp buttons 12 dp from the edges and from each other.
 * With line numbers on, 16 dp separate the gutter's numbers from the text, and hold the margin rule.
 
@@ -186,7 +184,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Segmented buttons
 
-* A segmented button is Material's `SingleChoiceSegmentedButtonRow`: segments side by side, one of them chosen, in a 1 dp border of `outline` that also divides them, at 3.4:1 and 3.7:1 on the paper. Settings' Theme is one, below its label and as wide as the row, so that labels in capitals have room.
+* A segmented button is Rune's own, drawn as its other buttons are: segments side by side, one of them chosen, in a 1 dp border of `outline` that also divides them, at 3.4:1 and 3.7:1 on the paper. Settings' Theme is one, below its label and as wide as the row, so that labels in capitals have room.
 * The chosen segment is a flat fill of `cloth`, with its label and a check stamped in `gilt`, at 5.4:1. The others are paper, with their labels in `onSurface`. Labels are in `labelLarge`. The row is 40 dp high, in 48 dp targets, with corners of 2 dp at its ends.
 * Every segment keeps room for the check, so that no label moves when it is chosen. The check is needed in the dark theme, where the cloth is only 1.5:1 against the paper.
 * A pressed segment sinks if it is cloth, and is drawn on `shade` if it is paper.
@@ -194,10 +192,11 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Menus
 
 * A menu is `surfaceContainer`, with a 1 dp edge in `outlineVariant` and a shadow. Its items are in `bodyLarge` and `onSurface`, each 48 dp high, and a pressed item is drawn on `shade`.
+* A menu lies below the button that opens it, or above it where there is no room below, as for the editor's bar, with its end at the button's end.
 
 ### Snackbar
 
-* The snackbar is `inverseSurface`, with a shadow, 8 dp above the bottom bar and 12 dp in from each side. Its message is in `bodyMedium` and `inverseOnSurface`, and its action a text button in `inversePrimary`.
+* The snackbar is `inverseSurface`, with a shadow, 8 dp above the bottom bar and 12 dp in from each side. Its message is in `bodyMedium` and `inverseOnSurface`, and its action a text button in `inversePrimary`, unstamped, which sinks when pressed as a button on the cloth does.
 
 ### Swiped row
 
@@ -224,6 +223,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * Selected text is drawn on `selection`. Each selection handle is a 2 dp stem 10 dp long below the row, ending in a 20 dp disc, in `primary`.
 * A search match is drawn on `match`, and the current match on `currentMatch`, with its text in `onCurrentMatch`.
 * The scrollbar's thumb is `outline`.
+* The floating toolbar that offers Cut, Copy, and Paste over a selection is the system's, drawn in the system's colours.
 
 ## Accessibility
 

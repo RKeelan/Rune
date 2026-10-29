@@ -13,23 +13,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -39,6 +31,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -50,6 +49,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.KeptJournal
@@ -193,7 +193,8 @@ fun HomeScreen(
     onCancelOpening: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().screenPadding()) {
+    NavigationHandle(overCloth = true)
+    Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets())) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = TOP_HEIGHT).ruleBelow(MaterialTheme.colorScheme.outlineVariant).padding(start = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -260,44 +261,57 @@ fun HomeScreen(
             }
         }
         // Drawn whole, with no animation, as the screens are, and below the list rather than over it.
-        if (closed != null) {
-            Snackbar(
-                modifier = Modifier.padding(horizontal = 12.dp).padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                action = {
-                    TextButton(
-                        onClick = onUndo,
-                        modifier = Modifier.testTag("undo"),
-                        colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
-                    ) {
-                        Text("Undo")
-                    }
-                },
+        if (closed != null) UndoSnackbar(closed, onUndo)
+        ClothBar(BUTTON_BAR_HEIGHT) {
+            Row(
+                Modifier.fillMaxSize().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(closed, Modifier.testTag("snackbar"), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // At the buttons' height, so that nothing above moves when it takes their place.
-            if (opening != null) {
-                Text(
-                    opening,
-                    Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                FilledTonalButton(onClick = onCancelOpening, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel-opening")) {
-                    Text("Cancel")
+                // At the buttons' height, so that nothing above moves when it takes their place.
+                if (opening != null) {
+                    Text(
+                        opening,
+                        Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
+                        style = barTextStyle(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ToolButton("Cancel", onCancelOpening, Modifier.weight(1f).testTag("cancel-opening"))
+                } else {
+                    ToolButton("Open", onOpen, Modifier.weight(1f).testTag("open"))
+                    ToolButton("New", onNew, Modifier.weight(1f).testTag("new"))
                 }
-            } else {
-                FilledTonalButton(onClick = onOpen, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open")) { Text("Open") }
-                FilledTonalButton(onClick = onNew, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new")) { Text("New") }
             }
         }
+    }
+}
+
+/** The snackbar that says a document was closed, as [message] does, and offers to undo it: 8 dp above the bar, with a shadow. */
+@Composable
+private fun UndoSnackbar(message: String, onUndo: () -> Unit) {
+    val colours = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.extraSmall
+    Row(
+        Modifier
+            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+            .fillMaxWidth()
+            .dropShadow(shape, Shadow(radius = 6.dp, color = LocalRuneColours.current.shadow, offset = DpOffset(0.dp, 2.dp)))
+            .background(colours.inverseSurface, shape)
+            .heightIn(min = 48.dp)
+            .padding(start = 16.dp, end = 4.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            message,
+            Modifier.weight(1f).padding(vertical = 14.dp).testTag("snackbar"),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colours.inverseOnSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        BarTextButton("Undo", onUndo, Modifier.testTag("undo"), colour = colours.inversePrimary, stamped = false)
     }
 }
 
@@ -305,13 +319,11 @@ fun HomeScreen(
 private fun HomeMenu(onSettings: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }, modifier = Modifier.testTag("menu")) {
-            Icon(Icons.More, contentDescription = "More")
-        }
+        PaperIconButton(Icons.More, "More", onClick = { open = true }, modifier = Modifier.testTag("menu"))
         // A popup is a window of its own, outside the activity's content, so it needs its own test tags as resource ids.
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
-            DropdownMenuItem(
-                text = { Text("Settings", style = MaterialTheme.typography.bodyLarge) },
+        Menu(expanded = open, onDismiss = { open = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
+            MenuItem(
+                "Settings",
                 onClick = {
                     open = false
                     onSettings()
@@ -356,8 +368,8 @@ private fun FileRow(name: String, detail: AnnotatedString, tag: String, onClick:
 }
 
 /**
- * An open document's row, which a swipe either way closes. While it is not [closable], a swipe leaves it where it is, and calls
- * [onRefused] instead.
+ * An open document's row, which a swipe either way closes, sliding off the cloth beneath it with its paper and text, and lifted at the
+ * edge it moves towards. While it is not [closable], a swipe leaves it where it is, and calls [onRefused] instead.
  */
 @Composable
 private fun SwipeToClose(closable: Boolean, onClose: () -> Unit, onRefused: () -> Unit, content: @Composable () -> Unit) {
@@ -368,15 +380,37 @@ private fun SwipeToClose(closable: Boolean, onClose: () -> Unit, onRefused: () -
         modifier = Modifier.draggable(rememberDraggableState {}, Orientation.Horizontal, enabled = !closable, onDragStopped = { onRefused() }),
         gesturesEnabled = closable,
         backgroundContent = {
-            Box(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 24.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Text("Close", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+            Box(Modifier.fillMaxSize().cloth().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterEnd) {
+                Capitals("Close", style = MaterialTheme.typography.labelMedium.stamped(), colour = MaterialTheme.colorScheme.onErrorContainer)
             }
         },
         onDismiss = { onClose() },
     ) {
-        Surface(color = MaterialTheme.colorScheme.background) { content() }
+        val shadow = LocalRuneColours.current.shadow
+        Surface(Modifier.liftedEdge({ state.requireOffset() }, shadow), color = MaterialTheme.colorScheme.background) { content() }
     }
 }
+
+/**
+ * The edge a swiped row lifts off the cloth by, on the side it has moved towards, while it is moved by [offset]: a 1 dp line of black
+ * at 12% along it, and on the cloth beyond it a shadow in [shadow], 3 dp across and blurred over 6 dp.
+ */
+private fun Modifier.liftedEdge(offset: () -> Float, shadow: Color): Modifier = drawWithContent {
+    drawContent()
+    val moved = offset()
+    if (moved != 0f) {
+        val line = 1.dp.toPx()
+        val reach = 9.dp.toPx()
+        // The row's edge on the side it has moved towards, and which way the cloth lies from it.
+        val edge = if (moved < 0) size.width else 0f
+        val out = if (moved < 0) 1f else -1f
+        drawRect(LIFTED_EDGE, Offset(if (moved < 0) edge - line else edge, 0f), Size(line, size.height))
+        drawRect(
+            Brush.horizontalGradient(listOf(shadow, Color.Transparent), startX = edge, endX = edge + out * reach),
+            Offset(minOf(edge, edge + out * reach), 0f),
+            Size(reach, size.height),
+        )
+    }
+}
+
+private val LIFTED_EDGE = Color.Black.copy(alpha = 0.12f)
