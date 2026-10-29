@@ -79,7 +79,7 @@ The type scale maps onto Material 3's `Typography`; roles not listed are unused.
 * `bodyLarge`: the names in list rows, menu items, a field's text, and Settings' rows. Source Serif 4 400, 16 sp on 22 sp.
 * `bodyMedium`: what a bar says, the snackbar's message, and Settings' OneDrive status. Source Serif 4 400, 14 sp on 20 sp.
 * `bodySmall`: the details in list rows, and, in italic, the subtitle under a title. Source Serif 4 400, 13 sp on 18 sp.
-* `labelLarge`: the labels of cloth buttons. Crimson Pro 600, 15 sp, in capitals spaced 0.14 em.
+* `labelLarge`: the labels of cloth buttons and of segmented buttons. Crimson Pro 600, 15 sp, in capitals spaced 0.14 em.
 * `labelMedium`: text buttons on a bar, the snackbar's action, and Close behind a swiped row. Crimson Pro 600, 14 sp, in capitals spaced 0.12 em.
 * `labelSmall`: section labels. Crimson Pro 600, 13 sp on 18 sp, in capitals spaced 0.16 em.
 
@@ -132,7 +132,7 @@ Gold is applied by stamping.
 
 Screens replace one another in a single frame, as `design.md` requires, and nothing within a screen animates either.
 
-* Menus, the snackbar, and the switch's thumb appear in their final state at once. `DropdownMenu`'s and `Switch`'s animations are turned off.
+* Menus, the snackbar, the switch's thumb, and a segment's check appear in their final state at once. `DropdownMenu`'s and `Switch`'s animations are turned off.
 * A press shows at once, as Depth describes. A custom `Indication` takes the place of Material's ripple.
 * Scrolling and flinging move the text and the lists as in any Android list.
 
@@ -190,6 +190,13 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 * The switch is Material's `Switch`. On, its track is `cloth` and its thumb `gilt`; off, its track is `surface`, with its border and thumb in `outline`. It moves from one to the other at once.
 
+### Segmented buttons
+
+* A segmented button is Material's `SingleChoiceSegmentedButtonRow`: segments side by side, one of them chosen, in a 1 dp border of `outline` that also divides them, at 3.4:1 and 3.7:1 on the paper. Settings' Theme is one, below its label and as wide as the row, so that labels in capitals have room.
+* The chosen segment is a flat fill of `cloth`, with its label and a check stamped in `gilt`, at 5.4:1. The others are paper, with their labels in `onSurface`. Labels are in `labelLarge`. The row is 40 dp high, in 48 dp targets, with corners of 2 dp at its ends.
+* Every segment keeps room for the check, so that no label moves when it is chosen. The check is needed in the dark theme, where the cloth is only 1.5:1 against the paper.
+* A pressed segment sinks if it is cloth, and is drawn on `shade` if it is paper.
+
 ### Menus
 
 * A menu is `surfaceContainer` with the paper's grain, a 1 dp edge in `outlineVariant`, and a shadow. Its items are in `bodyLarge` and `onSurface`, each 48 dp high, and a pressed item is drawn on `shade`.
@@ -236,7 +243,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ## Themes
 
-* Rune follows the system's light or dark setting.
+* Settings' Theme chooses the light theme, the dark theme, or System, the default, which follows the phone. The launcher icon, and its copy on the splash screen, follow the phone whatever Rune's setting, since Android draws them.
 * The light theme is cream paper printed in ink, with headings and links in oxblood. The dark theme is black paper written in cream, with headings and links in gold, and markers in a red lifted for the black paper, so that a long log reads in cream at 12.9:1 on warm black.
 * The cloth, its gold and cream, `burnished`, the stamping, and the cloth's weave are the same in both themes. The paper's grain is darker specks on the cream paper and lighter specks on the black.
 

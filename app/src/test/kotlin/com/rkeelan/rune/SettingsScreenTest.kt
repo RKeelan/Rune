@@ -4,11 +4,15 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.EncryptedTokenFile
@@ -28,7 +32,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import java.io.File
 
-/** Settings' OneDrive row: Sign in or Sign out as the sign-in stands, and why the last sign-in failed. */
+/**
+ * Settings: the Line numbers switch, the Theme segments, and the OneDrive row, with Sign in or Sign out as the sign-in stands, and
+ * why the last sign-in failed.
+ */
 @RunWith(RobolectricTestRunner::class)
 // Robolectric puts Conscrypt first among the security providers, and the JDK refuses to load a cipher from it.
 @ConscryptMode(ConscryptMode.Mode.OFF)
@@ -80,6 +87,30 @@ class SettingsScreenTest {
         compose.onNodeWithTag("line-numbers").performClick()
         compose.onNodeWithTag("line-numbers").assertIsOn()
         assertTrue(testPreferences(dir).lineNumbers)
+    }
+
+    @Test
+    fun `the theme follows the phone until a segment chooses another, which is kept and handed to Android`() {
+        val handed = mutableListOf<Theme>()
+        val preferences = testPreferences(dir) { handed += it }
+        show(testOneDrive(dir, endpoint.endpoints, key), preferences)
+        compose.onNodeWithTag("theme-system").assertIsSelected()
+        compose.onNodeWithTag("theme-dark").assertIsNotSelected().performClick()
+        compose.onNodeWithTag("theme-dark").assertIsSelected()
+        compose.onNodeWithTag("theme-system").assertIsNotSelected()
+        assertEquals(Theme.Dark, preferences.theme)
+        assertEquals("read again as the app starts", Theme.Dark, testPreferences(dir).theme)
+        assertEquals(listOf(Theme.System, Theme.Dark), handed)
+    }
+
+    @Test
+    fun `choosing a theme moves no label`() {
+        show(testOneDrive(dir, endpoint.endpoints, key))
+        fun labels() = Theme.entries.map { compose.onNodeWithText(it.name, useUnmergedTree = true).getBoundsInRoot() }
+        val before = labels()
+        compose.onNodeWithTag("theme-light").performClick()
+        compose.onNodeWithTag("theme-light").assertIsSelected()
+        assertEquals(before, labels())
     }
 
     @Test

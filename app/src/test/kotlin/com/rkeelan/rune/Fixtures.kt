@@ -155,8 +155,8 @@ class MemorySource(private val bytes: ByteArray) : ByteSource {
     }
 }
 
-/** The choices made in Settings, kept in [dir] and written on the calling thread. */
-fun testPreferences(dir: File) = Preferences(File(dir, "preferences.json"), InlineExecutor())
+/** The choices made in Settings, kept in [dir] and written on the calling thread, which hands the theme to [applyTheme]. */
+fun testPreferences(dir: File, applyTheme: (Theme) -> Unit = {}) = Preferences(File(dir, "preferences.json"), InlineExecutor(), applyTheme)
 
 /**
  * Documents whose files are in [dir], opened, copied, and saved on the calling thread, with what the main thread runs left to the

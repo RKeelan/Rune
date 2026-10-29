@@ -1,14 +1,20 @@
 package com.rkeelan.rune
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -20,13 +26,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.onedrive.OneDriveAccount
 
-/** Settings, which Home's overflow menu opens: which build this is, whether the editor numbers lines, and the sign-in to OneDrive. */
+/**
+ * Settings, which Home's overflow menu opens: which build this is, whether the editor numbers lines, Rune's theme, and the sign-in to
+ * OneDrive.
+ */
 @Composable
 fun SettingsScreen(oneDrive: OneDriveAccount, preferences: Preferences, onSignIn: () -> Unit, onBack: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.screenPadding()) {
             ScreenTop("Settings", subtitle = "Rune ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})", onBack = onBack)
             LineNumbersRow(preferences)
+            ThemeRow(preferences)
             OneDriveRow(oneDrive, onSignIn)
         }
     }
@@ -47,6 +57,36 @@ private fun LineNumbersRow(preferences: Preferences) {
         Text("Line numbers", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         // The row takes the tap, so that the switch and its label are one target.
         Switch(checked = preferences.lineNumbers, onCheckedChange = null)
+    }
+}
+
+/**
+ * Light, Dark, or System, as segments below the label, the width of the row, so that their labels have room. Choosing one recreates
+ * the activity in that theme (see [Preferences.theme]).
+ */
+@Composable
+private fun ThemeRow(preferences: Preferences) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("Theme", style = MaterialTheme.typography.bodyLarge)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Theme.entries.forEachIndexed { index, theme ->
+                val chosen = preferences.theme == theme
+                SegmentedButton(
+                    selected = chosen,
+                    onClick = { preferences.theme = theme },
+                    shape = SegmentedButtonDefaults.itemShape(index, Theme.entries.size),
+                    modifier = Modifier.testTag("theme-${theme.name.lowercase()}"),
+                    // Every segment keeps room for the check, so that no label moves when it is chosen.
+                    icon = {
+                        Box(Modifier.size(SegmentedButtonDefaults.IconSize)) {
+                            if (chosen) Icon(Icons.Check, contentDescription = null)
+                        }
+                    },
+                ) {
+                    Text(theme.name)
+                }
+            }
+        }
     }
 }
 

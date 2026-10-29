@@ -1,6 +1,7 @@
 package com.rkeelan.rune
 
 import android.app.Application
+import android.app.UiModeManager
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -69,7 +70,10 @@ class RuneApplication : Application() {
         val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
         host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
-        preferences = Preferences(File(filesDir, "preferences.json"), singleThread("preferences"))
+        val uiModes = getSystemService(UiModeManager::class.java)
+        preferences = Preferences(File(filesDir, "preferences.json"), singleThread("preferences")) { theme ->
+            uiModes.setApplicationNightMode(theme.nightMode)
+        }
         oneDriveThread = singleThread("onedrive")
         listingsThread = singleThread("onedrive-listings")
         val listed = AtomicInteger()
