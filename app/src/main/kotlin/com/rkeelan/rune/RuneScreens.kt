@@ -86,6 +86,14 @@ fun RuneScreens(
                         createEditor = actions.createEditor,
                         onReleased = actions.editorReleased,
                         onBack = { navigation.back(from = screen) },
+                        onClose = {
+                            // Home first, so that the editor is never composed for a document no longer listed. Two taps that
+                            // queue behind a slow frame close it once, and a save begun since the menu was drawn refuses it.
+                            if (navigation.current == screen && !document.isSaving) {
+                                navigation.keepBottom(1)
+                                closing.close(document)
+                            }
+                        },
                     )
                 }
             }

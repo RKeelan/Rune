@@ -24,6 +24,7 @@ import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.documents.RecoveredFile
 import com.rkeelan.rune.documents.SaveState
+import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.editor.EditorView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -162,7 +163,7 @@ class ScreensTest {
         compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onAllNodesWithTag("document").assertCountEquals(0)
-        compose.onNodeWithTag("snackbar").assertTextEquals("Closed notes.md")
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed notes.md and discarded its edits")
         compose.onNodeWithTag("recent").assertTextContains("notes.md", substring = true)
 
         compose.onNodeWithTag("undo").performClick()
@@ -263,6 +264,88 @@ class ScreensTest {
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
         compose.onNodeWithTag("undo").performClick()
         assertEquals(listOf(log), documents.open.toList())
+    }
+
+    @Test
+    fun `Close in the editor's menu goes Home and closes the document, and Undo brings it back where it was`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.position = EditorPosition.at(5)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-close").assertIsEnabled()
+        compose.onNodeWithTag("menu-close").performClick()
+        compose.waitForIdle()
+
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+        assertTrue(documents.isClosing(log))
+
+        compose.onNodeWithTag("undo").performClick()
+        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        assertSame(log, documents.find(log.key))
+        assertEquals("its position is kept", 5L, log.position.selectionStart)
+    }
+
+    @Test
+    fun `closing a document with unsaved edits says they were discarded, from the editor's menu and from a swipe alike`() {
+        val log = openFile(documents, dir, "Log.md")
+        val notes = openFile(documents, dir, "Notes.md")
+        compose.runOnUiThread {
+            for (document in listOf(log, notes)) {
+                document.document.replace(0, 0, "x".toByteArray(), 0)
+                document.onEdited(hasSelection = false)
+            }
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-close").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md and discarded its edits")
+
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Notes.md and discarded its edits")
+
+        compose.onNodeWithTag("undo").performClick()
+        assertEquals("x# Notes.md", String(notes.document.tree.bytes(0, 11)))
+    }
+
+    @Test
+    fun `Close in the editor's menu is disabled while the document is saving`() {
+        // The document's work on its file waits for the test to run it.
+        val fileThread = QueuedExecutor()
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { fileThread }
+        documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        closing = Closing(documents)
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+            log.save()
+        }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-close").assertExists().assertIsNotEnabled()
+        compose.onNodeWithTag("menu-close").performClick()
+        compose.waitForIdle()
+        assertEquals(Screen.Editor(log.key), navigation.current)
+        assertFalse(documents.isClosing(log))
+        assertNull(closing.closed)
+
+        // Each step of the save queues the next.
+        repeat(8) {
+            fileThread.runAll()
+            compose.waitForIdle()
+        }
+        assertEquals(SaveState.Idle, log.saveState)
+        compose.onNodeWithTag("menu-close").assertIsEnabled()
     }
 
     @Test
@@ -485,7 +568,7 @@ class ScreensTest {
         compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onAllNodesWithTag("document").assertCountEquals(0)
-        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md and discarded its edits")
     }
 
     @Test

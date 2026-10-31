@@ -415,14 +415,22 @@ internal fun Menu(
     }
 }
 
-/** An item in a [Menu]: [text] in ink, 48 dp high, drawn on shade while pressed. */
+/**
+ * An item in a [Menu]: [text] in ink, 48 dp high, drawn on shade while pressed. Disabled, it keeps its place and its text is in
+ * `outline`, which clears 3:1 on the menu's paper, so that it can still be found.
+ */
 @Composable
-internal fun MenuItem(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MenuItem(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val colours = MaterialTheme.colorScheme
     Box(
-        modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = if (enabled) colours.onSurface else colours.outline, maxLines = 1)
     }
 }
 

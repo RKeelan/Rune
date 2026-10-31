@@ -64,19 +64,21 @@ import kotlinx.coroutines.delay
 internal const val UNDO_MILLIS = 4_000L
 
 /**
- * The document closed last by a swipe on Home, which Undo can bring back until the offer expires or another is closed. Only then is
- * its file closed and its journal and private copies deleted.
+ * The document closed last, by a swipe on Home or by Close in its editor's menu, which Undo can bring back until the offer expires
+ * or another is closed. Only then is its file closed and its journal and private copies deleted.
  */
 @Stable
 class Closing(private val documents: Documents) {
-    class Closed(val document: ListedDocument, val index: Int)
+    /** [document], closed from [index] in its list, and whether it had unsaved edits, which closing it discards. */
+    class Closed(val document: ListedDocument, val index: Int, val hadEdits: Boolean)
 
     var closed: Closed? by mutableStateOf(null)
         private set
 
     fun close(document: ListedDocument) {
         finish()
-        closed = Closed(document, documents.close(document))
+        val hadEdits = document.dirty
+        closed = Closed(document, documents.close(document), hadEdits)
     }
 
     fun undo() {
@@ -141,7 +143,7 @@ fun HomeRoute(
         recents = documents.recents.files.filter { it.key !in openKeys },
         status = status,
         opening = if (cancellable) "Opening… ${formatWait(waited)}" else null,
-        closed = offer?.document?.let { if (it is KeptJournal) "Discarded the edits to ${it.name}" else "Closed ${it.name}" },
+        closed = offer?.let(::closedMessage),
         onOpenDocument = { document ->
             when (document) {
                 is OpenDocument -> onOpenDocument(document)
@@ -158,6 +160,19 @@ fun HomeRoute(
         onCancelOpening = documents::cancelOpening,
         onSettings = onSettings,
     )
+}
+
+/**
+ * What the snackbar says once [closed] is closed: "Closed Log.md", and that its edits were discarded if it had any. A kept journal is
+ * named for the file it was made for, and closing it is only ever discarding edits.
+ */
+internal fun closedMessage(closed: Closing.Closed): String {
+    val name = closed.document.name
+    return when {
+        closed.document is KeptJournal -> "Discarded the edits to $name"
+        closed.hadEdits -> "Closed $name and discarded its edits"
+        else -> "Closed $name"
+    }
 }
 
 /**

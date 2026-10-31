@@ -191,7 +191,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Menus
 
-* A menu is `surfaceContainer`, with a 1 dp edge in `outlineVariant` and a shadow. Its items are in `bodyLarge` and `onSurface`, each 48 dp high, and a pressed item is drawn on `shade`.
+* A menu is `surfaceContainer`, with a 1 dp edge in `outlineVariant` and a shadow. Its items are in `bodyLarge` and `onSurface`, each 48 dp high, and a pressed item is drawn on `shade`. A disabled item keeps its place, in `outline`, at 3.8:1 and 3.3:1 on `surfaceContainer`, against the ink's 14.6:1 and 11.5:1.
 * A menu lies below the button that opens it, or above it where there is no room below, as for the editor's bar, with its end at the button's end.
 
 ### Snackbar

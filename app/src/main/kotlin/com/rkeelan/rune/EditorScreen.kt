@@ -42,10 +42,17 @@ import java.text.NumberFormat
 /**
  * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
  * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
- * screen shows [document] in.
+ * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving.
  */
 @Composable
-fun EditorScreen(document: OpenDocument, lineNumbers: Boolean, createEditor: (Context) -> EditorView, onReleased: (EditorView) -> Unit, onBack: () -> Unit) {
+fun EditorScreen(
+    document: OpenDocument,
+    lineNumbers: Boolean,
+    createEditor: (Context) -> EditorView,
+    onReleased: (EditorView) -> Unit,
+    onBack: () -> Unit,
+    onClose: () -> Unit = {},
+) {
     val interactions = LocalInteractions.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
     // Whether the changes to a document whose edits were put back on a changed file are being stepped through, and which.
@@ -161,6 +168,8 @@ fun EditorScreen(document: OpenDocument, lineNumbers: Boolean, createEditor: (Co
                         change = 0
                         document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
                     },
+                    canClose = !document.isSaving,
+                    onClose = onClose,
                 )
             }
         }
@@ -217,6 +226,8 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
 /**
  * Undo, Redo, Copy, Paste, Search, Save, and an overflow menu, as stamped icons. None of them takes focus, so tapping one never closes
  * the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always disabled.
+ * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file, and
+ * Close, last, which is disabled while the document is saving.
  */
 @Composable
 fun EditorBar(
@@ -234,6 +245,8 @@ fun EditorBar(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
+    canClose: Boolean = true,
+    onClose: () -> Unit = {},
 ) {
     Row(
         Modifier.fillMaxSize().testTag("bar"),
@@ -246,7 +259,7 @@ fun EditorBar(
         BarButton(Icons.Paste, "Paste", "paste", enabled = true, onClick = onPaste)
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
-        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits)
+        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, canClose, onClose)
     }
 }
 
@@ -256,7 +269,15 @@ private fun BarButton(icon: ImageVector, description: String, tag: String, enabl
 }
 
 @Composable
-private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd: () -> Unit, canCheckEdits: Boolean, onCheckEdits: () -> Unit) {
+private fun BarMenu(
+    onSelectAll: () -> Unit,
+    onGoToStart: () -> Unit,
+    onGoToEnd: () -> Unit,
+    canCheckEdits: Boolean,
+    onCheckEdits: () -> Unit,
+    canClose: Boolean,
+    onClose: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         BarButton(Icons.More, "More", "menu", enabled = true) { open = true }
@@ -281,13 +302,18 @@ private fun BarMenu(onSelectAll: () -> Unit, onGoToStart: () -> Unit, onGoToEnd:
                     onCheckEdits()
                 }
             }
+            // Disabled while saving, since closing would delete what the save is writing; the bar offers Cancel instead.
+            MenuItem("Close", "menu-close", enabled = canClose) {
+                open = false
+                onClose()
+            }
         }
     }
 }
 
 @Composable
-private fun MenuItem(text: String, tag: String, onClick: () -> Unit) {
-    MenuItem(text, onClick, Modifier.focusProperties { canFocus = false }.testTag(tag))
+private fun MenuItem(text: String, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
+    MenuItem(text, onClick, Modifier.focusProperties { canFocus = false }.testTag(tag), enabled)
 }
 
 /**
