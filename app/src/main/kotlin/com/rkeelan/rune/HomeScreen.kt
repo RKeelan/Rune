@@ -134,7 +134,7 @@ fun HomeRoute(
     // Not the file's name, which a provider is asked for off the main thread as the file opens.
     val status =
         when {
-            waited == null -> refused?.takeIf { it.isSaving }?.let(::savingRefusal) ?: documents.error.orEmpty()
+            waited == null -> refused?.takeIf { it.isSaving || it.isReloading }?.let(::closeRefusal) ?: documents.error.orEmpty()
             cancellable -> ""
             else -> "Opening…"
         }
@@ -176,10 +176,12 @@ internal fun closedMessage(closed: Closing.Closed): String {
 }
 
 /**
- * What the line under the title says when [document] is swiped while it is saving. A kept journal is named, as its row is, for the
- * file it was made for, though what is saving is the text recovered from it.
+ * What the line under the title says when [document] is swiped while it is saving or reloading. A kept journal is named, as its row
+ * is, for the file it was made for, though what is saving is the text recovered from it.
  */
-private fun savingRefusal(document: ListedDocument): String = if (document is KeptJournal) {
+private fun closeRefusal(document: ListedDocument): String = if (document.isReloading) {
+    "${document.name} is reloading; open it to cancel the reload"
+} else if (document is KeptJournal) {
     "Edits to ${document.name} are saving; open them to cancel the save"
 } else {
     "${document.name} is saving; open it to cancel the save"
@@ -235,6 +237,7 @@ fun HomeScreen(
                     val state =
                         when {
                             document.isSaving -> "Saving…"
+                            document.isReloading -> "Opening…"
                             document.suspect -> "Edits to check"
                             document.dirty -> "Unsaved edits"
                             else -> null
@@ -248,7 +251,9 @@ fun HomeScreen(
                                 withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontStyle = FontStyle.Italic)) { append(state) }
                             }
                         }
-                    SwipeToClose(closable = !document.isSaving, onClose = { onClose(document) }, onRefused = { onCloseRefused(document) }) {
+                    SwipeToClose(closable = !document.isSaving && !document.isReloading, onClose = {
+                        onClose(document)
+                    }, onRefused = { onCloseRefused(document) }) {
                         FileRow(
                             name = document.name,
                             detail = detail,

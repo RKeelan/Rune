@@ -14,7 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Saving a file in OneDrive, against the fake Graph: an upload with `If-Match` on the tag recorded, and only Overwrite without it;
+ * Saving a file in OneDrive, against the fake Graph: an upload with `If-Match` on the tag recorded, and only Keep mine without it;
  * a file changed, deleted, offline, or needing a sign-in, each saying so with the edits kept; a save whose outcome is unknown, after
  * a lost answer or a Cancel once everything was sent, counting as unsaved until the file's hash shows it took effect; a save asked
  * for while the file arrives waiting for it; and a file that stopped arriving not saved at all.
@@ -73,7 +73,7 @@ class OneDriveSavingTest : OneDriveTesting() {
     }
 
     @Test
-    fun `a file changed on OneDrive since it was opened asks before overwriting the change, and Overwrite does`() {
+    fun `a file changed on OneDrive since it was opened asks before overwriting the change, and Keep mine does`() {
         val document = edited()
         fake.write(logId, "changed elsewhere\n".toByteArray())
         save(document)

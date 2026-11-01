@@ -89,11 +89,14 @@ fun RuneScreens(
                         onClose = {
                             // Home first, so that the editor is never composed for a document no longer listed. Two taps that
                             // queue behind a slow frame close it once, and a save begun since the menu was drawn refuses it.
-                            if (navigation.current == screen && !document.isSaving) {
+                            if (navigation.current == screen && !document.isSaving && !document.isReloading) {
                                 navigation.keepBottom(1)
                                 closing.close(document)
                             }
                         },
+                        onReload = { at -> documents.reload(document, at) },
+                        onReloadSettingAside = { at -> documents.reloadSettingAside(document, at) },
+                        onCancelReload = { documents.cancelReload(document) },
                     )
                 }
             }

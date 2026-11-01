@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -665,6 +666,45 @@ class Journal private constructor(
                 }
             }
             return RecoveredText(identity, document.tree, complete)
+        }
+
+        /**
+         * Copies the log and add buffer of the journal in [directory] into [into], which must not exist, and forces the copies, and
+         * [into]'s entries, to storage. They are all [recoverText] reads, so [into] holds the text typed into the document whatever
+         * becomes of the journal's originals. The add buffer is copied first, so that a log copied whole never names add-buffer
+         * bytes the copy lacks. Flush the journal first, so that the copy holds every edit. Leaves [directory] as it was.
+         */
+        fun copyText(directory: Path, into: Path) {
+            Files.createDirectory(into)
+            for (name in listOf(ADD, LOG)) {
+                val from = directory.resolve(name)
+                if (!Files.exists(from)) continue
+                val to = into.resolve(name)
+                Files.copy(from, to)
+                FileChannel.open(to, StandardOpenOption.WRITE).use { it.force(true) }
+            }
+            // So that a rename of [into] never makes a kept journal whose files a power cut lost.
+            forceDirectory(into)
+        }
+
+        /**
+         * Forces [directory]'s entries to storage, so that files created in it, or a directory renamed into it, survive a power cut
+         * as well as the app being killed. Windows cannot open a directory to force it, and forcing a file there forces its entry,
+         * so there this does nothing.
+         */
+        fun forceDirectory(directory: Path) {
+            if (File.separatorChar == '\\') return
+            FileChannel.open(directory, StandardOpenOption.READ).use { it.force(true) }
+        }
+
+        /**
+         * Deletes the journal in [directory]: its log first, after which [exists] is false, so that nothing replays what is left,
+         * and then its add buffer, archive, and originals. Other files, such as a download, are left. The journal must be closed.
+         */
+        fun discard(directory: Path) {
+            Files.deleteIfExists(directory.resolve(LOG))
+            if (!Files.isDirectory(directory)) return
+            Files.list(directory).use { files -> files.toList() }.filter(::isJournals).forEach { Files.deleteIfExists(it) }
         }
 
         /** Whether [file] is one of a journal's own: its log, add buffer, archive, or an original. */

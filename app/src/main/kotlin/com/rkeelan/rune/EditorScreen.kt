@@ -42,7 +42,12 @@ import java.text.NumberFormat
 /**
  * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
  * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
- * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving.
+ * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving or reloading.
+ *
+ * Reload in the bar's menu calls [onReload], and Keep theirs in the bar that asks about a change to the file calls
+ * [onReloadSettingAside], each with the byte offset at the top of the screen, for the new version to open at. A reload that waits
+ * more than a second on the file's provider shows how long it has waited in place of the bar, with Cancel, which calls
+ * [onCancelReload].
  */
 @Composable
 fun EditorScreen(
@@ -52,12 +57,19 @@ fun EditorScreen(
     onReleased: (EditorView) -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit = {},
+    onReload: (Long?) -> Unit = {},
+    onReloadSettingAside: (Long?) -> Unit = {},
+    onCancelReload: () -> Unit = {},
 ) {
     val interactions = LocalInteractions.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
-    // Whether the changes to a document whose edits were put back on a changed file are being stepped through, and which.
-    var reviewing by remember { mutableStateOf(false) }
-    var change by remember { mutableIntStateOf(0) }
+    // Whether the changes to a document whose edits were put back on a changed file are being stepped through, and which. A
+    // reload's new version starts afresh.
+    var reviewing by remember(document) { mutableStateOf(false) }
+    var change by remember(document) { mutableIntStateOf(0) }
+
+    // The offset at the top of the screen, where a reload's new version opens.
+    fun top(): Long? = editor?.position()?.let { it.jump ?: it.anchor.start }
     BackHandler(enabled = reviewing) { reviewing = false }
     val colours = MaterialTheme.colorScheme
     val runeColours = LocalRuneColours.current
@@ -102,14 +114,22 @@ fun EditorScreen(
             },
         )
         val save = document.saveState
-        // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home.
+        // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home, and so does a reload.
         val waited = waitedFor((save as? SaveState.Saving)?.since)
+        val reloadWaited = waitedFor(document.reloadingSince)
+        val reloading = document.isReloading
         ClothBar(EDITOR_BAR_HEIGHT) {
             when {
+                reloading && document.canCancelReload && reloadWaited != null && reloadWaited >= OFFER_CANCEL_MILLIS -> ReloadingBar(
+                    reloadWaited,
+                    onCancel = onCancelReload,
+                )
+
                 save == SaveState.Conflict -> ConflictBar(
-                    changedMessage(document),
+                    conflictMessage(document),
                     onCancel = document::cancelSave,
-                    onOverwrite = { document.save(overwrite = true) },
+                    onKeepMine = if (document.canKeepMine) ({ document.save(overwrite = true) }) else null,
+                    onKeepTheirs = { onReloadSettingAside(top()) },
                 )
 
                 save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
@@ -140,11 +160,12 @@ fun EditorScreen(
                     )
                 }
 
+                // While a reload opens the file, the document takes no edits, and the bar offers only what reads it.
                 else -> EditorBar(
-                    canUndo = document.canUndo,
-                    canRedo = document.canRedo,
+                    canUndo = document.canUndo && !reloading,
+                    canRedo = document.canRedo && !reloading,
                     canCopy = document.hasSelection,
-                    canSave = canSave(document),
+                    canSave = canSave(document) && !reloading,
                     onUndo = {
                         interactions.start("undo")
                         editor?.undo()
@@ -162,14 +183,17 @@ fun EditorScreen(
                     onSelectAll = { editor?.selectAll() },
                     onGoToStart = { editor?.goToStart() },
                     onGoToEnd = { editor?.goToEnd() },
-                    canCheckEdits = document.suspect,
+                    canCheckEdits = document.suspect && !reloading,
                     onCheckEdits = {
                         reviewing = true
                         change = 0
                         document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
                     },
-                    canClose = !document.isSaving,
+                    canReload = !document.isSaving && !reloading,
+                    onReload = { onReload(top()) },
+                    canClose = !document.isSaving && !reloading,
                     onClose = onClose,
+                    canPaste = !reloading,
                 )
             }
         }
@@ -185,6 +209,9 @@ fun EditorScreen(
  */
 internal fun editorStatus(document: OpenDocument): String {
     val notice = document.notice
+    // While a reload opens the file, the text shown is the old version's, whose state no longer matters.
+    if (document.isReloading) return "Opening… · ${linesStatus(document.lineCount, document.indexed)}"
+    if (notice != null && document.noticeTakesLine) return notice
     if (notice == null) document.arrivalStopped?.let { return it }
     val save = document.saveState
     val state =
@@ -202,6 +229,19 @@ internal fun editorStatus(document: OpenDocument): String {
 
 /** That [document]'s file has changed since it was opened or last saved, and where: "Changed on disk since opened", or on OneDrive. */
 internal fun changedMessage(document: OpenDocument): String = "Changed ${document.file.changedWhere} since opened"
+
+/**
+ * What the bar that asks about a change to [document]'s file says: where it has changed, "Changed on disk" or "Changed on OneDrive",
+ * or for a file in OneDrive that stopped arriving before it was whole, only that. It is shorter than [changedMessage], so that it
+ * fits on two lines beside Cancel, Keep mine, and Keep theirs at the phone's width.
+ */
+internal fun conflictMessage(document: OpenDocument): String = if (document.arrivalStopped !=
+    null
+) {
+    "Only part of it arrived"
+} else {
+    "Changed ${document.file.changedWhere}"
+}
 
 /**
  * Whether Save is enabled: while the document has unsaved edits, or a save failed, and no save is in progress, unless the document
@@ -226,8 +266,8 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
 /**
  * Undo, Redo, Copy, Paste, Search, Save, and an overflow menu, as stamped icons. None of them takes focus, so tapping one never closes
  * the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always disabled.
- * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file, and
- * Close, last, which is disabled while the document is saving.
+ * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file,
+ * Reload, and Close, last; Reload and Close are disabled while the document is saving or reloading.
  */
 @Composable
 fun EditorBar(
@@ -245,8 +285,11 @@ fun EditorBar(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
+    canReload: Boolean = true,
+    onReload: () -> Unit = {},
     canClose: Boolean = true,
     onClose: () -> Unit = {},
+    canPaste: Boolean = true,
 ) {
     Row(
         Modifier.fillMaxSize().testTag("bar"),
@@ -256,10 +299,10 @@ fun EditorBar(
         BarButton(Icons.Undo, "Undo", "undo", canUndo, onUndo)
         BarButton(Icons.Redo, "Redo", "redo", canRedo, onRedo)
         BarButton(Icons.Copy, "Copy", "copy", canCopy, onCopy)
-        BarButton(Icons.Paste, "Paste", "paste", enabled = true, onClick = onPaste)
+        BarButton(Icons.Paste, "Paste", "paste", enabled = canPaste, onClick = onPaste)
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
-        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, canClose, onClose)
+        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, canReload, onReload, canClose, onClose)
     }
 }
 
@@ -275,6 +318,8 @@ private fun BarMenu(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean,
     onCheckEdits: () -> Unit,
+    canReload: Boolean,
+    onReload: () -> Unit,
     canClose: Boolean,
     onClose: () -> Unit,
 ) {
@@ -301,6 +346,11 @@ private fun BarMenu(
                     open = false
                     onCheckEdits()
                 }
+            }
+            // Disabled while saving, since a new version would take the place of what the save is writing.
+            MenuItem("Reload", "menu-reload", enabled = canReload) {
+                open = false
+                onReload()
             }
             // Disabled while saving, since closing would delete what the save is writing; the bar offers Cancel instead.
             MenuItem("Close", "menu-close", enabled = canClose) {
@@ -350,13 +400,28 @@ internal fun ReviewBar(change: Int, count: Int, onPrevious: () -> Unit, onNext: 
     }
 }
 
-/** In place of the bar when saving found the file changed on disk or on OneDrive, as [message] says: Cancel, or Overwrite it. */
+/**
+ * In place of the bar when saving or Reload found the file changed on disk or on OneDrive, as [message] says, with buttons that say
+ * which version wins: Cancel; Keep mine, which saves the document over the change, unless [onKeepMine] is null, as for a document
+ * that has stopped reading its file and so cannot be saved; or Keep theirs, which opens the new version and sets the edits aside,
+ * for Home to list.
+ */
 @Composable
-private fun ConflictBar(message: String, onCancel: () -> Unit, onOverwrite: () -> Unit) {
+internal fun ConflictBar(message: String, onCancel: () -> Unit, onKeepMine: (() -> Unit)?, onKeepTheirs: () -> Unit) {
     Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         BarText(message, Modifier.weight(1f).testTag("conflict"), lines = 2)
         BarTextButton("Cancel", onCancel, Modifier.focusProperties { canFocus = false }.testTag("cancel"))
-        BarTextButton("Overwrite", onOverwrite, Modifier.focusProperties { canFocus = false }.testTag("overwrite"))
+        if (onKeepMine != null) BarTextButton("Keep mine", onKeepMine, Modifier.focusProperties { canFocus = false }.testTag("keep-mine"))
+        BarTextButton("Keep theirs", onKeepTheirs, Modifier.focusProperties { canFocus = false }.testTag("keep-theirs"))
+    }
+}
+
+/** In place of the bar while a reload has waited on the file's provider for more than a second: how long, and Cancel. */
+@Composable
+internal fun ReloadingBar(waited: Long, onCancel: () -> Unit) {
+    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarText("Opening… ${formatWait(waited)}", Modifier.weight(1f).testTag("reloading"))
+        BarTextButton("Cancel", onCancel, Modifier.padding(start = 8.dp).focusProperties { canFocus = false }.testTag("cancel-reload"))
     }
 }
 

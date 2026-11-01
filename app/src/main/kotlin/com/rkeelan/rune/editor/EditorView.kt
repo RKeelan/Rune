@@ -235,8 +235,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private var open: OpenDocument? = null
     private val document: Document? get() = open?.document
 
-    /** Whether edits are refused, as they are while no document is shown. */
-    val readOnly: Boolean get() = open == null
+    /** Whether edits are refused, as they are while no document is shown, and while the one shown is reloading. */
+    val readOnly: Boolean get() = open?.isReloading != false
 
     // The blocks on screen, top to bottom, and how far the first is scrolled above the top of the view. They are a cache of what
     // [anchor] names, and are built again from it whenever they may be stale.
@@ -313,10 +313,14 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     private val textWidth: Int get() = maxOf(1, width - 2 * padding - gutterWidth - scrollbarTouchWidth.toInt() / 2)
 
-    /** Shows [document], or nothing, keeping where the editor was in the document it showed before. */
+    /**
+     * Shows [document], or nothing, keeping where the editor was in the document it showed before. A document that replaces the
+     * one shown, as a reload's new version does, takes its place in the same view.
+     */
     fun show(document: OpenDocument?) {
         if (open === document) return
-        open?.let {
+        val previous = open
+        previous?.let {
             it.position = position()
             it.listener = null
         }
@@ -324,9 +328,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         runDocument = null
         open = document
         document?.listener = this
-        // The selection a notice from Copy was about is the previous view's.
+        // The selection a notice from Copy was about is the previous view's. A reload's new version keeps the notice that says
+        // what became of the edits.
         refusedSelection = null
-        document?.clearNotice()
+        if (previous?.key != document?.key) document?.clearNotice()
         val code = document?.monospace != false
         textPaint.typeface = faces.face(code, bold = false, italic = false)
         rows = rowsFor(code)
@@ -1060,6 +1065,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private inline fun <T> changeDocument(change: (Document) -> T): T {
         val open = open!!
         open.reportChanges()
+        // What a reload said about the document is out of date once it is edited.
+        open.clearAnnouncement()
         return change(open.document).also { open.reportChanges() }
     }
 

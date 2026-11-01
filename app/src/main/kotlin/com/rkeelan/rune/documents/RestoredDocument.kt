@@ -23,6 +23,13 @@ sealed interface ListedDocument {
      */
     val isSaving: Boolean
 
+    /**
+     * Whether the document is being opened again, as Reload does, with its text shown as it was meanwhile. It cannot be closed
+     * meanwhile, since the reload may already have set its edits aside and closed its file; its editor offers to cancel a reload
+     * that waits on the file's provider.
+     */
+    val isReloading: Boolean get() = false
+
     /** Whether its edits were put back on a file changed since they were made, and have been neither checked nor saved since. */
     val suspect: Boolean
 }

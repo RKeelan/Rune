@@ -38,7 +38,7 @@ import kotlin.concurrent.thread
  * original, as it does a copy made on opening. The download needs room for the whole file, which [freeSpace] says whether there is.
  *
  * Saving uploads the file whole, with `If-Match` on the `cTag` the document recorded, so that OneDrive itself refuses to replace a
- * file changed since (see [write]). Only Overwrite uploads without it.
+ * file changed since (see [write]). Only Keep mine uploads without it.
  */
 class OneDriveFile(
     val ref: ItemRef,

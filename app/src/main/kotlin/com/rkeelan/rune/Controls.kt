@@ -259,7 +259,7 @@ internal fun ClothButton(label: String, onClick: () -> Unit, modifier: Modifier 
 }
 
 /**
- * A text button, as the editor's Cancel and Overwrite are on its bar: its label stamped in gilt, with no border, 48 dp high. On the
+ * A text button, as the editor's Cancel and Keep mine are on its bar: its label stamped in gilt, with no border, 48 dp high. On the
  * snackbar, which is not cloth, it is in [colour] and not [stamped].
  */
 @Composable

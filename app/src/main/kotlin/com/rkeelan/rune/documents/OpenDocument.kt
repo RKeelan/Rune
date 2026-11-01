@@ -55,7 +55,7 @@ import kotlin.concurrent.thread
 sealed interface SaveState {
     data object Idle : SaveState
 
-    /** The file has changed on disk since it was opened; saving waits for Overwrite or Cancel. */
+    /** The file has changed on disk since it was opened; saving waits for Keep mine, Keep theirs, or Cancel. */
     data object Conflict : SaveState
 
     /** The document's edits were put back on a changed file and have not been checked; saving waits for Save anyway or Cancel. */
@@ -128,7 +128,8 @@ class DocumentHost(
      */
     fun removeUnusedDirectories() {
         for (directory in privateDir.listFiles().orEmpty()) {
-            if (!Journal.exists(directory.toPath())) {
+            // A reload's copy of a journal's text, left part way by a process that ended, whose journal is still where it was.
+            if (KEEPING in directory.name || !Journal.exists(directory.toPath())) {
                 directory.deleteRecursively()
             } else {
                 directory.listFiles { file -> file.name.startsWith(OneDriveFile.DOWNLOAD_PREFIX) }?.forEach { it.delete() }
@@ -196,6 +197,31 @@ class DocumentHost(
             }
         }.sortedByDescending { it.directory.name.substringAfterLast(KEPT).toLongOrNull() ?: 0L }
 
+    /**
+     * Sets aside the text typed into the document of the file [key] names, as a kept journal, which Home lists for it to be
+     * recovered from, and returns its directory. The journal's log and add buffer, which are all the text needs, are copied into
+     * a directory of their own, and the directory is then renamed to a kept journal's name, so that a kept journal is never found
+     * part way. The journal itself is left as it was, for the caller to discard once it no longer needs it, so that one or the
+     * other holds the edits whenever the app is killed or the power is cut: the copy, the staging directory's entries, and the
+     * rename are each forced to storage before this returns. Flush the journal first.
+     */
+    fun keepText(key: String): File {
+        val directory = journalDirectory(key)
+        val now = System.currentTimeMillis()
+        val staging = File(privateDir, "${directory.name}$KEEPING$now")
+        val kept = File(privateDir, "${directory.name}$KEPT$now")
+        try {
+            Journal.copyText(directory.toPath(), staging.toPath())
+            Files.move(staging.toPath(), kept.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            // Before the journal is discarded, so that a power cut never leaves the edits in neither.
+            Journal.forceDirectory(privateDir.toPath())
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            throw e
+        }
+        return kept
+    }
+
     /** Deletes the kept journal in [directory], with the text recovered from it. */
     fun deleteKept(directory: File) {
         if (!directory.deleteRecursively()) runeLog("could not delete all of $directory")
@@ -210,6 +236,12 @@ class DocumentHost(
          * it on Home, followed by when it was set aside, in milliseconds since the epoch.
          */
         const val KEPT = "-kept-"
+
+        /**
+         * In the name of a directory a reload copies a journal's text into before renaming it to a kept journal's name ([keepText]),
+         * which the app deletes when it starts, followed by when it was set aside.
+         */
+        const val KEEPING = "-keeping-"
 
         /** [copyLimit] unless changed: 64 MB, until copying has been timed on the phone. */
         const val DEFAULT_COPY_LIMIT = 64L shl 20
@@ -373,6 +405,29 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     override val isSaving: Boolean get() = saveState is SaveState.Saving
 
+    /**
+     * When a reload of the file began ([Documents.reload]), in [SystemClock.elapsedRealtime] milliseconds, until the new version
+     * replaces this document, or the reload fails or is cancelled. Meanwhile the document takes no edits and no save, and its
+     * journal records nothing, so that the edits a reload sets aside are all it has.
+     */
+    var reloadingSince: Long? by mutableStateOf(null)
+        private set
+
+    override val isReloading: Boolean get() = reloadingSince != null
+
+    /**
+     * Whether the reload in progress can still be cancelled, as it can until it begins to close this document, once its file has
+     * opened again and its edits have been set aside.
+     */
+    var canCancelReload by mutableStateOf(false)
+        private set
+
+    /** Whether the bar may offer Keep mine for a change to the file: not once reading it has stopped, as [save] says. */
+    val canKeepMine: Boolean get() = !changedOnDisk
+
+    /** What a download that ended during a reload was to do, which a reload that fails or is cancelled then does. */
+    private var deferredDownload: (() -> Unit)? = null
+
     /** How much of the file the line index has read, from 0 to 1. */
     var indexed by mutableFloatStateOf(0f)
         private set
@@ -525,13 +580,39 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var notice: String? by mutableStateOf(null)
         private set
 
+    /** Whether [notice] takes the whole line under the name, leaving out the line count, to leave room on the phone. */
+    var noticeTakesLine by mutableStateOf(false)
+        private set
+
+    // Whether the notice is one [announce] gave, which the next change to the text clears.
+    private var announced = false
+
     /** Says [message] in the line under the name, as when Copy refuses a selection. */
     fun refuse(message: String) {
         notice = message
+        noticeTakesLine = false
+        announced = false
+    }
+
+    /**
+     * Says [message] in the line under the name until the text is next edited ([clearAnnouncement]), as Reload does; [wholeLine]
+     * leaves out the line count.
+     */
+    internal fun announce(message: String, wholeLine: Boolean = false) {
+        notice = message
+        noticeTakesLine = wholeLine
+        announced = true
     }
 
     fun clearNotice() {
         notice = null
+        noticeTakesLine = false
+        announced = false
+    }
+
+    /** Clears what [announce] said, as the editor does when the text is edited, undone, or redone. */
+    fun clearAnnouncement() {
+        if (announced) clearNotice()
     }
 
     // Each read for Copy has a number, so that only the latest puts its text on the clipboard. Main thread only.
@@ -719,7 +800,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      */
     internal fun checkForChanges() {
         // A file in OneDrive that is still arriving is checked by its download, which holds the file as it was opened.
-        if (saving != null || changedOnDisk || downloading != null) return
+        if (saving != null || changedOnDisk || downloading != null || isReloading) return
         val before = stamp ?: return
         val pending = unconfirmed
         fileThread.execute {
@@ -892,6 +973,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      */
     private fun downloaded(download: OneDriveDownload, result: GraphResult<Downloaded>) {
         if (released || downloading !== download) return
+        // Making the download the original is recorded in the journal, which records nothing while a reload sets its edits aside.
+        if (isReloading) {
+            deferredDownload = { downloaded(download, result) }
+            return
+        }
         adoptDownload(download, result)
         val attempt = saving ?: return
         if (arrivalStopped != null) {
@@ -968,11 +1054,19 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      *
      * A file in OneDrive is saved once it has arrived, since its download is what the save reads, and is not saved at all once it
      * has stopped arriving, as the line under the name says ([arrivalStopped]).
+     *
+     * A document that has stopped reading its file ([changedOnDisk]) cannot be saved at all, since a save reads the pieces of the
+     * file the text still holds, which the file no longer has. [saveState] becomes [SaveState.Conflict], for the editor to offer
+     * Keep theirs, which sets the edits aside, or Cancel, but not Keep mine ([canKeepMine]).
      */
     fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
-        if (saving != null || released) return
+        if (saving != null || released || isReloading) return
         // A file in OneDrive that stopped arriving is not whole, which the line under the name says.
         if (arrivalStopped != null) return
+        if (changedOnDisk) {
+            saveState = SaveState.Conflict
+            return
+        }
         if (suspect && !checked) {
             saveState = SaveState.Unchecked
             return
@@ -1165,7 +1259,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
             e is WriteUnconfirmedException -> leftUnconfirmed(save, e.message.orEmpty())
 
-            // As when the stamp was found changed before writing: Overwrite saves again, without the check.
+            // As when the stamp was found changed before writing: Keep mine saves again, without the check.
             e is FileChangedException -> {
                 saving = null
                 saveState = SaveState.Conflict
@@ -1332,6 +1426,96 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
+     * Asks the file, on the document's file thread, whether it has changed since it was opened or last saved, for Reload, and calls
+     * [onChecked] on the main thread with the answer, or null if the file's stamp cannot be had. A document that has stopped reading
+     * its file, or whose stamp is not known, as after a write to the file stopped part way, counts as changed without asking.
+     */
+    internal fun checkForReload(onChecked: (Boolean?) -> Unit) {
+        if (changedOnDisk || stamp == null) {
+            onChecked(true)
+            return
+        }
+        fileThread.execute {
+            val now =
+                try {
+                    file.stamp()
+                } catch (e: Exception) {
+                    // A provider can throw anything across Binder, and an exception left uncaught on this thread would end the app.
+                    runeLog("could not ask for the stamp of $name to reload it: $e")
+                    null
+                }
+            host.main.post {
+                if (released) return@post
+                // A save may have finished meanwhile, which records the stamp it left.
+                val recorded = stamp
+                onChecked(if (now == null) null else recorded == null || recorded.differsFrom(now))
+            }
+        }
+    }
+
+    /** Shows the bar that asks about a change to the file, as a save that finds one does, for Reload to find too. */
+    internal fun askAboutChange() {
+        if (saving == null) saveState = SaveState.Conflict
+    }
+
+    /**
+     * Stops the document taking edits, saves, and journal records while a reload opens its file again, from [since]. A copy of the
+     * file being made is cancelled, since adopting it would be recorded; [endReload] starts it again if the reload goes no further.
+     */
+    internal fun beginReload(since: Long) {
+        reloadingSince = since
+        canCancelReload = true
+        clearNotice()
+        cancelCopy()
+        host.main.removeCallbacks(flushAfterPause)
+    }
+
+    /** The reload has begun to close the document, and can no longer be cancelled. */
+    internal fun reloadCommitted() {
+        canCancelReload = false
+    }
+
+    /** Lets the document take edits and saves again, after a reload that failed or was cancelled before it closed the document. */
+    internal fun endReload() {
+        reloadingSince = null
+        canCancelReload = false
+        deferredDownload?.let {
+            deferredDownload = null
+            it()
+        }
+        startCopy()
+    }
+
+    /**
+     * Closes the document for a reload, leaving its journal as it is, flushed, for the reload to discard once it has set the
+     * edits aside. Returns what completes once its files are closed. The work runs on [DocumentHost.opens] rather than on the
+     * file thread, which a check of the file's stamp may hold up for good; no save is in progress for it to wait for.
+     */
+    internal fun releaseForReload(): CompletableFuture<Unit> {
+        check(saving == null) { "$name was reloaded while it saved" }
+        stop()
+        host.main.removeCallbacks(flushAfterPause)
+        fileThread.shutdown()
+        val closed = CompletableFuture<Unit>()
+        host.opens.execute {
+            try {
+                // The reload flushed it before setting the edits aside, and nothing has been recorded since.
+                document.journal?.flush()
+            } catch (e: Exception) {
+                runeLog("could not flush the journal of $name for its reload: $e")
+            }
+            try {
+                document.abandon()
+            } catch (e: Exception) {
+                runeLog("could not close the journal of $name for its reload: $e")
+            } finally {
+                closed.complete(Unit)
+            }
+        }
+        return closed
+    }
+
+    /**
      * Closes a document that was opened but never listed, as when its open was cancelled, leaving its journal for the file's next
      * open. Called off the main thread, since closing a provider's file can wait on the provider.
      */
@@ -1447,7 +1631,7 @@ private enum class Stage {
 private class SaveAttempt(
     /** When the save was asked for, in [SystemClock.elapsedRealtime] milliseconds. */
     val started: Long,
-    /** Whether the save overwrites a change made to the file since it was opened or last saved, as Overwrite does. */
+    /** Whether the save overwrites a change made to the file since it was opened or last saved, as Keep mine does. */
     val overwrite: Boolean,
 ) {
     /**

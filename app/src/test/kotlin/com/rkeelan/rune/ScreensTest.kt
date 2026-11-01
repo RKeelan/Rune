@@ -459,7 +459,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `saving a file changed since it was opened asks in place of the bar, saying where it changed, and Overwrite saves`() {
+    fun `saving a file changed since it was opened asks in place of the bar, saying where it changed, and Keep mine saves`() {
         val log = openFile(documents, dir, "Log.md")
         File(dir, "Log.md").writeText("changed elsewhere\n")
         compose.runOnUiThread {
@@ -469,12 +469,59 @@ class ScreensTest {
         }
         show()
         compose.onNodeWithTag("save").performClick()
-        compose.onNodeWithTag("conflict").assertTextEquals("Changed on disk since opened")
+        compose.onNodeWithTag("conflict").assertTextEquals("Changed on disk")
         compose.onNodeWithTag("bar").assertDoesNotExist()
 
-        compose.onNodeWithTag("overwrite").performClick()
+        compose.onNodeWithTag("keep-mine").performClick()
         compose.onNodeWithTag("bar").assertExists()
         assertEquals("x# Log.md\n\nSome text.\n", File(dir, "Log.md").readText())
+    }
+
+    @Test
+    fun `Reload in the editor's menu says when the file has not changed, and leaves the edits`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-reload").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("subtitle").assertTextContains("Log.md hasn't changed · ", substring = true)
+        assertSame(log, documents.find(log.key))
+        assertTrue(log.dirty)
+    }
+
+    @Test
+    fun `Keep theirs in the bar that asks about a changed file opens the new version in the same editor, and Home lists the edits`() {
+        val log = openFile(documents, dir, "Log.md")
+        File(dir, "Log.md").writeText("changed elsewhere\n")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-reload").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("conflict").assertTextEquals("Changed on disk")
+        compose.onNodeWithTag("keep-mine").assertExists()
+
+        compose.onNodeWithTag("keep-theirs").performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("bar").assertExists()
+        compose.onNodeWithTag("subtitle").assertTextEquals("Reloaded; your edits are on Home as Edits not put back")
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+        val reloaded = documents.find(log.key)!!
+        assertEquals("changed elsewhere\n", String(reloaded.document.tree.bytes(0, reloaded.document.length.toInt())))
+
+        back()
+        compose.onAllNodesWithTag("document").assertCountEquals(2)
+        compose.onAllNodesWithTag("document")[1].assertTextContains("Edits not put back", substring = true)
     }
 
     @Test
