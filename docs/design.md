@@ -320,6 +320,7 @@ The window is what makes typing behave normally. Gboard's spacebar swipe moves t
 ### Soft wrap and scrolling
 
 * Lines wrap at the width of the screen. Only the visible lines are laid out, and their layouts are cached, so wrapping costs nothing for the lines off screen.
+* A tab advances to the next tab stop. The stops are four spaces apart, measured in the space of the text's face, monospaced or proportional, and counted from the start of each row, so a tab on a wrapped row lines up with that row rather than with the line's first. A line without a tab is laid out with no stops.
 * The scroll position is a logical line, the wrapped row within it, and a pixel offset within that row, never a pixel offset from the top of the document. A pixel offset from the top would need every line above laid out. Scrolling by a distance lays out lines from the anchor until the distance is covered.
 * A fling decelerates as in any Android list. Dragging the scrollbar's thumb jumps by byte position (see The line index).
 * Rotating the phone or changing the font size keeps the logical line at the top, and rewraps only what is visible.

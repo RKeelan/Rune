@@ -23,6 +23,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextWatcher
 import android.text.style.LineHeightSpan
+import android.text.style.TabStopSpan
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.ActionMode
@@ -64,6 +65,9 @@ import kotlin.math.roundToInt
 private const val NEWLINE = '\n'.code.toByte()
 
 private const val DIGITS = "0123456789"
+
+/** How far apart tab stops are, in spaces of the text's face. */
+internal const val TAB_SPACES = 4
 
 /** The size of the editor's text, in sp: Material 3's Body Large, as `design.md` requires. */
 const val EDITOR_TEXT_SP = 16f
@@ -225,6 +229,13 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private val layoutCache = LruCache<LayoutKey, StaticLayout>(256)
     private val styles = TokenStyles(textPaint.textSize, faces)
     private val scanBuffer = ByteArray(4096)
+
+    // The tab stops a block with a tab is laid out with, [TAB_SPACES] spaces of the text's face apart and reaching past [textWidth],
+    // made again when the face or the width changes. StaticLayout puts its own stops every 20 px whatever the text's size, and uses
+    // them only past the last stop a span gives.
+    private var tabStops: Array<TabStopSpan.Standard> = emptyArray()
+    private var tabStep = 0f
+    private var tabStopsWidth = 0
 
     // The version whose highlighting was last asked for, or null to ask again, and how far the view has scrolled since.
     private var highlightAsked: PieceTree? = null
@@ -475,7 +486,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun layoutFor(text: String, spans: IntArray?): StaticLayout {
         val key = LayoutKey(text, spans)
         return layoutCache.get(key) ?: StaticLayout.Builder
-            .obtain(inRows(styles.styled(text, spans)), 0, text.length, textPaint, textWidth)
+            .obtain(withTabStops(inRows(styles.styled(text, spans))), 0, text.length, textPaint, textWidth)
             .setIncludePad(false)
             // An empty row takes no span, so it is given the rows' metrics this way. Android 14 has no way to, and lays it out at the
             // face's own height.
@@ -487,6 +498,23 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** [text] set in [rows]. */
     private fun inRows(text: SpannableString): SpannableString {
         if (text.isNotEmpty()) text.setSpan(rows, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        return text
+    }
+
+    /**
+     * [text] with tab stops every [TAB_SPACES] spaces, if it has a tab. Each row's stops are measured from the row's start, so a tab
+     * on a wrapped row, or in a segment of a long line, lines up with the rows above it rather than with the line's first row.
+     */
+    private fun withTabStops(text: SpannableString): SpannableString {
+        if (text.indexOf('\t') < 0) return text
+        val step = TAB_SPACES * textPaint.measureText(" ")
+        val width = textWidth
+        if (step != tabStep || width != tabStopsWidth) {
+            tabStep = step
+            tabStopsWidth = width
+            tabStops = Array(ceil(width / step).toInt() + 1) { TabStopSpan.Standard(((it + 1) * step).roundToInt()) }
+        }
+        for (stop in tabStops) text.setSpan(stop, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
         return text
     }
 
