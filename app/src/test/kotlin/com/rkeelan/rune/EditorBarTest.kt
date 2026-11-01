@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -50,7 +51,7 @@ class EditorBarTest {
     private val tapped = ArrayList<String>()
     private lateinit var editor: EditorView
 
-    private fun show(canUndo: Boolean = true, canCopy: Boolean = true) = show {
+    private fun show(canUndo: Boolean = true, canCopy: Boolean = true, canInsert: Boolean = true) = show {
         EditorBar(
             canUndo = canUndo,
             canRedo = true,
@@ -60,10 +61,12 @@ class EditorBarTest {
             onRedo = { tapped += "redo" },
             onCopy = { tapped += "copy" },
             onPaste = { tapped += "paste" },
+            onTab = { tapped += "tab" },
             onSave = { tapped += "save" },
             onSelectAll = { tapped += "select-all" },
             onGoToStart = { tapped += "start" },
             onGoToEnd = { tapped += "end" },
+            canInsert = canInsert,
         )
     }
 
@@ -85,12 +88,25 @@ class EditorBarTest {
     @Test
     fun `tapping each button leaves focus in the editor`() {
         show()
-        for (tag in listOf("undo", "redo", "copy", "paste", "save")) {
+        for (tag in listOf("undo", "redo", "copy", "paste", "save", "tab")) {
             compose.onNodeWithTag(tag).performClick()
             compose.waitForIdle()
             assertTrue("$tag took focus", editor.hasFocus())
         }
-        assertEquals(listOf("undo", "redo", "copy", "paste", "save"), tapped)
+        assertEquals(listOf("undo", "redo", "copy", "paste", "save", "tab"), tapped)
+    }
+
+    @Test
+    fun `the eight buttons fit side by side, narrower than the phone's 443 dp`() {
+        show()
+        val bar = compose.onNodeWithTag("bar").getUnclippedBoundsInRoot()
+        val buttons = listOf("undo", "redo", "copy", "paste", "search", "save", "tab", "menu").map {
+            compose.onNodeWithTag(it).getUnclippedBoundsInRoot()
+        }
+        assertTrue("the first starts inside the bar", buttons.first().left >= bar.left)
+        assertTrue("the last ends inside the bar", buttons.last().right <= bar.right)
+        buttons.zipWithNext { a, b -> assertTrue("${a.right} overlaps ${b.left}", a.right <= b.left) }
+        buttons.forEach { assertEquals(48f, (it.right - it.left).value, 0.01f) }
     }
 
     @Test
@@ -121,5 +137,14 @@ class EditorBarTest {
         compose.onNodeWithTag("copy").assertIsNotEnabled()
         compose.onNodeWithTag("search").assertIsNotEnabled()
         compose.onNodeWithTag("paste").assertIsEnabled()
+        compose.onNodeWithTag("tab").assertIsEnabled()
+    }
+
+    @Test
+    fun `Paste and Tab are disabled while the document takes no edits`() {
+        show(canInsert = false)
+        compose.onNodeWithTag("paste").assertIsNotEnabled()
+        compose.onNodeWithTag("tab").assertIsNotEnabled()
+        compose.onNodeWithTag("undo").assertIsEnabled()
     }
 }

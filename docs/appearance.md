@@ -145,7 +145,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Bottom bars
 
 * A bottom bar is cloth, with the bar's edge and fillet along its top.
-* The editor's bar holds seven stamped icon buttons, spaced evenly. Home's and the picker's hold tooled buttons.
+* The editor's bar holds eight stamped icon buttons, spaced evenly. Home's and the picker's hold tooled buttons.
 * What takes a bar's place, such as the progress of a save, a conflict, a slow open, the search field, or the field that names a new file, is drawn on the same cloth at the same height. What it says is in `bodyMedium` and `onCloth`, on one line cut short with an ellipsis, or on two where a message such as "Changed on OneDrive since opened" needs them beside its buttons. Its actions are tooled buttons or text buttons. Counts, such as "2 of 3", have tabular figures.
 * A save's progress is a 3 dp track in `burnished`, filled with `gilt` as the save proceeds.
 

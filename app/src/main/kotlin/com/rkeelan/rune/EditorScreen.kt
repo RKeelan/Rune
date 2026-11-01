@@ -179,6 +179,10 @@ fun EditorScreen(
                         interactions.start("paste")
                         editor?.paste()
                     },
+                    onTab = {
+                        interactions.start("tab")
+                        editor?.tab()
+                    },
                     onSave = document::save,
                     onSelectAll = { editor?.selectAll() },
                     onGoToStart = { editor?.goToStart() },
@@ -193,7 +197,7 @@ fun EditorScreen(
                     onReload = { onReload(top()) },
                     canClose = !document.isSaving && !reloading,
                     onClose = onClose,
-                    canPaste = !reloading,
+                    canInsert = !reloading,
                 )
             }
         }
@@ -264,8 +268,9 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
 }
 
 /**
- * Undo, Redo, Copy, Paste, Search, Save, and an overflow menu, as stamped icons. None of them takes focus, so tapping one never closes
- * the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always disabled.
+ * Undo, Redo, Copy, Paste, Search, Save, Tab, and an overflow menu, as stamped icons. None of them takes focus, so tapping one never
+ * closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always
+ * disabled. Tab types a tab, which Gboard has no key for; it and Paste are enabled while [canInsert] is.
  * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file,
  * Reload, and Close, last; Reload and Close are disabled while the document is saving or reloading.
  */
@@ -279,6 +284,7 @@ fun EditorBar(
     onRedo: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
+    onTab: () -> Unit,
     onSave: () -> Unit,
     onSelectAll: () -> Unit,
     onGoToStart: () -> Unit,
@@ -289,7 +295,7 @@ fun EditorBar(
     onReload: () -> Unit = {},
     canClose: Boolean = true,
     onClose: () -> Unit = {},
-    canPaste: Boolean = true,
+    canInsert: Boolean = true,
 ) {
     Row(
         Modifier.fillMaxSize().testTag("bar"),
@@ -299,9 +305,10 @@ fun EditorBar(
         BarButton(Icons.Undo, "Undo", "undo", canUndo, onUndo)
         BarButton(Icons.Redo, "Redo", "redo", canRedo, onRedo)
         BarButton(Icons.Copy, "Copy", "copy", canCopy, onCopy)
-        BarButton(Icons.Paste, "Paste", "paste", enabled = canPaste, onClick = onPaste)
+        BarButton(Icons.Paste, "Paste", "paste", enabled = canInsert, onClick = onPaste)
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
+        BarButton(Icons.Tab, "Tab", "tab", enabled = canInsert, onClick = onTab)
         BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, canReload, onReload, canClose, onClose)
     }
 }

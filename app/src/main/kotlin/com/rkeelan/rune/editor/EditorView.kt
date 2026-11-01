@@ -1249,6 +1249,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (text.isNotEmpty()) replaceSelection(text)
     }
 
+    /** Types a tab in place of the selection, as the Tab key does; the bar offers it because Gboard has no Tab key. */
+    fun tab() = replaceSelection("\t")
+
     fun selectAll() {
         // Selecting a whole multi-gigabyte document is legal; the keyboard's window then holds only the end with the cursor.
         selectionStart = 0

@@ -120,6 +120,19 @@ class EditorViewTest {
     }
 
     @Test
+    fun `Tab types a tab in place of the selection, and Undo takes it back`() {
+        val (view, document) = editor()
+        view.showSelected(5, 6)
+        view.tab()
+        assertEquals("Line 	 of", String(document.document.tree.bytes(0, 9)))
+        assertEquals(6L, view.position().selectionStart)
+        assertEquals(6L, view.position().selectionEnd)
+        assertTrue(document.dirty)
+        view.undo()
+        assertEquals("Line 0 of", String(document.document.tree.bytes(0, 9)))
+    }
+
+    @Test
     fun `a save keeps the text on screen while the pages of the file it wrote are read`() {
         val (view, document) = editor()
         val main = shadowOf(Looper.getMainLooper())
