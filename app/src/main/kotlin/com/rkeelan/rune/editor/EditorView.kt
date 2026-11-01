@@ -33,6 +33,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorBoundsInfo
@@ -320,6 +321,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             it.listener = null
         }
         actionMode?.finish()
+        runDocument = null
         open = document
         document?.listener = this
         // The selection a notice from Copy was about is the previous view's.
@@ -1516,6 +1518,27 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     // Touch
 
+    /** Counts taps in a row, which the gesture detector reports one at a time. */
+    private val taps = TapCounter(ViewConfiguration.getDoubleTapTimeout().toLong(), ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat())
+
+    // Where the first tap of the current run put the cursor, in which version of which document. The keyboard it opens can shrink
+    // the view and scroll the text before the run's next tap, so later taps select at this offset rather than at their own point,
+    // which the double-tap slop keeps close to the first.
+    private var runOffset = 0L
+    private var runRevision = -1L
+    private var runDocument: OpenDocument? = null
+
+    /**
+     * Where the [count]th tap of a run at [x], [y] selects: where the first tap put the cursor, if the document is unchanged since
+     * and that offset is still on screen, and otherwise the offset at the tap's own point.
+     */
+    private fun tapOffset(count: Int, x: Float, y: Float): Long? {
+        val open = open ?: return null
+        val sameRun = count > 1 && runDocument === open && runRevision == open.document.revision
+        if (sameRun && blocks.any { contains(it, runOffset) }) return runOffset
+        return offsetAt(x, y)
+    }
+
     private val gestures =
         GestureDetector(
             context,
@@ -1526,6 +1549,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 }
 
                 override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+                    taps.cancel()
                     scrollByPixels(distanceY.toInt())
                     return true
                 }
@@ -1539,15 +1563,32 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
                 override fun onSingleTapUp(e: MotionEvent): Boolean {
                     performClick()
-                    val offset = offsetAt(e.x, e.y) ?: return true
-                    actionMode?.finish()
+                    val count = taps.tap(e.eventTime)
+                    val offset = tapOffset(count, e.x, e.y) ?: return true
+                    open?.cancelLineSearch()
                     requestFocus()
-                    moveCursor(offset, extend = false)
-                    imm.showSoftInput(this@EditorView, 0)
+                    when (count) {
+                        1 -> {
+                            actionMode?.finish()
+                            moveCursor(offset, extend = false)
+                            runOffset = offset
+                            runRevision = document?.revision ?: -1
+                            runDocument = open
+                            imm.showSoftInput(this@EditorView, 0)
+                        }
+
+                        2 -> {
+                            selectWordAt(offset)
+                            if (selectionStart != selectionEnd) startSelectionToolbar()
+                        }
+
+                        else -> selectLineAt(offset)
+                    }
                     return true
                 }
 
                 override fun onLongPress(e: MotionEvent) {
+                    taps.cancel()
                     val offset = offsetAt(e.x, e.y) ?: return
                     requestFocus()
                     selectWordAt(offset)
@@ -1555,7 +1596,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                     if (selectionStart != selectionEnd) startSelectionToolbar()
                 }
             },
-        )
+        ).apply {
+            // Taps are counted by [taps]; the detector's own double tap would swallow the second tap's onSingleTapUp.
+            setOnDoubleTapListener(null)
+        }
 
     /** Selects the word holding [offset], by the platform's word boundaries within its block. */
     private fun selectWordAt(offset: Long) {
@@ -1573,6 +1617,43 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         selectionEnd = block.start + block.decoded.charToByte[end]
         BaseInputConnection.removeComposingSpans(imeEditable)
         afterChange(setEditableSelection())
+    }
+
+    /**
+     * Selects the line holding [offset], from just after the line break before it until just after its own, so that Cut takes the
+     * line whole, or until the end of the document for the last line, which has none. It is found among the blocks on screen and
+     * [Blocks.MAX_BLOCK] bytes either side of them; a line that reaches further, or needs a page not yet read, is found on a thread
+     * of its own, in the version shown now, and selected once found unless the document or the selection has changed meanwhile.
+     */
+    private fun selectLineAt(offset: Long) {
+        val open = open ?: return
+        val tree = open.document.tree
+        val bound = Blocks.MAX_BLOCK.toLong()
+        val first = blocks.firstOrNull()?.start ?: offset
+        val last = blocks.lastOrNull()?.end ?: offset
+        val line =
+            reading(null) {
+                val start = tree.lineStartOf(offset, first - bound)
+                val end = tree.lineEndOf(offset, last + bound)
+                if (start != null && end != null) start to end else null
+            }
+        if (line != null) {
+            selectLine(line.first, line.second)
+            return
+        }
+        val asked = selectionStart to selectionEnd
+        open.findLine(tree, offset) { start, end ->
+            if (this.open === open && open.document.tree === tree && asked == selectionStart to selectionEnd) selectLine(start, end)
+        }
+    }
+
+    /** Selects [start] until [end], a line, without scrolling, since the line's end, where the cursor is, may be far below. */
+    private fun selectLine(start: Long, end: Long) {
+        selectionStart = start
+        selectionEnd = end
+        BaseInputConnection.removeComposingSpans(imeEditable)
+        afterChange(setEditableSelection(), reveal = false)
+        if (selectionStart != selectionEnd) startSelectionToolbar()
     }
 
     private val selectionToolbar =
@@ -1664,6 +1745,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             } else {
                 draggingHandle = handleAt(event.x, event.y)
             }
+            // A touch on the scrollbar's thumb or a selection handle is a drag, never a tap, and ends any run of taps.
+            if (draggingThumb || draggingHandle != null) taps.cancel() else taps.down(event.x, event.y, event.eventTime)
         }
         if (draggingThumb) {
             scroller.forceFinished(true)
@@ -1720,6 +1803,15 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /** The text of each block on screen, top to bottom, with the highlighting it was laid out with, for tests. */
     internal val textsOnScreen: List<CharSequence> get() = blocks.map { it.layout.text }
+
+    /** Where a tap lands on the character at [offset]: at the caret before it, halfway down its row, or null off screen, for tests. */
+    internal fun pointAt(offset: Long): Pair<Float, Float>? = caretAt(offset)?.let { it.x to (it.top + it.bottom) / 2f }
+
+    /** Where the handle at the end of the selection that comes last is drawn, or null if it is not on screen, for tests. */
+    internal fun endHandlePoint(): Pair<Float, Float>? {
+        if (selectionStart == selectionEnd) return null
+        return caretAt(maxOf(selectionStart, selectionEnd))?.let { it.x to it.bottom + 2 * handleRadius }
+    }
 
     /** How high each row on screen is, top to bottom, for tests. */
     internal val rowHeightsOnScreen: List<Int> get() = blocks.flatMap { b ->

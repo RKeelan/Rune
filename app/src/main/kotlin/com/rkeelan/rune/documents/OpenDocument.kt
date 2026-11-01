@@ -556,6 +556,39 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
     }
 
+    // Each search for a line has a number, so that only the latest reports, and a search overtaken stops scanning. Written on the
+    // main thread, and by closing, and read by the search's thread.
+    @Volatile
+    private var lineSearch = 0
+
+    /**
+     * Finds the line holding [offset] in [version] on a thread of its own, as [readText] reads, for a line too long to find on the
+     * main thread, and then calls [onFound] with its start and end, line break included, on the main thread. It reports nothing if
+     * a later search has been asked for since, or [cancelLineSearch] called, or the document has closed, and stops scanning as soon
+     * as it can once overtaken. A read that fails is taken for the file having changed on disk, and nothing thrown escapes the
+     * thread.
+     */
+    fun findLine(version: PieceTree, offset: Long, onFound: (start: Long, end: Long) -> Unit) {
+        val search = ++lineSearch
+        thread(name = "line-$name", isDaemon = true) {
+            val overtaken = { lineSearch != search }
+            try {
+                val start = version.lineStartOf(offset, stop = overtaken) ?: return@thread
+                val end = version.lineEndOf(offset, stop = overtaken) ?: return@thread
+                host.main.post { if (!released && search == lineSearch) onFound(start, end) }
+            } catch (e: IOException) {
+                host.main.post { if (!released) onChangedOnDisk("finding a line could not read the file: $e") }
+            } catch (e: Exception) {
+                runeLog("finding a line in $name failed: $e")
+            }
+        }
+    }
+
+    /** Drops the line [findLine] is looking for, if any, as when the selection changes before it is found. */
+    fun cancelLineSearch() {
+        lineSearch++
+    }
+
     /** Whether the document is highlighted, as Markdown and MDX are. */
     val highlighted: Boolean get() = dialect != null
 
@@ -1318,6 +1351,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         // Reads waiting for bytes that will now never arrive then fail, so nothing waits for them.
         download?.cancel()
         indexCancelled = true
+        lineSearch++
         listener = null
         highlighter?.close()
         // Pages asked for are not read. The reader is not interrupted, which would close the file's channel on this thread, and so

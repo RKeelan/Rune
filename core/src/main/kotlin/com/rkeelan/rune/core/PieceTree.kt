@@ -153,6 +153,42 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
     }
 
     /**
+     * The start of the line holding [offset]: just after the last line break before it, or 0. Scans back no further than [limit],
+     * and returns null if it finds no line break before reaching it, or once [stop] is true, which is asked between steps of
+     * [LINE_SCAN_STEP] bytes so that a long scan on another thread can be abandoned.
+     */
+    fun lineStartOf(offset: Long, limit: Long = 0, stop: () -> Boolean = { false }): Long? {
+        val floor = maxOf(0, limit)
+        var end = offset
+        while (end > floor) {
+            if (stop()) return null
+            val from = maxOf(floor, end - LINE_SCAN_STEP)
+            val newline = lastIndexOf(NEWLINE, end, from)
+            if (newline >= 0) return newline + 1
+            end = from
+        }
+        return if (floor == 0L) 0 else null
+    }
+
+    /**
+     * The end of the line holding [offset], including its line break, which a CR LF ends with too, or the document's length for
+     * the last line, which has none. Scans no further than [limit], and returns null if it finds no line break before reaching it,
+     * or once [stop] is true, as [lineStartOf] does.
+     */
+    fun lineEndOf(offset: Long, limit: Long = length, stop: () -> Boolean = { false }): Long? {
+        val ceiling = minOf(limit, length)
+        var from = offset
+        while (from < ceiling) {
+            if (stop()) return null
+            val to = minOf(ceiling, from + LINE_SCAN_STEP)
+            val newline = indexOf(NEWLINE, from, to)
+            if (newline >= 0) return newline + 1
+            from = to
+        }
+        return if (ceiling == length) length else null
+    }
+
+    /**
      * The offset at which zero-based [line] starts. Needs [lineCount], and the page that holds the line's start in the cache, since
      * finding it never waits on storage (see [knownLineStart]).
      */
@@ -408,6 +444,10 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
 
     private companion object {
         const val SCAN_CHUNK = 4096
+        const val NEWLINE = '\n'.code.toByte()
+
+        /** How far [lineStartOf] and [lineEndOf] scan between asking whether to stop: 1 MB, a few milliseconds' reading. */
+        const val LINE_SCAN_STEP = 1L shl 20
     }
 }
 

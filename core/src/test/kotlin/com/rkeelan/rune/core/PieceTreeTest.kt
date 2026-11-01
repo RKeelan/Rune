@@ -207,6 +207,30 @@ class PieceTreeTest {
     }
 
     @Test
+    fun findsTheLineHoldingAnOffset() {
+        val tree = PieceTree(Buffers(open(bytes("ab\r\ncd\nef")))).insert(5, bytes("x"))
+        // "ab\r\n", "cxd\n", "ef": a line ends after its break, CR LF included, and the last line at the end.
+        assertEquals(0L, tree.lineStartOf(1))
+        assertEquals(4L, tree.lineEndOf(1))
+        assertEquals(4L, tree.lineStartOf(4))
+        assertEquals("from its line break", 8L, tree.lineEndOf(7))
+        assertEquals(8L, tree.lineStartOf(9))
+        assertEquals(10L, tree.lineEndOf(9))
+        assertEquals(10L, tree.lineEndOf(10))
+    }
+
+    @Test
+    fun findsNoLineBeyondItsLimitsOrOnceToldToStop() {
+        val tree = PieceTree(Buffers(open(bytes("ab\ncdefgh\nij"))))
+        assertNull("no break between 4 and 6", tree.lineStartOf(6, limit = 4))
+        assertEquals(3L, tree.lineStartOf(6, limit = 2))
+        assertNull(tree.lineEndOf(4, limit = 8))
+        assertEquals(10L, tree.lineEndOf(4, limit = 10))
+        assertNull(tree.lineStartOf(6, stop = { true }))
+        assertNull(tree.lineEndOf(4, stop = { true }))
+    }
+
+    @Test
     fun writesItsBytes() {
         val tree = PieceTree(Buffers(open(bytes("0123456789")))).replace(2, 3, bytes("abc")).delete(0, 1)
         val out = ByteArrayOutputStream()
