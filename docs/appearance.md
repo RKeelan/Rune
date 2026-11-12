@@ -8,7 +8,7 @@ The rules about appearance that concern behaviour rather than the look, such as 
 
 * Paper is for reading and writing, and cloth for pressing. The text and the lists are paper; the bars at the top and the bottom of each screen are cloth, and everything on them that can be pressed is stamped in gold.
 * The document reads at least as well as it would in a plain editor: it sits on flat paper, and nothing decorative crosses the text.
-* Depth appears only where it explains something: a press sinks into the cloth, a menu lies above the page, and a swiped row lifts off the cloth beneath it.
+* Depth appears only where it explains something: the cloth is padded and lit from above, a press sinks into it, a menu lies above the page, and a swiped row lifts off the cloth beneath it.
 * Nothing animates. Every state is drawn in its final form in a single frame.
 * The two themes share the binding and differ in the paper. The light theme is cream paper printed in ink; the dark theme is black paper written in cream and gold. The cloth, its gold, and its stamping are the same in both.
 
@@ -18,7 +18,7 @@ The rules about appearance that concern behaviour rather than the look, such as 
 
 Colours are tokens named by their role. Most are roles of Material 3's `ColorScheme`, so that the theme is a pair of `ColorScheme`s passed to `MaterialTheme`. The rest are Rune's own, for roles no Material role fits; they are provided beside the `ColorScheme`, for instance as a `RuneColours` class in a `CompositionLocal`, and the editor view's `EditorColours` and `HighlightColours` take their values from both.
 
-Each token gives its light value, then its dark value, with the contrast of the role on the ground it sits on. Contrast on the cloth is measured against `cloth` itself, which is drawn flat.
+Each token gives its light value, then its dark value, with the contrast of the role on the ground it sits on. Contrast on the cloth is given against `cloth`, the middle of its padding, and then against #7C0A06, its lightest.
 
 #### Paper and ink
 
@@ -38,10 +38,10 @@ Each token gives its light value, then its dark value, with the contrast of the 
 
 These are the same in both themes.
 
-* `cloth`, which is also `primaryContainer`, `secondaryContainer`, and `errorContainer`: oxblood, #730603, drawn flat. Material components that fill with a container colour, such as `FilledTonalButton` and the background of a swiped row, are therefore cloth.
-* `gilt`, which is also `onPrimaryContainer`, `onSecondaryContainer`, and `onErrorContainer`: gold leaf, #D4A843, for whatever on the cloth can be pressed. 5.4:1.
-* `onCloth`: cream, #ECE4D2, for what a bar says as distinct from what it does, such as a screen's title or "Saving… 3 s". 9.4:1.
-* `burnished`: dusty rose, #B9877B, for a control on the cloth that cannot be used now. 3.9:1. It is only 1.4:1 from gilt in lightness, and is told from it by hue, rose rather than yellow, and by having half gilt's saturation.
+* `cloth`, which is also `primaryContainer`, `secondaryContainer`, and `errorContainer`: oxblood, #730603, the middle of the padded leather that Materials describes. Material components that fill with a container colour, such as `FilledTonalButton` and the background of a swiped row, are therefore cloth.
+* `gilt`, which is also `onPrimaryContainer`, `onSecondaryContainer`, and `onErrorContainer`: gold leaf, #D4A843, for whatever on the cloth can be pressed. 5.4:1, and at least 5.0:1.
+* `onCloth`: cream, #ECE4D2, for what a bar says as distinct from what it does, such as a screen's title or "Saving… 3 s". 9.4:1, and at least 8.7:1.
+* `burnished`: dusty rose, #B9877B, for a control on the cloth that cannot be used now. 3.9:1, and at least 3.6:1. It is only 1.4:1 from gilt in lightness, and is told from it by hue, rose rather than yellow, and by having half gilt's saturation.
 
 #### Marks in the text
 
@@ -95,7 +95,7 @@ The editor's text is drawn by its own paints rather than by `Typography`:
 
 ### Depth
 
-Paper and cloth are flat. Nothing uses Material's tonal elevation, and the only shadows are these, each in `shadow` unless it says otherwise:
+The paper is flat, and the cloth padded, as Materials describes. Nothing uses Material's tonal elevation, and the only shadows are these, each in `shadow` unless it says otherwise:
 
 * A menu casts a shadow 8 dp down, blurred over 22 dp.
 * The snackbar casts a shadow 2 dp down, blurred over 6 dp.
@@ -112,7 +112,14 @@ Paper and cloth are flat. Nothing uses Material's tonal elevation, and the only 
 
 The paper is flat `surface`, with no texture. It is the window's background, so neither the screens nor the editor draw any of their own.
 
-The cloth is flat `cloth`, with no texture.
+The cloth is padded oxblood leather, raised above the paper and lit from above, with no texture. Every piece of cloth, whether a bar, a cloth button, a chosen segment, or the cloth beneath a swiped row, is drawn the same way, whatever its height:
+
+* Its ground darkens from top to foot: #7C0A06 at the top, #770804 at 35% of its height, #6A0503 at 80%, and #5C0402 at the foot.
+* A soft shadow lies along its foot, as an inner shadow of black at 22% raised 3 dp and blurred over 6 dp would cast.
+* A 1 dp line of warm light, #FFD6BE at 14%, runs along its top.
+* A bottom bar's padding also catches the light just under the fillet: a 1 dp line of #FFD6BE at 16%, 6 dp from the bar's edge.
+
+A pressed control sinks into the padding by darkening it, as Depth describes, so the padding shows through the press.
 
 Gold is applied by stamping.
 
@@ -184,7 +191,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Segmented buttons
 
 * A segmented button is Rune's own, drawn as its other buttons are: segments side by side, one of them chosen, in a 1 dp border of `outline` that also divides them, at 3.4:1 and 3.7:1 on the paper. Settings' Theme is one, below its label and as wide as the row, so that labels in capitals have room.
-* The chosen segment is a flat fill of `cloth`, with its label and a check stamped in `gilt`, at 5.4:1. The others are paper, with their labels in `onSurface`. Labels are in `labelLarge`. The row is 40 dp high, in 48 dp targets, with corners of 2 dp at its ends.
+* The chosen segment is cloth, with its label and a check stamped in `gilt`, at 5.4:1. The others are paper, with their labels in `onSurface`. Labels are in `labelLarge`. The row is 40 dp high, in 48 dp targets, with corners of 2 dp at its ends.
 * Every segment keeps room for the check, so that no label moves when it is chosen. The check is needed in the dark theme, where the cloth is only 1.5:1 against the paper.
 * A pressed segment sinks if it is cloth, and is drawn on `shade` if it is paper.
 
@@ -227,7 +234,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ## Accessibility
 
 * Text has a contrast of at least 4.5:1 on its ground, and icons and other user interface, such as a button's border, the switch, and the scrollbar's thumb, at least 3:1. A disabled control is held to 3:1 too, so that a control that cannot be used now can still be found.
-* On the cloth, contrast is measured against `cloth`, which is drawn flat.
+* On the cloth, contrast is measured against `cloth`, the middle of its padding, and must also clear these minimums against the padding's lightest tone, #7C0A06.
 * A disabled control differs from a live one in hue, not only in lightness. A tone that clears 3:1 on the cloth is close to gilt in lightness, so `burnished` is rose where `gilt` is yellow.
 * File names keep 1, l, and I, and 0 and O, distinct: Source Serif 4 at 16 sp in rows, Crimson Pro at 600 and 21 sp in titles, and IBM Plex Mono. A face that replaces any of them must pass the same test with "Ch1-Seq1.mdx Il1 0O" at the size it is used.
 * Where two highlight colours are close, a second cue separates them: comments are italic, and headings bold.

@@ -45,7 +45,10 @@ private val CreamInk = Color(0xFFE4DAC6)
 /** Gold leaf, which is also the dark theme's primary. */
 private val Gilt = Color(0xFFD4A843)
 
-/** The cloth, flat oxblood, the same in both themes, which Material's container roles take, so that a container is cloth. */
+/**
+ * The cloth's oxblood, the same in both themes: the flat colour Material's container roles and the switch's track take, and the
+ * ground contrast on the cloth is measured against. The bars are padded leather around it, as `Modifier.cloth` draws.
+ */
 internal val Cloth = Color(0xFF730603)
 
 private val LightColours =
@@ -132,7 +135,7 @@ private val DarkColours =
 /** The colours of the roles no Material role fits, provided beside the [ColorScheme] as [LocalRuneColours]. */
 @Immutable
 class RuneColours(
-    /** The cloth of the bars at the top and bottom of a screen, flat oxblood, the same in both themes, as are the four colours after it. */
+    /** The oxblood of the cloth at the top and bottom of a screen, the same in both themes, as are the four colours after it. */
     val cloth: Color,
     /** Gold leaf, for whatever on the cloth can be pressed. */
     val gilt: Color,
@@ -235,7 +238,7 @@ fun RuneTheme(content: @Composable () -> Unit) {
             CompositionLocalProvider(
                 LocalContentColor provides colours.onSurface,
                 LocalIndication provides shadePress(),
-                // Paper and cloth are flat.
+                // Nothing uses tonal elevation.
                 LocalTonalElevationEnabled provides false,
                 content = content,
             )

@@ -50,9 +50,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -193,12 +195,46 @@ internal fun shadePress(shape: Shape = RectangleShape): Indication =
 @Composable
 internal fun sinkPress(shape: Shape = RectangleShape): Indication = Press(sinks = true, shape, Color.Unspecified, LocalRuneColours.current.gilt)
 
-/** Fills with the cloth, flat oxblood, behind the content. */
-internal fun Modifier.cloth(): Modifier = background(Cloth)
+/** The cloth's ground, from its top to its foot: oxblood padded and lit from above, so that it darkens towards the foot. */
+private val PADDING =
+    arrayOf(0f to Color(0xFF7C0A06), 0.35f to Color(0xFF770804), 0.8f to Color(0xFF6A0503), 1f to Color(0xFF5C0402))
+
+/** The warm light that catches the cloth's raised edges. */
+private val LIGHT = Color(0xFFFFD6BE)
+
+/**
+ * The soft shadow at the cloth's foot, black at 22% raised 3 dp and blurred over 6 dp: a Gaussian falling off across a band 9 dp
+ * high, from 84% of its strength at the foot to nothing at the top of the band.
+ */
+private val FOOT_HEIGHT = 9.dp
+private val FOOT_SHADOW =
+    arrayOf(
+        0f to Color.Transparent,
+        1f / 3 to Color.Black.copy(alpha = 0.035f),
+        2f / 3 to Color.Black.copy(alpha = 0.11f),
+        1f to Color.Black.copy(alpha = 0.185f),
+    )
+
+/**
+ * Fills with the cloth behind the content: padded oxblood leather lit from above, its ground darkening from top to foot, with a
+ * soft shadow along its foot and a 1 dp line of warm light along its top.
+ */
+internal fun Modifier.cloth(): Modifier = drawWithCache {
+    val ground = Brush.verticalGradient(*PADDING, startY = 0f, endY = size.height)
+    val foot = minOf(FOOT_HEIGHT.toPx(), size.height)
+    val shadow = Brush.verticalGradient(*FOOT_SHADOW, startY = size.height - foot, endY = size.height)
+    val line = 1.dp.toPx()
+    onDrawBehind {
+        drawRect(ground)
+        drawRect(shadow, Offset(0f, size.height - foot), Size(size.width, foot))
+        drawRect(LIGHT.copy(alpha = 0.14f), size = Size(size.width, line))
+    }
+}
 
 /**
  * A bar's edge where it meets the paper, along its top, or along its bottom if not [top]: a 1 dp line of black at 30%, and 4 dp
- * inside it a 1 dp fillet of gilt at 85%, the width of the bar.
+ * inside it a 1 dp fillet of gilt at 85%, the width of the bar. Along a top edge, the padding catches the light just under the
+ * fillet, in a 1 dp line 6 dp from the edge.
  */
 private fun Modifier.barEdge(gilt: Color, top: Boolean = true): Modifier = drawBehind {
     val line = 1.dp.toPx()
@@ -207,6 +243,7 @@ private fun Modifier.barEdge(gilt: Color, top: Boolean = true): Modifier = drawB
     val fillet = if (top) inset else size.height - line - inset
     drawRect(IMPRESSION, Offset(0f, edge), Size(size.width, line))
     drawRect(gilt.copy(alpha = 0.85f), Offset(0f, fillet), Size(size.width, line))
+    if (top) drawRect(LIGHT.copy(alpha = 0.16f), Offset(0f, 6.dp.toPx()), Size(size.width, line))
 }
 
 /** The locals of what is on the cloth: what it says is in cream, and what is pressed on it sinks. */
@@ -336,7 +373,7 @@ internal fun StampedIconButton(icon: ImageVector, description: String, enabled: 
 /**
  * Segmented buttons, as Settings' Theme is: [options] side by side, sharing the width they are given, one of them [chosen], in a 1 dp
  * border of outline that also divides them, with corners of 2 dp at the ends, 40 dp high in 48 dp targets. The chosen segment is
- * flat cloth, with its label and a check stamped in gilt; the others are paper, with their labels in ink. Every segment keeps room
+ * cloth, with its label and a check stamped in gilt; the others are paper, with their labels in ink. Every segment keeps room
  * for the check, so that no label moves when it is chosen. A pressed segment sinks if it is cloth, and is drawn on shade if it is
  * paper. [segment] adds to each segment's modifier, as for a test tag.
  */
