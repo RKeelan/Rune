@@ -82,6 +82,8 @@ class CopyTest {
 
     @Test
     fun `the line under the name gives the lines when they are known, and otherwise says they are being counted`() {
+        assertEquals("1 line", linesStatus(1, 1f))
+        assertEquals("2 lines", linesStatus(2, 1f))
         assertEquals("1,234 lines", linesStatus(1234, 1f))
         assertEquals("Counting lines, 42%", linesStatus(null, 0.42f))
         assertEquals("Counting lines", linesStatus(null, 1f))

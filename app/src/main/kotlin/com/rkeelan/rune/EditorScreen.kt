@@ -324,6 +324,7 @@ internal fun canSave(document: OpenDocument): Boolean {
  * than show a count that is out of date.
  */
 internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
+    lineCount == 1L -> "1 line"
     lineCount != null -> "${NumberFormat.getIntegerInstance().format(lineCount)} lines"
     indexed < 1f -> "Counting lines, ${(indexed * 100).toInt()}%"
     else -> "Counting lines"
