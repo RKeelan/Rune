@@ -17,7 +17,8 @@ import kotlin.concurrent.withLock
  * then, with its `cTag`, and [name] its name then.
  *
  * Nothing that ends the download closes the file or interrupts a thread: a read waiting for bytes wakes once the download stops.
- * [close] closes the file, and wakes a read still waiting, which then fails.
+ * [close] closes the file, and wakes a read still waiting, which then fails. A download that stopped can be resumed into the same
+ * file through the same source (see [GraphClient.resumeDownload]), after which reads of the missing bytes wait for them again.
  */
 class DownloadSource internal constructor(path: Path, override val size: Long, val opened: FileStamp, val name: String) : ByteSource {
     private val channel: FileChannel = FileChannel.open(path, StandardOpenOption.READ)
@@ -40,18 +41,30 @@ class DownloadSource internal constructor(path: Path, override val size: Long, v
     /** Why the download stopped before it brought every byte, or null if it has not. */
     val stoppedBecause: DownloadStoppedException.Reason? get() = stopped
 
+    /** The `ETag` the download's last answer gave, if any, which a resume compares its first answer's with. */
+    @Volatile
+    internal var etag: String? = null
+
     /** The first [bytes] of the file have been written. */
     internal fun arrived(bytes: Long) = lock.withLock {
         available = bytes
         arrived.signalAll()
     }
 
-    /** The download has stopped for good, so that a read of bytes it never brought fails rather than waiting. */
+    /**
+     * The download has stopped, so that a read of bytes it never brought fails rather than waiting. A resume that stops again gives
+     * the reason it stopped for.
+     */
     internal fun stop(reason: DownloadStoppedException.Reason) = lock.withLock {
-        if (available < size && stopped == null) {
+        if (available < size) {
             stopped = reason
             arrived.signalAll()
         }
+    }
+
+    /** A resume has found the file as the download began it, so reads of the missing bytes wait for them again. */
+    internal fun restart() = lock.withLock {
+        stopped = null
     }
 
     override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {

@@ -75,7 +75,8 @@ interface DocumentListener {
 
     /**
      * The document reads the same text from a new source: a copy made on opening, a download once it is whole, or the file a save
-     * wrote. Pages it asked for and has yet to receive may now come from the new source, and a save's file has none read yet.
+     * wrote; or reads again a download that stopped and has been resumed. Pages it asked for and has yet to receive may now come
+     * from the new source, a save's file has none read yet, and pages asked for while reading had stopped were never read.
      */
     fun onSourceChanged()
 
@@ -310,7 +311,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                     }
                 }
             },
-            onFailed = { cache, e -> host.main.post { if (!released && cache === document.buffers.original?.cache) onChangedOnDisk("read failed: $e") } },
+            onFailed = { cache, e ->
+                val reading = readings
+                host.main.post { if (!released && reading == readings && cache === document.buffers.original?.cache) onChangedOnDisk("read failed: $e") }
+            },
         )
 
     /**
@@ -330,6 +334,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /** Whether the file in OneDrive the document reads is still arriving. */
     val isArriving: Boolean get() = downloading != null
+
+    /**
+     * Whether the document holds only part of its file in OneDrive: while it arrives, and once it has stopped arriving, when a
+     * resume may yet bring the rest ([resumeArrival]).
+     */
+    val isPartial: Boolean get() = isArriving || arrivalStopped != null
 
     /**
      * Whether the document reads the file it was opened from, as it does until a copy made on opening (see [startCopy]) or a save
@@ -439,6 +449,19 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     @Volatile
     private var indexCancelled = false
+
+    /** Whether a thread is building the line index, so that only one ever does. Main thread only. */
+    private var indexing = false
+
+    /**
+     * How many times reading has started again after it stopped, as a resumed download makes it ([resumeArrival]), so that a failed
+     * read reported from before then does not stop it again. Written on the main thread.
+     */
+    @Volatile
+    private var readings = 0
+
+    /** Whether a resume of the download that stopped is in progress and has yet to find the file unchanged. Main thread only. */
+    private var resuming = false
 
     /** The save in progress, if one is. */
     private var saving: SaveAttempt? = null
@@ -795,10 +818,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Whether the file can be renamed from its editor: a file in OneDrive, while the document is neither saving nor reloading, and
-     * once the file has arrived, since a rename could change the tag that a download resumed checks. Renaming a file on the phone is
-     * not built.
+     * once the whole file has arrived ([isPartial]), since a rename could change the tag that a download resumed checks, even one
+     * resumed after it stopped. Renaming a file on the phone is not built.
      */
-    val canRename: Boolean get() = file is OneDriveFile && !isSaving && !isReloading && !isArriving
+    val canRename: Boolean get() = file is OneDriveFile && !isSaving && !isReloading && !isPartial
 
     /**
      * Records that Rune renamed the file in OneDrive to [newName]. [before] is the file's stamp just before the rename, and [after]
@@ -1047,6 +1070,57 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
         // So that the journal records the download as the original, once it has edits to keep.
         flushJournal()
+    }
+
+    /**
+     * Resumes the file in OneDrive that stopped arriving before it was whole, if it stopped for a reason a resume can mend: the
+     * sign-in needed, the phone full, or OneDrive refusing the rest (see [OneDriveFile.resume]). It goes on in the same file, with
+     * the same journal, from where it stopped, once Graph shows the file unchanged; until then the document stays as it is, and a
+     * file found changed or deleted says so. Returning to the foreground and signing in call it. Nothing happens while the document
+     * is reloading, or a resume is already in progress. Main thread only.
+     */
+    fun resumeArrival() {
+        val download = download ?: return
+        if (released || resuming || isReloading || downloading != null || arrivalStopped == null) return
+        val onedrive = file as? OneDriveFile ?: return
+        resuming = true
+        val attempt = onedrive.resume(download) { host.main.post { arrivalResumed(download) } }
+        if (attempt == null) {
+            resuming = false
+            return
+        }
+        attempt.whenComplete { result, _ -> host.main.post { resumeEnded(download, result) } }
+    }
+
+    /**
+     * The resumed [download] has found the file unchanged, and its missing bytes are on their way: the document reads the file
+     * again, waits for the download to become its original as it did when it opened, and lays the editor out again.
+     */
+    private fun arrivalResumed(download: OneDriveDownload) {
+        if (released || !resuming) return
+        resuming = false
+        readings++
+        arrivalStopped = null
+        changedOnDisk = false
+        downloading = download
+        document.buffers.original?.cache?.restart()
+        startIndex()
+        // Pages the editor asked for while reading had stopped were never read.
+        listener?.onSourceChanged()
+    }
+
+    /**
+     * The resume of [download] has ended with [result]. One that found the file unchanged goes on as the download it resumed would
+     * have ([downloaded]). One that ended before that leaves the document as it was, but says why anew if the reason has changed.
+     */
+    private fun resumeEnded(download: OneDriveDownload, result: GraphResult<Downloaded>) {
+        if (released) return
+        if (resuming) {
+            resuming = false
+            download.stoppedBecause?.let { reason -> OneDriveFile.stoppedMessage(reason)?.let { arrivalStopped = it } }
+            return
+        }
+        downloaded(download, result)
     }
 
     /** Deletes what [attempt] wrote, off the main thread. Its file has a name of its own, so nothing else is touched. */
@@ -1375,12 +1449,29 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /**
      * Builds the line index of the document's newest original on a thread of its own. It keeps none of the pages it reads, so as
      * not to evict those on screen, and reads through whatever holds the original's bytes, so that a save can overtake it.
+     *
+     * Only one thread builds it at a time. One that ends without finishing, once reading has started again since it began, as a
+     * resumed download makes it, starts another, which goes on from where it stopped.
      */
     internal fun startIndex() {
+        if (indexing || released) return
         val original = document.buffers.original ?: return
         if (original.index?.isComplete == true) return
         indexCancelled = false
+        indexing = true
+        val reading = readings
         val size = original.size
+        // Once a thread that did not finish has ended: it starts again if reading has started again meanwhile.
+        val unfinished = { failure: IOException? ->
+            host.main.post {
+                indexing = false
+                when {
+                    released -> Unit
+                    reading != readings -> if (!changedOnDisk) startIndex()
+                    failure != null -> onChangedOnDisk("line index read failed: $failure")
+                }
+            }
+        }
         thread(name = "index-$name", priority = Thread.MIN_PRIORITY, isDaemon = true) {
             val started = SystemClock.elapsedRealtime()
             var reported = 0L
@@ -1401,13 +1492,22 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                         }
                     }, cancelled = { indexCancelled })
                 } catch (e: IOException) {
-                    host.main.post { if (!released) onChangedOnDisk("line index read failed: $e") }
-                    false
+                    unfinished(e)
+                    return@thread
+                } catch (e: Exception) {
+                    // An exception left uncaught on this thread would end the app.
+                    runeLog("line index of $name failed: $e")
+                    unfinished(null)
+                    return@thread
                 }
-            if (!built) return@thread
+            if (!built) {
+                unfinished(null)
+                return@thread
+            }
             val ms = SystemClock.elapsedRealtime() - started
             runeLog("line index $name lines=${original.index!!.newlineCount + 1} bytes=$size ms=$ms quarters=${quarters.joinToString(",")}")
             host.main.post {
+                indexing = false
                 if (released) return@post
                 try {
                     // Fills in line counts, which reads the partial pages at the ends of pieces of the file, if they are not cached.

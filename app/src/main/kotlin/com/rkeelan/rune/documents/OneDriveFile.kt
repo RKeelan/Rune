@@ -160,6 +160,55 @@ class OneDriveFile(
     }
 
     /**
+     * Resumes [download], which stopped before it was whole, from where it stopped, into the same file and through the same source,
+     * on a thread of its own. Returns what completes, on that thread, with what the resume came to, or null if [download] cannot
+     * be resumed: it is closed, already arriving, stopped for a reason a resume cannot mend (the file changed or deleted, or the
+     * download cancelled), or has no tag to check the file against. A download that stopped for want of room is resumed only once
+     * there is room for the rest of the file; until then the resume ends without asking Graph anything.
+     *
+     * [began] is called, on the download's thread, once Graph has shown the file unchanged, and before any more of its bytes
+     * arrive. A resume that ends before then leaves the download stopped, and its reason changes only where the new one shows it
+     * cannot go on (see [GraphClient.resumeDownload]).
+     */
+    internal fun resume(download: OneDriveDownload, began: () -> Unit): CompletableFuture<GraphResult<Downloaded>>? {
+        val reason = download.stoppedBecause ?: return null
+        if (reason !in RESUMABLE || download.opened.tag == null) return null
+        val attempt = download.beginAttempt() ?: return null
+        thread(name = "download-$name", isDaemon = true) {
+            val started = SystemClock.elapsedRealtime()
+            val result =
+                try {
+                    val missing = download.size - download.arrived
+                    if (reason == DownloadStoppedException.Reason.STORAGE_FAILED && freeSpace(download.directory) < missing) {
+                        GraphResult.Failed("no room for the rest")
+                    } else {
+                        runeLog("download of $name resuming at ${download.arrived} of ${download.size} bytes, after $reason")
+                        graph().resumeDownload(ref, download.source, download.file, attempt.cancellation) {
+                            runeLog("download of $name resumed")
+                            began()
+                        }
+                    }
+                } catch (e: Exception) {
+                    // Whatever the download did not expect, as anything its callback throws, since on this thread it would end the app.
+                    // Only the class: a message could quote a URL.
+                    GraphResult.Failed(e.javaClass.simpleName)
+                }
+            val millis = SystemClock.elapsedRealtime() - started
+            // A failure's reason never holds a token or a pre-authenticated URL (see GraphResult.Failed).
+            runeLog(
+                when (result) {
+                    is GraphResult.Success -> "download of $name complete, resumed: ${result.value.opened.size} bytes in $millis ms"
+                    is GraphResult.Failed -> "resumed download of $name failed after $millis ms: ${result.reason}${if (result.offline) " (offline)" else ""}"
+                    else -> "resumed download of $name ended after $millis ms: $result"
+                },
+            )
+            download.attemptEnded()
+            attempt.finished.complete(result)
+        }
+        return attempt.finished
+    }
+
+    /**
      * Uploads [from] over the file, replacing it whole or not at all (see [GraphClient.upload]), with `If-Match` on the tag
      * [recorded] holds, unless [overwrite]. A stamp with no tag, and a file whose last write is unconfirmed, have the item fetched
      * first ([tagToMatch]). It never says it is [WriteProgress.written], since the file's stamp comes with the commit; instead it
@@ -328,6 +377,14 @@ class OneDriveFile(
         // Numbers the downloads made in this process, so that each has a file of its own.
         private val downloads = AtomicLong()
 
+        /** Why a download may stop that a resume may mend: the file may be unchanged, and the rest of it can still arrive. */
+        private val RESUMABLE =
+            setOf(
+                DownloadStoppedException.Reason.SIGN_IN_NEEDED,
+                DownloadStoppedException.Reason.STORAGE_FAILED,
+                DownloadStoppedException.Reason.FAILED,
+            )
+
         /**
          * The file in OneDrive that [key] names, as [recent] remembers it if it was opened before: by the IDs Graph gave, its name,
          * and its folder. Without them it is reached by the IDs its key holds, and goes by a stand-in for its name until opened.
@@ -372,13 +429,19 @@ class OneDriveFile(
  * A file in OneDrive as it downloads into [file], in its journal's directory, read as it arrives through [source] (see
  * [DownloadSource]): a read waits for the bytes it asks for. [finished] completes, on the download's thread, with what the download
  * came to. Closing it cancels the download, and deletes [file] unless the document has taken it to make its original ([take]).
+ *
+ * A download that stopped before it was whole can be resumed ([OneDriveFile.resume]), one attempt at a time, each with a
+ * [Cancellation] of its own, which [cancel] and closing cancel, and with [finished] its own.
  */
 class OneDriveDownload internal constructor(
-    private val source: DownloadSource,
-    private val file: Path,
-    private val cancellation: Cancellation,
-    val finished: CompletableFuture<GraphResult<Downloaded>>,
+    internal val source: DownloadSource,
+    internal val file: Path,
+    cancellation: Cancellation,
+    finished: CompletableFuture<GraphResult<Downloaded>>,
 ) : ByteSource {
+    /** An attempt at the download, the first or a resume: what cancels it, and what completes with what it came to. */
+    internal class Attempt(val cancellation: Cancellation, val finished: CompletableFuture<GraphResult<Downloaded>>)
+
     override val size: Long get() = source.size
 
     /** The file's stamp as the download began, with its `cTag`. */
@@ -390,14 +453,60 @@ class OneDriveDownload internal constructor(
     /** Why the download stopped before every byte arrived, or null if it has not. */
     val stoppedBecause: DownloadStoppedException.Reason? get() = source.stoppedBecause
 
+    /** The journal's directory, which holds [file]. */
+    internal val directory: File get() = file.parent.toFile()
+
     // Guarded by this.
     private var closed = false
     private var taken = false
 
+    // The attempt in progress, or else the last one. Guarded by this.
+    private var attempt = Attempt(cancellation, finished)
+
+    // Whether an attempt, the first or a resume, is in progress. Guarded by this.
+    private var running = true
+
+    init {
+        finished.whenComplete { _, _ -> attemptEnded() }
+    }
+
     override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int = source.read(position, dst, offset, length)
 
+    /** What completes, on the download's thread, with what the latest attempt at the download came to. */
+    val finished: CompletableFuture<GraphResult<Downloaded>> get() = synchronized(this) { attempt.finished }
+
     /** Stops the download, as closing its document does. A read waiting for bytes it never brought then fails. */
-    fun cancel() = cancellation.cancel()
+    fun cancel() = synchronized(this) { attempt.cancellation }.cancel()
+
+    /**
+     * Begins an attempt to resume the download, and returns it, unless this is closed, taken, or already has an attempt in
+     * progress, when it returns null, so that two resumes never write the same file.
+     */
+    @Synchronized
+    internal fun beginAttempt(): Attempt? {
+        if (closed || taken || running) return null
+        running = true
+        return Attempt(Cancellation(), CompletableFuture()).also { attempt = it }
+    }
+
+    /**
+     * The attempt in progress has ended. A resume that ended after this was closed deletes [file], in case closing deleted it while
+     * the resume still had it open.
+     */
+    internal fun attemptEnded() {
+        val delete =
+            synchronized(this) {
+                running = false
+                closed && !taken
+            }
+        if (delete) {
+            try {
+                Files.deleteIfExists(file)
+            } catch (e: IOException) {
+                runeLog("could not delete ${file.fileName}: $e")
+            }
+        }
+    }
 
     /**
      * Moves the whole download to [to], for the document to make its original, unless this has been closed, when it returns false.
@@ -415,7 +524,7 @@ class OneDriveDownload internal constructor(
     override fun close() {
         if (closed) return
         closed = true
-        cancellation.cancel()
+        attempt.cancellation.cancel()
         try {
             source.close()
         } finally {

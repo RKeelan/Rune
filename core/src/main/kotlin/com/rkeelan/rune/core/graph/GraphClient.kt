@@ -92,6 +92,15 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
         Download(this, ref, into, cancel).run(began)
 
     /**
+     * Resumes the download that [source] reads, of the file [ref] names into [into], which stopped before it was whole, from where
+     * it stopped, with `Range`. It ends as [GraphResult.ChangedDuringDownload] if the file's tag or size is no longer the one the
+     * download began with, or if the download had no tag. Once it has found the file unchanged, and before any more of its bytes
+     * arrive, it calls [began], and [source] takes reads of the missing bytes again (see [Download]).
+     */
+    fun resumeDownload(ref: ItemRef, source: DownloadSource, into: Path, cancel: Cancellation, began: () -> Unit = {}): GraphResult<Downloaded> =
+        Download(this, ref, into, cancel, resuming = source).run { began() }
+
+    /**
      * Uploads [from] over the file [ref] names, replacing it whole or not at all, and returns the file as it then is. With [ifMatch],
      * the file's recorded `cTag`, OneDrive replaces it only if its tag is still that one, and otherwise the upload returns
      * [GraphResult.PreconditionFailed]; without it, as for Overwrite, it replaces the file whatever its tag. It tells [progress]

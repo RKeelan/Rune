@@ -792,6 +792,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /** Checks each open document's file for changes made elsewhere, as on returning to the foreground. */
     fun checkForChanges() = open.forEach { it.checkForChanges() }
 
+    /**
+     * Resumes each open document's file in OneDrive that stopped arriving for a reason a resume may mend, as on returning to the
+     * foreground and once signed in (see [OpenDocument.resumeArrival]).
+     */
+    fun resumeArrivals() = open.forEach { it.resumeArrival() }
+
     /** Writes each open document's journal to storage, as on going to the background, where the app may be killed. */
     fun flushJournals() = open.forEach { it.flushJournal() }
 

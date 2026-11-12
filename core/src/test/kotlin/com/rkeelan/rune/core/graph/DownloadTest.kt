@@ -5,6 +5,7 @@ import com.rkeelan.rune.core.returnsAtOnce
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -336,6 +337,70 @@ class DownloadTest {
         val millis = (System.nanoTime() - started) / 1_000_000
         assertTrue("300 KB at 1 MB a second took $millis ms", millis >= 250)
         assertArrayEquals(bytes, Files.readAllBytes(into))
+    }
+
+    /** Downloads the file until the download URL refuses it, 100,000 bytes in, and returns the source, which stopped then. */
+    private fun refused(): DownloadSource {
+        fake.fail(FakeGraph.Fault.Cut(100_000), matches = ::isDownload)
+        fake.fail(FakeGraph.Fault.Status(403, code = "accessDenied"), times = 5, matches = ::isDownload)
+        assertTrue(download() is GraphResult.Failed)
+        return sources.single().also { assertEquals(DownloadStoppedException.Reason.FAILED, it.stoppedBecause) }
+    }
+
+    private fun resume(source: DownloadSource, began: () -> Unit = {}) = client.resumeDownload(ref, source, into, Cancellation(), began)
+
+    @Test
+    fun `a download that stopped resumes from where it stopped, through the same source, once the file is found unchanged`() {
+        val source = refused()
+        val before = downloads.size
+        var began = false
+        val result = resume(source) { began = true }
+        assertTrue("Expected success, got $result", result is GraphResult.Success)
+        assertTrue(began)
+        assertEquals(source.opened, (result as GraphResult.Success).value.opened)
+        assertNull(source.stoppedBecause)
+        assertArrayEquals(bytes, Files.readAllBytes(into))
+        assertArrayEquals(bytes, read(source, 0, bytes.size))
+        assertEquals(1, downloads.size - before)
+        assertEquals("bytes=100000-", downloads.last().header("Range"))
+    }
+
+    @Test
+    fun `a resume that finds the file changed asks for none of its bytes, and leaves the source stopped as changed`() {
+        val source = refused()
+        val before = downloads.size
+        fake.write(file, Random(2).nextBytes(300_000))
+        var began = false
+        assertEquals(GraphResult.ChangedDuringDownload, resume(source) { began = true })
+        assertFalse(began)
+        assertEquals(before, downloads.size)
+        assertEquals(DownloadStoppedException.Reason.CHANGED, source.stoppedBecause)
+        assertArrayEquals(slice(0, 100_000), Files.readAllBytes(into).copyOf(100_000))
+        try {
+            read(source, 200_000, 1000)
+            fail("A read past the download did not fail")
+        } catch (e: DownloadStoppedException) {
+            assertEquals(DownloadStoppedException.Reason.CHANGED, e.reason)
+        }
+    }
+
+    @Test
+    fun `a resume whose first answer is of a newer version, by its ETag, ends as changed rather than stitching the two`() {
+        val source = refused()
+        // The item is fetched and found unchanged, and the file changes before its bytes are asked for; HttpURLConnection sends the
+        // request again by itself, whose answer's ETag differs from the stopped download's last.
+        fake.fail(FakeGraph.Fault.DropAfter { fake.write(file, Random(2).nextBytes(300_000)) }, matches = ::isDownload)
+        assertEquals(GraphResult.ChangedDuringDownload, resume(source))
+        assertEquals(DownloadStoppedException.Reason.CHANGED, source.stoppedBecause)
+        assertEquals(100_000L, source.downloaded)
+    }
+
+    @Test
+    fun `a resume that cannot reach Graph leaves the source stopped as it was`() {
+        val source = refused()
+        val offline = GraphClient(tokens, GraphEndpoints("http://127.0.0.1:9", "http://127.0.0.1:9"))
+        assertTrue(offline.resumeDownload(ref, source, into, Cancellation()) is GraphResult.Failed)
+        assertEquals(DownloadStoppedException.Reason.FAILED, source.stoppedBecause)
     }
 
     @Test

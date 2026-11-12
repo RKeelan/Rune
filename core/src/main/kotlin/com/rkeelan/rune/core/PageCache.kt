@@ -23,7 +23,8 @@ class PageNotReadyException : RuntimeException(null, null, false, false)
  * the same bytes (see [replaceSource]), so pages already kept stay valid.
  *
  * A read of the source that fails, typically because another process truncated the file, stops all further reading of it: pages
- * kept can still be read, and every other read throws [SourceChangedException]. The pool hears of the failure once.
+ * kept can still be read, and every other read throws [SourceChangedException]. The pool hears of the failure once. Reading
+ * starts again only once the source can give the bytes it failed to ([restart]).
  */
 class PageCache(source: ByteSource, val pool: PagePool) {
     /** A cache whose pages are kept in a pool of its own, of [maxPages] pages of [pageSize] bytes, read on the calling thread. */
@@ -145,6 +146,15 @@ class PageCache(source: ByteSource, val pool: PagePool) {
     /** Stops reading the source, as a failed read does, when the file is found to have changed some other way. */
     fun stop() {
         stopped = true
+    }
+
+    /**
+     * Reads the source again after reading it stopped, once it can give the bytes it failed to, as a download of a file in OneDrive
+     * that stopped and has been resumed can. The pool hears of the next failure, if there is one.
+     */
+    fun restart() {
+        synchronized(this) { reported = false }
+        stopped = false
     }
 
     private fun fail(e: IOException) {

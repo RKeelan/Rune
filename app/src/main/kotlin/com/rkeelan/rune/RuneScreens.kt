@@ -5,8 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.ReportDrawn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.rkeelan.rune.core.graph.Cancellation
@@ -16,6 +18,8 @@ import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.OneDriveAccount
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 
 /** What the screens ask the activity to do beyond changing screens. */
 class ScreenActions(
@@ -35,9 +39,9 @@ class ScreenActions(
 
 /**
  * The screen [navigation] has on top. Back closes it, and never closes a document; in the picker, it goes up a level. Returning
- * to the foreground checks the open documents' files for changes made elsewhere, and lists again the folder the picker shows,
- * and going to the background writes the documents' journals to storage and closes for good the document whose close Undo was
- * offered for.
+ * to the foreground checks the open documents' files for changes made elsewhere, resumes those in OneDrive that stopped arriving,
+ * and lists again the folder the picker shows, and going to the background writes the documents' journals to storage and closes
+ * for good the document whose close Undo was offered for. Signing in resumes those that stopped arriving too.
  */
 @Composable
 fun RuneScreens(
@@ -52,7 +56,11 @@ fun RuneScreens(
     val interactions = LocalInteractions.current
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         documents.checkForChanges()
+        documents.resumeArrivals()
         picker.foreground()
+    }
+    LaunchedEffect(oneDrive) {
+        snapshotFlow { oneDrive.signedIn }.drop(1).filter { it }.collect { documents.resumeArrivals() }
     }
     val activity = LocalActivity.current
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {

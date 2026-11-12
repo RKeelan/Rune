@@ -28,6 +28,14 @@ data class Downloaded(val opened: FileStamp, val now: FileStamp?)
  * when the file has changed or been deleted, the sign-in is needed, Graph refuses it, or it cannot be written to storage. A
  * download URL that refuses five answers in a row, while Graph answers the fetches of the item, is a refusal too. Once it is
  * complete, it is forced to storage, and the item is fetched once more for its tag.
+ *
+ * Given [resuming], the source of a download of the same file into [into] that stopped before it was whole, it goes on from
+ * where that one stopped, into the same file and through the same source, rather than starting again. It first fetches the item,
+ * and ends as changed, without touching the source, if the tag or the size is not the one the stopped download began with, so
+ * that the file is never stitched from two versions. The first answer's `ETag` is compared with the last one the stopped
+ * download had, as within a download. Only once the item matches does the source take reads of the missing bytes again, waiting
+ * for them. A resume that ends before that leaves the source stopped, and gives it the new reason only where the reason shows the
+ * download cannot go on as it is: the file changed or deleted, or the sign-in needed.
  */
 internal class Download(
     private val client: GraphClient,
@@ -35,6 +43,7 @@ internal class Download(
     private val into: Path,
     private val cancel: Cancellation,
     private val firstWaitMillis: Long = 1000,
+    private val resuming: DownloadSource? = null,
 ) {
     private val http = client.http
 
@@ -52,7 +61,14 @@ internal class Download(
             result = graphResult { GraphResult.Success(download(began)) }
             return result
         } finally {
-            source?.stop(stopReason(result))
+            val reason = stopReason(result)
+            val started = source
+            if (started != null) {
+                started.etag = etag
+                started.stop(reason)
+            } else if (reason in DECISIVE) {
+                resuming?.stop(reason)
+            }
         }
     }
 
@@ -60,12 +76,32 @@ internal class Download(
         val item = client.fetchWhole(ref, cancel)
         if (item.folder != null) throw UnreadableAnswerException("A folder cannot be downloaded")
         val described = item.toItem(ref.driveId)
-        val opened = described.stamp
+        val stopped = resuming
+        val opened = stopped?.opened ?: described.stamp
         val size = item.size ?: throw UnreadableAnswerException("Graph gave no size")
+        // Without a tag, nothing shows that the file is still the version the stopped download began with.
+        if (stopped != null && (opened.tag == null || item.cTag != opened.tag || size != stopped.size)) throw ChangedDuringDownloadException()
         var url = downloadUrl(item)
-        val channel = storage { FileChannel.open(into, StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING) }
+        // A resume writes on where the stopped download left off, and never creates the file, which closing its document deletes.
+        val channel =
+            storage {
+                if (stopped != null) {
+                    FileChannel.open(into, StandardOpenOption.WRITE)
+                } else {
+                    FileChannel.open(into, StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)
+                }
+            }
         try {
-            val source = storage { DownloadSource(into, size, opened, described.name) }.also { source = it }
+            val source =
+                if (stopped != null) {
+                    have = stopped.downloaded
+                    etag = stopped.etag
+                    stopped.restart()
+                    stopped
+                } else {
+                    storage { DownloadSource(into, size, opened, described.name) }
+                }
+            this.source = source
             began(source)
             var idle = 0
             var refusals = 0
@@ -233,6 +269,14 @@ internal class Download(
         const val MAX_WAIT_MILLIS = 30_000L
         const val MAX_REFUSALS = 5
         val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)")
+
+        /** The reasons a resume that ends before it began gives the stopped source, since they show it cannot go on as it is. */
+        val DECISIVE =
+            setOf(
+                DownloadStoppedException.Reason.CHANGED,
+                DownloadStoppedException.Reason.DELETED,
+                DownloadStoppedException.Reason.SIGN_IN_NEEDED,
+            )
     }
 }
 

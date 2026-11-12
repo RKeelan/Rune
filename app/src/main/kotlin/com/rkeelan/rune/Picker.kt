@@ -203,11 +203,11 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
 
     /**
      * Whether [item], a file listed in a folder, can be renamed: with a sign-in, while its document, if it is open, is neither
-     * saving, reloading, nor still arriving, and while the picker waits for nothing.
+     * saving, reloading, nor holding only part of the file (see [OpenDocument.isPartial]), and while the picker waits for nothing.
      */
     fun canRename(item: ListedItem): Boolean {
         val document = opener.documents.find(item.key)
-        return current().signedIn && waiting == null && document?.isSaving != true && document?.isReloading != true && document?.isArriving != true
+        return current().signedIn && waiting == null && document?.isSaving != true && document?.isReloading != true && document?.isPartial != true
     }
 
     /** Puts the field that renames [item], a file in [screen]'s folder, in [screen]'s bar, as a long press on it asks. */
