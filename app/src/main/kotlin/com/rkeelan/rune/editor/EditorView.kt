@@ -1764,6 +1764,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             selectionStart = min
             selectionEnd = maxOf(offset, min)
         }
+        if (selectionStart != min || selectionEnd != max) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
         afterChange(setEditableSelection())
     }
 

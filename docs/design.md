@@ -300,6 +300,7 @@ A View suits this better than a Compose layout for three reasons. The pieces a t
 * A triple tap selects the line there, from just after the line break before it until just after its own, so that Cut takes the line whole; a line ending in CR LF has both bytes of its break selected. The last line, which has no break, is selected to the end of the document. A line wrapped across rows, or drawn in segments, is selected whole, and the view stays where it was rather than following the cursor to the line's end.
 * The line is looked for on the main thread within the blocks on screen and 8 KB either side of them, through the view's reading guard, so it never waits on storage. A line that reaches further, as a line of 20 MB does, or whose search needs a page not yet read, is found on a thread of its own in the version shown, and selected once found only if the document and the selection are still as they were; until then the word the second tap selected stays. A tap, or closing the document, stops the search. A selection may reach beyond the keyboard's window, as Select all's does.
 * A touch that starts on a selection handle drags the handle, and one that starts on the scrollbar's thumb drags the thumb. Neither is a tap, and either ends a run of taps.
+* A handle's drag gives a haptic tick (`TEXT_HANDLE_MOVE`) each time it moves the selection's end to another character, and none while the end stays where it is.
 
 ### The keyboard window
 

@@ -3,6 +3,7 @@ package com.rkeelan.rune.editor
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
@@ -19,6 +20,7 @@ import com.rkeelan.rune.shutDownWhenDone
 import com.rkeelan.rune.testDocuments
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,7 +39,7 @@ import java.util.concurrent.ThreadFactory
 
 /**
  * Taps on the text: a single tap puts the cursor there and opens the keyboard unless a second tap soon follows, a double tap selects a word at the first tap's
- * place, and a triple tap selects a line with its line break. Each is sent as the MotionEvents a finger makes, at chosen times,
+ * place, and a triple tap selects a line with its line break; and drags of a selection handle, which tick as the selection changes. Each is sent as the MotionEvents a finger makes, at chosen times,
  * with native graphics, so that characters have widths and a tap lands on the one it aims at.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -244,6 +246,36 @@ class TapSelectTest {
         // A tap on the text just after is a first tap, which puts the cursor there.
         taps(view, 2, 1)
         assertEquals(2L to 2L, selection(view))
+    }
+
+    /** Drags from [from] to [to], touching, moving, and lifting there. */
+    private fun drag(view: EditorView, from: Pair<Float, Float>, to: Pair<Float, Float>) {
+        val down = clock
+        touch(view, MotionEvent.ACTION_DOWN, down, down, from.first, from.second)
+        touch(view, MotionEvent.ACTION_MOVE, down, down + 50, to.first, to.second)
+        touch(view, MotionEvent.ACTION_UP, down, down + 100, to.first, to.second)
+        clock += 200
+    }
+
+    @Test
+    fun `dragging a selection handle to another character ticks`() {
+        val (view, _) = editor("hello world\nsecond line\n")
+        taps(view, 8, 2)
+        assertEquals(6L to 11L, selection(view))
+        val handle = checkNotNull(view.endHandlePoint())
+        drag(view, handle, checkNotNull(view.pointAt(9)).first to handle.second)
+        assertEquals(6L to 9L, selection(view))
+        assertEquals(HapticFeedbackConstants.TEXT_HANDLE_MOVE, shadowOf(view).lastHapticFeedbackPerformed())
+    }
+
+    @Test
+    fun `dragging a selection handle within its character does not tick`() {
+        val (view, _) = editor("hello world\nsecond line\n")
+        taps(view, 8, 2)
+        val handle = checkNotNull(view.endHandlePoint())
+        drag(view, handle, handle.first + 1 to handle.second)
+        assertEquals(6L to 11L, selection(view))
+        assertNotEquals(HapticFeedbackConstants.TEXT_HANDLE_MOVE, shadowOf(view).lastHapticFeedbackPerformed())
     }
 
     @Test
