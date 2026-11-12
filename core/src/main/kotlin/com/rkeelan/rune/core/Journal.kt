@@ -10,6 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -301,6 +302,9 @@ class Journal private constructor(
         private const val MAGIC = 0x52756e654a6e6c31L // "RuneJnl1"
         private const val MAX_RECORD = 1 shl 20
         private const val LOG = "log"
+
+        /** The log that [move] writes beside a journal's log, whose head names the key the journal moves to. */
+        const val MOVED_LOG = "log.moving"
         private const val ADD = "add"
         private const val ARCHIVE = "archive"
         internal const val ORIGINAL_PREFIX = "original-"
@@ -496,6 +500,8 @@ class Journal private constructor(
             val first = records.firstOrNull()
             if (first == null || first.type != IDENTITY) throw JournalException("$logPath is not a journal")
             var identity = readIdentity(first.data)
+            // Later records keep the key the journal had when they were written, which a move changes only in the head.
+            val uri = identity.uri
             val saves = records.count { it.type == SAVE_END }
             val lastSave =
                 records.lastOrNull { it.type == SAVE_END }?.data?.let {
@@ -621,7 +627,7 @@ class Journal private constructor(
                     identity = onto
                     document.suspect = true
                 }
-                journal.identity = identity
+                journal.identity = identity.copy(uri = uri)
                 // Remove what a save that never finished left behind, and originals no longer read whose deletion was lost.
                 archive.truncate(archiveEnd)
                 journal.archiveEnd = archiveEnd
@@ -711,6 +717,61 @@ class Journal private constructor(
         }
 
         /**
+         * Moves the closed journal in [directory] to [to], for the file [uri] names, with its edits, undo history, saves, and
+         * originals, in three steps, each forced to storage before the next, so that the app being killed or the power cut at any
+         * point leaves one journal, under one key:
+         *
+         * 1. [writeMoved] writes a log whose head names [uri], beside the log.
+         * 2. [replaceWithMoved] puts it in the log's place, after which the head names [uri] but the journal is still in [directory].
+         * 3. [moveDirectory] renames [directory] to [to].
+         *
+         * A process that ends after step 1 leaves the journal under its old key, with a [MOVED_LOG] for the app to delete when it
+         * next starts. One that ends after step 2 leaves a journal whose head names a key whose directory is not [directory], which
+         * the app finishes moving when it next starts, unless [to] then holds a journal. [to] must not exist.
+         */
+        fun move(directory: Path, to: Path, uri: String) {
+            if (Files.exists(to)) throw IOException("$to already exists")
+            writeMoved(directory, uri)
+            replaceWithMoved(directory)
+            moveDirectory(directory, to)
+        }
+
+        /**
+         * Step 1 of [move]: writes [MOVED_LOG] in [directory], a copy of the closed journal's log whose head names [uri], with the
+         * size, time, and tag it recorded, and every record after the head as it was, and forces it to storage. Leaves the log as it
+         * was. Throws [JournalException] if the log does not start with a journal's first record, whole.
+         */
+        fun writeMoved(directory: Path, uri: String) {
+            val identity = peek(directory)
+            val bytes = Files.readAllBytes(directory.resolve(LOG))
+            // The head's length, its type and identity, and its checksum, after the magic number, as [peek] has checked.
+            val rest = 8 + 4 + ByteBuffer.wrap(bytes).getInt(8) + 4
+            val head = encodeRecord(IDENTITY) { writeIdentity(identity.copy(uri = uri)) }
+            val moved = ByteBuffer.allocate(8 + head.size + bytes.size - rest)
+            moved.putLong(MAGIC).put(head).put(bytes, rest, bytes.size - rest)
+            val target = directory.resolve(MOVED_LOG)
+            FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use {
+                writeFully(it, moved.array(), moved.capacity(), 0)
+                it.force(true)
+            }
+        }
+
+        /** Step 2 of [move]: replaces the log in [directory] with the [MOVED_LOG] [writeMoved] wrote, and forces the directory. */
+        fun replaceWithMoved(directory: Path) {
+            Files.move(directory.resolve(MOVED_LOG), directory.resolve(LOG), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            forceDirectory(directory)
+        }
+
+        /**
+         * Step 3 of [move], and how the app finishes a move that a process ending after step 2 left: renames [directory] to [to],
+         * and forces the directory that holds them.
+         */
+        fun moveDirectory(directory: Path, to: Path) {
+            Files.move(directory, to, StandardCopyOption.ATOMIC_MOVE)
+            forceDirectory(to.toAbsolutePath().parent)
+        }
+
+        /**
          * Deletes the journal in [directory]: its log first, after which [exists] is false, so that nothing replays what is left,
          * and then its add buffer, archive, and originals. Other files, such as a download, are left. The journal must be closed.
          */
@@ -720,10 +781,10 @@ class Journal private constructor(
             Files.list(directory).use { files -> files.toList() }.filter(::isJournals).forEach { Files.deleteIfExists(it) }
         }
 
-        /** Whether [file] is one of a journal's own: its log, add buffer, archive, or an original. */
+        /** Whether [file] is one of a journal's own: its log, a log being moved, its add buffer, archive, or an original. */
         private fun isJournals(file: Path): Boolean {
             val name = file.fileName.toString()
-            return name == LOG || name == ADD || name == ARCHIVE || name.startsWith(ORIGINAL_PREFIX)
+            return name == LOG || name == MOVED_LOG || name == ADD || name == ARCHIVE || name.startsWith(ORIGINAL_PREFIX)
         }
 
         /** The identity in the last ONTO record of [records], if there is one, which a journal's later edits were made against. */

@@ -48,6 +48,19 @@ class Recents(private val file: File, private val writer: Executor, private val 
     /** Records that the file [key] names is now called [name], without moving it. */
     fun renamed(key: String, name: String) = update(files.map { if (it.key == key) it.copy(name = name) else it })
 
+    /**
+     * Records that the file [from] named is now [document], under a key of its own, in [from]'s place and with its time, as when its
+     * document has been moved to it. An entry already under [document]'s key is dropped.
+     */
+    fun moved(from: String, document: DocumentFile) {
+        val ref = (document as? OneDriveFile)?.ref
+        update(
+            files.filter { it.key != document.key }.map {
+                if (it.key == from) RecentFile(document.key, document.name, document.location, it.openedAt, ref?.driveId, ref?.itemId) else it
+            },
+        )
+    }
+
     /** Forgets [key], as for a file that can no longer be opened. */
     fun forget(key: String) = update(files.filter { it.key != key })
 

@@ -129,6 +129,16 @@ class NavigationTest {
     }
 
     @Test
+    fun `the editors of a document moved to another key show it under that key, and nothing else changes`() {
+        val other = Screen.Editor("content://docs/Other.md")
+        navigation.open(log)
+        navigation.open(other)
+        navigation.open(log)
+        navigation.rekey(log.key, "onedrive:drive/new")
+        assertEquals(listOf(Screen.Home, Screen.Editor("onedrive:drive/new"), other, Screen.Editor("onedrive:drive/new")), navigation.stack)
+    }
+
+    @Test
     fun `the screens survive being serialised, as the activity saves them`() {
         navigation.open(Screen.Picker)
         navigation.open(Screen.Folder(listOf(FolderStep.ROOT)))

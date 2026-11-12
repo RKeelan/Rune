@@ -37,6 +37,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var interactions: InteractionTimer
     private lateinit var closing: Closing
     private lateinit var picker: Picker
+
+    /** Has [navigation] follow a document moved to another key. */
+    private lateinit var followMoves: (String, String) -> Unit
     private lateinit var updates: AppUpdates
 
     /** The touch that started the file being opened, timed until its editor shows. */
@@ -58,8 +61,12 @@ class MainActivity : ComponentActivity() {
 
         @Suppress("UNCHECKED_CAST")
         val saved = savedInstanceState?.getSerializable(SCREENS, ArrayList::class.java) as List<Screen>?
-        val recreated = saved?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
+        // An editor saved under a key its document has since been moved from follows it to its new key.
+        val followed = saved?.map { if (it is Screen.Editor) Screen.Editor(documents.currentKey(it.key)) else it }
+        val recreated = followed?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
+        followMoves = navigation::rekey
+        documents.onKeyMoved = followMoves
         closing = app.closing
         val opener = Picker.FileOpener(documents) { item, chain -> app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain)) }
         picker = Picker(navigation, opener) { app.oneDrive }
@@ -114,6 +121,12 @@ class MainActivity : ComponentActivity() {
         // A sign-in's redirect arrives in onNewIntent, before this. Returning here without one, as Back from the Custom Tab does,
         // ends the sign-in, so that no later redirect can answer it.
         app.oneDrive.abandonSignIn()
+    }
+
+    override fun onDestroy() {
+        // A move that ends before the next activity starts is followed by the key it saves under ([Documents.currentKey]).
+        if (app.documents.onKeyMoved === followMoves) app.documents.onKeyMoved = null
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

@@ -126,6 +126,11 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
         if (closePicker() != editor) open(editor)
     }
 
+    /** Has each editor of the document whose key was [from] show it under [to], the key it has been moved to. */
+    fun rekey(from: String, to: String) {
+        for (i in screens.indices) if (screens[i] == Screen.Editor(from)) screens[i] = Screen.Editor(to)
+    }
+
     /** Closes the editors of documents that are no longer open, as after the process has been restarted. */
     fun closeEditorsExcept(open: (String) -> Boolean) {
         screens.removeAll { it is Screen.Editor && !open(it.key) }

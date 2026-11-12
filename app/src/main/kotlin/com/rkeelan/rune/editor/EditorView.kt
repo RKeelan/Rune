@@ -375,7 +375,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     /** Where the editor is now, to return to. */
-    fun position(): EditorPosition = EditorPosition(anchor, selectionStart, selectionEnd, jump)
+    override fun position(): EditorPosition = EditorPosition(anchor, selectionStart, selectionEnd, jump)
 
     /**
      * Whether the lines are numbered in a gutter beside the text. Changing it while a document is shown rewraps the text at its new

@@ -88,6 +88,9 @@ interface DocumentListener {
 
     /** The file has changed on disk, and reading it has stopped. */
     fun onChangedOnDisk()
+
+    /** Where the editor is in the document now. */
+    fun position(): EditorPosition
 }
 
 /**
@@ -123,9 +126,10 @@ class DocumentHost(
 
     /**
      * Deletes the directories in [privateDir] that hold no journal to recover, such as those of documents an earlier process
-     * opened but never edited, and from those that do, the downloads of files in OneDrive that an earlier process left unfinished.
-     * Journals that could not be replayed and were kept are left alone. [Documents] runs it when the app starts, before any open,
-     * and each open waits for it before looking in [privateDir].
+     * opened but never edited, and from those that do, the downloads of files in OneDrive that an earlier process left unfinished,
+     * and the log of a move ([Journal.move]) that it left before that log took the journal's own log's place. Journals that could
+     * not be replayed and were kept are left alone. [Documents] runs it when the app starts, before any open, and each open waits
+     * for it before looking in [privateDir].
      */
     fun removeUnusedDirectories() {
         for (directory in privateDir.listFiles().orEmpty()) {
@@ -133,15 +137,16 @@ class DocumentHost(
             if (KEEPING in directory.name || !Journal.exists(directory.toPath())) {
                 directory.deleteRecursively()
             } else {
-                directory.listFiles { file -> file.name.startsWith(OneDriveFile.DOWNLOAD_PREFIX) }?.forEach { it.delete() }
+                directory.listFiles { file -> file.name.startsWith(OneDriveFile.DOWNLOAD_PREFIX) || file.name == Journal.MOVED_LOG }?.forEach { it.delete() }
             }
         }
     }
 
     /**
      * The journals earlier processes left in [privateDir], each with the key of its file, which its log's first record names.
-     * Journals set aside as kept are not among them. A journal that names no file, or one whose directory is not the one its key
-     * names, is left where it is. [Documents] runs it when the app starts, after [removeUnusedDirectories].
+     * Journals set aside as kept are not among them. A journal whose directory is not the one its key names was being moved there
+     * when its process ended ([Journal.move]), and is moved there now, unless that directory exists, when it is left where it is,
+     * as is a journal that names no file. [Documents] runs it when the app starts, after [removeUnusedDirectories].
      */
     fun findJournals(): List<FoundJournal> = privateDir.listFiles().orEmpty().mapNotNull { directory ->
         if (KEPT in directory.name) return@mapNotNull null
@@ -153,11 +158,24 @@ class DocumentHost(
                 runeLog("the journal in $directory names no file, and is left there: $e")
                 return@mapNotNull null
             }
-        if (journalDirectory(key) != directory) {
-            runeLog("the journal in $directory is for $key, whose journal belongs elsewhere, and is left there")
+        val target = journalDirectory(key)
+        if (target == directory) return@mapNotNull FoundJournal(key, directory)
+        if (target.exists()) {
+            runeLog("the journal in $directory is for $key, whose directory $target exists, and is left there")
             return@mapNotNull null
         }
-        FoundJournal(key, directory)
+        try {
+            Journal.moveDirectory(directory.toPath(), target.toPath())
+        } catch (e: IOException) {
+            // Forcing the rename to storage can fail once the rename is done, which leaves the journal where it belongs.
+            if (directory.exists() || !Journal.exists(target.toPath())) {
+                runeLog("the journal in $directory is for $key, and could not be moved to $target, so is left there: $e")
+                return@mapNotNull null
+            }
+            runeLog("moved the journal in $directory to $target, for $key, but could not force the move to storage: $e")
+        }
+        runeLog("finished moving the journal in $directory to $target, for $key")
+        FoundJournal(key, target)
     }
 
     /**
@@ -282,6 +300,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** The file's stamp when it was opened or last saved, or for a document opened without its file, as its journal records it. */
     private var stamp: FileStamp? = stamp
 
+    /** [stamp], for a move to open the document again with. */
+    internal val recordedStamp: FileStamp? get() = stamp
+
     private val reader: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "pages-$name").apply { isDaemon = true } }
 
     /**
@@ -321,7 +342,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * The file the document was opened from, read until a copy of it or a save makes a file of Rune's own its original. Null if
      * the document opened without its file, as one whose journal records a copy or a save does.
      */
-    private val fileSource: ByteSource? = raw?.let(::closesWhenIdle)
+    private val held: HeldSource? = raw?.let(::HeldSource)
+    private val fileSource: ByteSource? = held?.let(::closesWhenIdle)
 
     /** The download of a file in OneDrive that the document reads, if it reads one, which closing the document cancels. */
     private val download: OneDriveDownload? = raw as? OneDriveDownload
@@ -559,10 +581,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** Opens a file that saving wrote, which becomes the original, to read as the file itself is read. */
     private fun openSaved(path: Path): ByteSource = closesWhenIdle(FileChannelByteSource.open(path))
 
-    /** Reads, on the calling thread, the pages the editor needs to show [position]'s first screen. Called before it is shown. */
-    internal fun loadFirstScreen() {
+    /**
+     * Reads, on the calling thread, the pages the editor needs to show the first screen from [at], which is [position]'s unless
+     * given. Called before it is shown.
+     */
+    internal fun loadFirstScreen(at: Long = position.jump ?: 0L) {
         val tree = document.tree
-        val at = position.jump ?: 0L
         val from = (at - PageCache.DEFAULT_PAGE_SIZE / 8).coerceIn(0, tree.length)
         val to = (at + PageCache.DEFAULT_PAGE_SIZE / 4).coerceIn(from, tree.length)
         // Through the document rather than the file, whose offsets differ from the document's once a journal has been replayed.
@@ -1620,9 +1644,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Closes the document for a reload, leaving its journal as it is, flushed, for the reload to discard once it has set the
-     * edits aside. Returns what completes once its files are closed. The work runs on [DocumentHost.opens] rather than on the
-     * file thread, which a check of the file's stamp may hold up for good; no save is in progress for it to wait for.
+     * Closes the document for a reload, leaving its journal as it is, flushed, for the reload to discard once it has set the edits
+     * aside, or for a move to move ([releaseForMove]). Returns what completes once its files are closed. The work runs on
+     * [DocumentHost.opens] rather than on the file thread, which a check of the file's stamp may hold up for good; no save is in
+     * progress for it to wait for.
      */
     internal fun releaseForReload(): CompletableFuture<Unit> {
         check(saving == null) { "$name was reloaded while it saved" }
@@ -1646,6 +1671,44 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             }
         }
         return closed
+    }
+
+    /**
+     * Whether [Documents.move] can move the document to another key. Not while it saves or reloads, since either may already have
+     * closed or replaced it; nor while it holds only part of a file in OneDrive, or still reads a download, since a download is
+     * written into the journal's directory; nor once it has stopped reading its file; nor for text recovered from a kept journal,
+     * whose key is a file of Rune's own.
+     */
+    val canMove: Boolean
+        get() = !released && !isSaving && !isReloading && !isPartial && !changedOnDisk && !(readsFile && download != null) && !host.isPrivate(key)
+
+    /**
+     * Stops the document taking edits, saves, and journal records while [Documents.move] moves it, as a reload does once it can no
+     * longer be cancelled. [endReload] lets it take them again if the move goes no further.
+     */
+    internal fun beginMove() {
+        beginReload(SystemClock.elapsedRealtime())
+        reloadCommitted()
+    }
+
+    /**
+     * Closes the document for [Documents.move], leaving its journal as it is, flushed, as [releaseForReload] does. Returns what
+     * completes once its files are closed, and the file it was opened from, if it still reads that file, which is left open for
+     * the document that replaces this one, so that the move asks no provider anything.
+     */
+    internal fun releaseForMove(): Pair<CompletableFuture<Unit>, ByteSource?> {
+        val file = if (readsFile) held?.keep() else null
+        return releaseForReload() to file
+    }
+
+    /**
+     * Takes on what [moved], the document this one replaces under another key, knew of its file that its journal does not record:
+     * the stamp, which a rename can change, and whether the file has changed since. [at] is where its editor was.
+     */
+    internal fun takeOver(moved: OpenDocument, at: EditorPosition) {
+        stamp = moved.stamp
+        if (moved.fileChanged) fileChanged = true
+        position = at
     }
 
     /**
@@ -1730,6 +1793,25 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         } else {
             String.format(Locale.ROOT, "%.1f MB", bytes / (1L shl 20).toDouble())
         }
+    }
+}
+
+/**
+ * The file a document was opened from, which closing the document closes, unless [keep] has handed it to the document that replaces
+ * it under another key ([OpenDocument.releaseForMove]).
+ */
+private class HeldSource(private val base: ByteSource) : ByteSource by base {
+    @Volatile
+    private var kept = false
+
+    /** Leaves [base] open when this is closed, and returns it. */
+    fun keep(): ByteSource {
+        kept = true
+        return base
+    }
+
+    override fun close() {
+        if (!kept) base.close()
     }
 }
 

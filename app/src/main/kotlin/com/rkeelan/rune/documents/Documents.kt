@@ -19,6 +19,7 @@ import com.rkeelan.rune.runeLog
 import com.rkeelan.rune.sinceProcessStart
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -204,8 +205,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      *
      * Why the file could not be opened goes to [onFailed], if given, as when Rune's picker opened it and says why under its own
      * title, and otherwise to [error], which Home shows.
+     *
+     * A file whose key a document is being moved to ([move]) is not opened, and this returns false, since the move is about to list
+     * the document of its journal.
      */
     fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onFailed: ((String) -> Unit)? = null, onOpened: (OpenDocument) -> Unit): Boolean {
+        if (moves[file.key]?.to?.key == file.key) return false
         // A restored document closed while Undo is offered keeps its journal, for this open to replay, and a kept journal keeps the
         // text recovered from it.
         closingRestored.removeAll { it.key == file.key }
@@ -467,10 +472,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /** Puts [document], closed with [close], back at [index], unless it has been opened again since. */
     fun undoClose(document: ListedDocument, index: Int) {
         when (document) {
-            is OpenDocument -> {
-                closing.remove(document)
-                if (document !in open) open.add(index.coerceIn(0, open.size), document)
-            }
+            // A document whose close was refused, as one being moved is, was never taken off the list.
+            is OpenDocument -> if (closing.remove(document) && document !in open) open.add(index.coerceIn(0, open.size), document)
 
             is RestoredDocument -> if (closingRestored.remove(document)) restored.add(index.coerceIn(0, restored.size), document)
 
@@ -496,8 +499,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     fun finishClose(document: ListedDocument) {
         when (document) {
             is OpenDocument -> {
-                closing.remove(document)
-                if (document in open) return
+                // A document whose close was refused, as one being moved is, was never taken off the list, and a move may since have
+                // replaced it.
+                if (!closing.remove(document) || document in open) return
                 if (document.isSaving || document.isReloading) {
                     runeLog("${document.name} was not closed, since it is saving or reloading")
                     open.add(0, document)
@@ -789,6 +793,246 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         document.announce(if (document.dirty) "$why. Edits kept." else why, wholeLine = true)
     }
 
+    /** The moves in progress, by the keys each moves from and to. */
+    private val moves = HashMap<String, Moving>()
+
+    /** The key each file moved in this process has now, by the key it had, so that a screen saved under the old key finds it. */
+    private val movedKeys = HashMap<String, String>()
+
+    /** Hears, on the main thread, that the document of the key first given has moved to the second, as the screens must. */
+    var onKeyMoved: ((from: String, to: String) -> Unit)? = null
+
+    /** The key the file [key] named has now, which differs from [key] once its document has been moved in this process. */
+    fun currentKey(key: String): String = movedKeys[key] ?: key
+
+    /**
+     * Moves [document] to [to], a file of another key, with its unsaved edits, undo history, and journal, as when a file is
+     * recreated with a new item ID, or renamed to a new URI. Returns false, and does nothing, if the document cannot be moved
+     * ([OpenDocument.canMove]), or if [to]'s key is in use: by an open document, closing or not, one being opened or moved, or a
+     * restored document. Otherwise [onMoved] hears of the document that takes its place under [to]'s key, or [onFailed] why it
+     * could not be moved, on the main thread. The steps run in turn, and only the first and last on the main thread:
+     *
+     * 1. The document stops taking edits, as during a reload, and its journal is flushed, so that every edit is in storage. A
+     *    flush that fails leaves the document as it was.
+     * 2. The document is closed with its journal as it was, keeping the file it reads, if it still reads the one it was opened from.
+     * 3. After the work asked for before on both keys' journal directories, the journal is moved to [to]'s ([Journal.move]),
+     *    unless that directory already holds a journal, and replayed under [to], reading the file kept in step 2 if it needs it,
+     *    and the pages of the editor's place are read. Nothing in it asks a provider anything.
+     * 4. The new document takes the old one's place in [open], and the recent files, the screens ([onKeyMoved]), and its editor's
+     *    place follow it.
+     *
+     * A move that fails in step 3 leaves the journal under the key it had, and the document replayed from it there. The app being
+     * killed at any point leaves one journal, under one key or the other (see [DocumentHost.findJournals]).
+     */
+    fun move(document: OpenDocument, to: DocumentFile, onFailed: (String) -> Unit = {}, onMoved: (OpenDocument) -> Unit = {}): Boolean {
+        val from = document.key
+        val key = to.key
+        val inUse =
+            key == from || host.isPrivate(key) || find(key) != null || closing.any { it.key == key } || key in opening || key in moves ||
+                restoredFor(key) != null
+        if (document !in open || !document.canMove || inUse) {
+            runeLog("${document.name} was not moved to $key, since it cannot be moved now or the key is in use")
+            return false
+        }
+        val attempt = Moving(document, to, onMoved, onFailed)
+        moves[from] = attempt
+        moves[key] = attempt
+        document.beginMove()
+        runeLog("moving ${document.name} from $from to $key")
+        host.opens.execute {
+            try {
+                document.document.journal?.flush()
+            } catch (e: Exception) {
+                host.main.post { moveFailed(attempt, e) }
+                return@execute
+            }
+            host.main.post { releaseForMove(attempt) }
+        }
+        return true
+    }
+
+    /** After step 1 of [move] failed: the document goes on as it was, with its edits, and the line under its name says why. */
+    private fun moveFailed(attempt: Moving, e: Exception) {
+        val document = attempt.document
+        runeLog("could not move ${document.name}: $e")
+        moves.remove(document.key)
+        moves.remove(attempt.to.key)
+        document.endReload()
+        val why = "Couldn't move ${document.name}: ${e.message ?: e::class.java.simpleName}. Edits kept."
+        document.announce(why, wholeLine = true)
+        attempt.onFailed(why)
+    }
+
+    /** Step 2 of [move], on the main thread: closes the document, and moves its journal once the work on both keys is done. */
+    private fun releaseForMove(attempt: Moving) {
+        val document = attempt.document
+        val from = document.key
+        val key = attempt.to.key
+        // The editor's view, if it shows the document, knows where it is better than the document does.
+        val at = document.listener?.position() ?: document.position
+        val (closed, file) = document.releaseForMove()
+        val before = listOf(closed, (journalWork[from] ?: cleaned).handle { _, _ -> }, (journalWork[key] ?: cleaned).handle { _, _ -> })
+        val relocated =
+            CompletableFuture.allOf(*before.toTypedArray()).handleAsync({ _, _ ->
+                try {
+                    relocate(attempt, file, at)
+                } catch (e: Throwable) {
+                    // Whatever escapes, the move must end, or the document would stay unable to take edits or be closed.
+                    runeLog("moving ${document.name} failed: $e")
+                    file?.let { runCatching { it.close() } }
+                    val where = runCatching { journalKey(attempt) }.getOrDefault(from)
+                    host.main.post { relocateFailed(attempt, where, e as? Exception ?: RuntimeException(e)) }
+                }
+            }, host.opens)
+        followJournalWork(from, relocated)
+        followJournalWork(key, relocated)
+    }
+
+    /**
+     * Step 3 of [move], on a thread of its own: moves the journal to [Moving.to]'s directory, and replays it there, or where it is
+     * if it could not be moved, reading [file] if it needs the file. Returns once the replayed document is posted to the main thread.
+     */
+    private fun relocate(attempt: Moving, file: ByteSource?, at: EditorPosition) {
+        val document = attempt.document
+        val from = host.journalDirectory(document.key)
+        val to = host.journalDirectory(attempt.to.key)
+        val failure =
+            try {
+                if (Journal.exists(to.toPath())) throw IOException("${attempt.to.name} already has a journal")
+                // A directory without a journal holds nothing a later open would keep.
+                if (to.exists() && !to.deleteRecursively()) throw IOException("could not clear $to")
+                Journal.move(from.toPath(), to.toPath(), attempt.to.key)
+                null
+            } catch (e: Exception) {
+                e
+            }
+        val moved = failure == null || settleMove(from, to, attempt.to.key, document.key)
+        val reopened = if (moved) attempt.to else document.file
+        val fresh =
+            try {
+                OpenDocument(reopened, host, file, document.recordedStamp)
+            } catch (e: IOException) {
+                // Anything else ends the move as [releaseForMove] ends it.
+                runeLog("could not open ${reopened.key} again after moving its journal: $e")
+                file?.let { runCatching { it.close() } }
+                host.main.post { relocateFailed(attempt, reopened.key, e) }
+                return
+            }
+        try {
+            fresh.openedAt = SystemClock.elapsedRealtimeNanos()
+            fresh.loadFirstScreen((at.jump ?: at.anchor.start).coerceIn(0, fresh.document.length))
+        } catch (e: Exception) {
+            runeLog("could not read ${reopened.key} again after moving its journal: $e")
+            // Closes its journal and its file, so that nothing holds the journal that Home then lists.
+            runCatching { fresh.abandon() }
+            host.main.post { relocateFailed(attempt, reopened.key, e) }
+            return
+        }
+        host.main.post { relocated(attempt, fresh, at, failure.takeUnless { moved }) }
+    }
+
+    /** The key whose directory holds [attempt]'s journal now: the one it moves to once the journal is there, or else the one it had. */
+    private fun journalKey(attempt: Moving): String {
+        val to = host.journalDirectory(attempt.to.key).toPath()
+        return if (Journal.exists(to) && Journal.peek(to).uri == attempt.to.key) attempt.to.key else attempt.document.key
+    }
+
+    /**
+     * After [Journal.move] from [from] to [to] failed: deletes what it left, puts the journal back under [old], the key it had, if
+     * its log already names [key], and returns whether the journal is under [key] after all, as when only the last force failed.
+     */
+    private fun settleMove(from: File, to: File, key: String, old: String): Boolean {
+        if (!Journal.exists(from.toPath())) return Journal.exists(to.toPath()) && runCatching { Journal.peek(to.toPath()).uri }.getOrNull() == key
+        try {
+            Files.deleteIfExists(from.toPath().resolve(Journal.MOVED_LOG))
+            if (Journal.peek(from.toPath()).uri != key) return false
+        } catch (e: Exception) {
+            runeLog("could not tidy the journal in $from after its move failed: $e")
+            return false
+        }
+        // The log names [key], so the journal goes on to [to], as a later start would take it, or else back under [old].
+        try {
+            Journal.moveDirectory(from.toPath(), to.toPath())
+            return true
+        } catch (e: Exception) {
+            runeLog("could not finish moving the journal in $from to $to: $e")
+        }
+        try {
+            Journal.writeMoved(from.toPath(), old)
+            Journal.replaceWithMoved(from.toPath())
+        } catch (e: Exception) {
+            runeLog("could not put the journal in $from back under $old: $e")
+        }
+        return false
+    }
+
+    /** Step 4 of [move], on the main thread: puts [fresh] in the document's place, under its new key unless [failure] kept it from it. */
+    private fun relocated(attempt: Moving, fresh: OpenDocument, at: EditorPosition, failure: Exception?) {
+        val document = attempt.document
+        val from = document.key
+        moves.remove(from)
+        moves.remove(attempt.to.key)
+        val index = open.indexOf(document)
+        if (index < 0) {
+            // Nothing closes a document that is being moved, so this is only for safety.
+            runeLog("${document.name} was moved after it was closed, and the moved document was closed")
+            host.opens.execute { fresh.abandon() }
+            return
+        }
+        fresh.takeOver(document, at)
+        open[index] = fresh
+        if (fresh.key != from) rekeyed(from, attempt.to)
+        fresh.keptDirectory?.let { kept.add(0, KeptJournal(it, fresh.name)) }
+        fresh.recoveryFailure?.let { error = it }
+        fresh.startIndex()
+        fresh.startCopy()
+        if (failure != null) {
+            runeLog("could not move ${document.name} to ${attempt.to.key}, and reopened it where it was: $failure")
+            val why = "Couldn't move ${document.name}: ${failure.message ?: failure::class.java.simpleName}. Edits kept."
+            fresh.announce(why, wholeLine = true)
+            attempt.onFailed(why)
+            return
+        }
+        runeLog("moved ${document.name} from $from to ${fresh.key}")
+        attempt.onMoved(fresh)
+    }
+
+    /** Has the recent files and the screens follow the file [from] named to [to], whose key its journal now has. */
+    private fun rekeyed(from: String, to: DocumentFile) {
+        movedKeys.entries.forEach { if (it.value == from) it.setValue(to.key) }
+        movedKeys[from] = to.key
+        movedKeys.remove(to.key)
+        recents.moved(from, to)
+        onKeyMoved?.invoke(from, to.key)
+    }
+
+    /**
+     * After the document could not be replayed again under [key] in step 3 of [move]: it leaves the open documents, with Home saying
+     * why, and its journal is listed as a restored document of [key], or as a kept journal if replaying it set it aside.
+     */
+    private fun relocateFailed(attempt: Moving, key: String, e: Exception) {
+        val document = attempt.document
+        moves.remove(document.key)
+        moves.remove(attempt.to.key)
+        open.remove(document)
+        val name = if (key == document.key) document.name else attempt.to.name
+        if (key != document.key) rekeyed(document.key, attempt.to)
+        val why =
+            if (e is JournalSetAsideException) {
+                kept.add(0, KeptJournal(e.directory, name))
+                e.message.orEmpty()
+            } else {
+                if (restoredFor(key) ==
+                    null
+                ) {
+                    restored.add(0, RestoredDocument(key, name, if (key == attempt.to.key) attempt.to.location else document.location))
+                }
+                "Couldn't move ${document.name}: ${e.message ?: e::class.java.simpleName}. $EDITS_KEPT"
+            }
+        error = why
+        attempt.onFailed(why)
+    }
+
     /** Checks each open document's file for changes made elsewhere, as on returning to the foreground. */
     fun checkForChanges() = open.forEach { it.checkForChanges() }
 
@@ -878,6 +1122,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         /** Whether the reload has begun to close the document, after which it cannot be cancelled. Main thread only. */
         var committed = false
     }
+
+    /** A move of [document] to [to] ([move]), with whom to tell how it ended. */
+    private class Moving(val document: OpenDocument, val to: DocumentFile, val onMoved: (OpenDocument) -> Unit, val onFailed: (String) -> Unit)
 
     /** The journals earlier processes left, and those they kept. */
     private class Found(val journals: List<FoundJournal>, val kept: List<FoundJournal>)
