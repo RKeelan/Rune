@@ -1325,6 +1325,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * provider and no further write.
      */
     private fun writeToFile(attempt: SaveAttempt, journal: Journal, save: Save) {
+        val recording = SystemClock.elapsedRealtime()
         try {
             // Until the journal records the save, replaying it after a crash would read the file as the original.
             journal.flush()
@@ -1334,9 +1335,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             return
         }
         if (!attempt.enter(Stage.COPYING)) return
+        val copying = SystemClock.elapsedRealtime()
+        val progress = Progress(attempt, 0.5f)
         val stamp =
             try {
-                file.write(save.file, attempt.signal, Progress(attempt, 0.5f), attempt.recorded, attempt.overwrite)
+                file.write(save.file, attempt.signal, progress, attempt.recorded, attempt.overwrite)
             } catch (e: Exception) {
                 // Besides an IOException, the OperationCanceledException of a write stopped by Cancel, which has already said what
                 // became of the file.
@@ -1344,7 +1347,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 host.main.post { if (saving === attempt) writeFailed(attempt, save, e) }
                 return
             }
-        runeLog("save $name bytes=${save.version.length} ms=${SystemClock.elapsedRealtime() - attempt.started}")
+        val now = SystemClock.elapsedRealtime()
+        // Each step's milliseconds: writing the private copy and the archive, recording the save, and copying it to the file, of
+        // which forcing the file to storage is the last part.
+        runeLog(
+            "save $name bytes=${save.version.length} ms=${now - attempt.started} ${save.timings} record=${copying - recording} " +
+                "copy=${now - copying} copyForce=${progress.forced}",
+        )
         host.main.post { if (saving === attempt) saved(save, stamp) }
     }
 
@@ -1675,6 +1684,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     private inner class Progress(private val attempt: SaveAttempt, private val from: Float) : WriteProgress {
         private var reported = 0L
 
+        /** How long forcing the file took, for the log: "none" if it was not forced, as a file in OneDrive is not. */
+        var forced = "none"
+            private set
+
         fun report(done: Long, total: Long) {
             val now = SystemClock.elapsedRealtime()
             if (now - reported <= 250) return
@@ -1687,6 +1700,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
         override fun written() {
             attempt.enter(Stage.COPIED)
+        }
+
+        override fun forced(millis: Long?) {
+            forced = millis?.toString() ?: "unforcible"
         }
 
         override fun committing(): Boolean = attempt.enter(Stage.COMMITTING)

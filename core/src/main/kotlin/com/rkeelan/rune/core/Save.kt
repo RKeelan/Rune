@@ -78,6 +78,34 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
     var isWritten = false
         private set
 
+    /**
+     * How many bytes of [file] [write] writes between forcing them to storage, so that the force that ends the write waits only for
+     * the last of them rather than for the whole file at once.
+     */
+    internal var forceStep: Long = FORCE_STEP
+
+    /** How long [write] took over each of its steps, for the app's log. Set by [write] before it returns true. */
+    @Volatile
+    var timings: Timings? = null
+        private set
+
+    /**
+     * How long, in milliseconds, [write] took to write [file], forcing it to storage in steps as it went ([forcedInSteps] times),
+     * then to force the rest of it ([forceMillis]), to append to the archive, and to force the archive, which a save that appends
+     * nothing to it does not do ([archiveForced]).
+     */
+    class Timings(
+        val fileMillis: Long,
+        val forcedInSteps: Int,
+        val forceMillis: Long,
+        val archiveMillis: Long,
+        val archiveForced: Boolean,
+        val archiveForceMillis: Long,
+    ) {
+        override fun toString() =
+            "file=$fileMillis steps=$forcedInSteps force=$forceMillis archive=$archiveMillis archiveForce=${if (archiveForced) archiveForceMillis else "none"}"
+    }
+
     internal var isFinished = false
 
     // The line index of the new original, counted as it is written.
@@ -97,7 +125,8 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
     /**
      * Writes [file] and the archive, reporting the bytes done of [bytesNeeded] to [progress]. Returns false, having removed what
      * it wrote, if [cancelled] becomes true or the save is stopped first. Call it from a background thread. It reads the document
-     * around the page caches, keeping none of the pages it reads, which would evict those around the screen.
+     * around the page caches, keeping none of the pages it reads, which would evict those around the screen. Both are forced to
+     * storage before it returns true, [file] in steps of [forceStep] as it is written.
      */
     fun write(progress: (Long, Long) -> Unit = { _, _ -> }, cancelled: () -> Boolean = { false }): Boolean {
         check(!isWritten) { "The save is already written" }
@@ -112,10 +141,15 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
             }
             val chunk = ByteArray(1 shl 20)
             var done = 0L
+            val started = System.nanoTime()
+            var forcedInSteps = 0
+            var fileMillis = 0L
+            var forceMillis = 0L
             FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { channel ->
                 val index = LineIndex(journal.pages.pageSize, version.length)
                 val counter = index.Counter()
                 var position = 0L
+                var forcedTo = 0L
                 while (position < version.length) {
                     if (cancelled() || stopped) return false
                     val n = minOf(chunk.size.toLong(), version.length - position).toInt()
@@ -127,11 +161,21 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                     position += n
                     done += n
                     progress(done, bytesNeeded)
+                    if (position - forcedTo >= forceStep && position < version.length) {
+                        channel.force(false)
+                        forcedTo = position
+                        forcedInSteps++
+                    }
                 }
                 counter.finish()
+                val forcing = System.nanoTime()
+                fileMillis = millisSince(started, forcing)
+                // Forced, its metadata too, before the journal records the save, so that no power cut loses a file the journal records.
                 channel.force(true)
+                forceMillis = millisSince(forcing)
                 this.index = index
             }
+            val archiving = System.nanoTime()
             val original = plan.original
             for (run in plan.runs) {
                 if (run[3] == 0L) continue
@@ -149,8 +193,13 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
                     progress(done, bytesNeeded)
                 }
             }
-            archive.force()
+            val archiveForcing = System.nanoTime()
+            // A save that appends nothing has nothing of its own in the archive to force. What a save cancelled since appended may be
+            // there unforced, but nothing records it, and the next save or a replay drops it.
+            val archiveForced = plan.archived > 0
+            if (archiveForced) archive.force()
             if (stopped) return false
+            timings = Timings(fileMillis, forcedInSteps, forceMillis, millisSince(archiving, archiveForcing), archiveForced, millisSince(archiveForcing))
             isWritten = true
             completed = true
             return true
@@ -172,5 +221,12 @@ class Save internal constructor(internal val id: Long, internal val plan: SavePl
     fun discard() {
         stop()
         Files.deleteIfExists(file)
+    }
+
+    internal companion object {
+        /** See [forceStep]. */
+        const val FORCE_STEP = 32L shl 20
+
+        private fun millisSince(start: Long, end: Long = System.nanoTime()) = (end - start) / 1_000_000
     }
 }

@@ -6,18 +6,24 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.core.net.toUri
 import com.rkeelan.rune.RuneApplication
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.graph.OneDriveKey
+import com.rkeelan.rune.runeLog
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
+import java.io.SyncFailedException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -90,6 +96,9 @@ interface DocumentFile {
      * unless [overwrite], and otherwise throws [FileChangedException]. Other files ignore both, since a save compares their stamps
      * before it writes.
      *
+     * A file on the device is forced to storage before the write says it is written, unless its provider gives a descriptor that
+     * cannot be forced, so that a power cut after the write cannot leave it empty or partial.
+     *
      * A write that throws [FileUnchangedException] has left the file as it was. One that throws [WriteUnconfirmedException] has left
      * it whole, as it was or as written. Any other that stops part way can leave it partial, unless the file [writesWhole].
      */
@@ -134,6 +143,9 @@ interface WriteProgress {
 
     /** The file holds the whole of what was written, and the write asks for the file's new stamp next. */
     fun written()
+
+    /** Forcing what was written to storage took [millis], or, if null, the file could not be forced. */
+    fun forced(millis: Long?) = Unit
 
     /**
      * The write of a file written whole is about to send what completes it, which the file may then take at any moment, whatever
@@ -223,7 +235,10 @@ class SafFile(context: Context, val uri: Uri, private val lastName: String? = nu
             } catch (e: SecurityException) {
                 throw FileUnchangedException(e)
             } ?: throw FileNotFoundException("No file descriptor for $uri")
-        return Writing(ParcelFileDescriptor.AutoCloseOutputStream(descriptor)) { why -> descriptor.closeWithError(why) }
+        // A provider that writes the file itself, as one for a file in the cloud can, gives a pipe, which has no size and cannot be
+        // forced; the provider decides when its file reaches storage.
+        val forcible = if (descriptor.statSize >= 0) descriptor.fileDescriptor else null
+        return Writing(ParcelFileDescriptor.AutoCloseOutputStream(descriptor), forcible) { why -> descriptor.closeWithError(why) }
     }
 
     private fun query(column: String, cancel: CancellationSignal?): String? = try {
@@ -279,13 +294,14 @@ class PathFile(private val file: File) : DocumentFile {
                 } catch (e: IOException) {
                     throw FileUnchangedException(e)
                 }
-            Writing(out)
+            Writing(out, out.fd)
         }
 }
 
 /**
  * Writes [from] over this file, as [DocumentFile.write] describes, through the stream [open] gives, which is opened for writing
- * from the file's start, truncated. A write cancelled or failed part way closes the stream with an error ([Writing.abandon]).
+ * from the file's start, truncated, and forces it to storage ([Writing.force]) before closing it. A write cancelled or failed part
+ * way closes the stream with an error ([Writing.abandon]).
  */
 internal fun DocumentFile.writeThrough(from: Path, cancel: CancellationSignal, progress: WriteProgress, open: (CancellationSignal) -> Writing): FileStamp? {
     val total = Files.size(from)
@@ -307,6 +323,10 @@ internal fun DocumentFile.writeThrough(from: Path, cancel: CancellationSignal, p
                     progress.wrote(done, total)
                 }
             }
+            // Before the write says the file is written, which lets the save be marked saved, and so the document be closed and its
+            // journal, the only other copy of the edits, deleted.
+            val forcing = SystemClock.elapsedRealtime()
+            progress.forced(if (out.force()) SystemClock.elapsedRealtime() - forcing else null)
         } catch (e: IOException) {
             out.abandon("Saving failed: $e")
             throw e
@@ -320,10 +340,31 @@ internal fun DocumentFile.writeThrough(from: Path, cancel: CancellationSignal, p
 /**
  * A file open for writing, which [writeThrough] writes. Closing it keeps what was written; [abandon] closes it with an
  * error instead, which tells a provider that gave a reliable pipe that the write did not finish, so that it need not keep what
- * arrived. Other files are simply closed.
+ * arrived. Other files are simply closed. [descriptor], if given, is the file's own descriptor, which [force] forces to storage.
  */
-class Writing(private val out: OutputStream, private val closeWithError: (String) -> Unit = {}) : OutputStream() {
+class Writing(private val out: OutputStream, private val descriptor: FileDescriptor? = null, private val closeWithError: (String) -> Unit = {}) :
+    OutputStream() {
     private var closed = false
+
+    /**
+     * Forces what was written to storage, so that a power cut once the write has returned cannot leave the file empty or partial.
+     * Returns false, having forced nothing, for a file without a [descriptor], or one whose storage cannot be forced, which says so
+     * with an error such as EINVAL; the provider then decides when the file reaches storage. Throws [SyncFailedException] if forcing
+     * failed otherwise, as an I/O error or a full disk makes it, when the file may not hold what was written.
+     */
+    fun force(): Boolean {
+        val descriptor = descriptor ?: return false
+        out.flush()
+        try {
+            descriptor.sync()
+            return true
+        } catch (e: SyncFailedException) {
+            val errno = (e.cause as? ErrnoException)?.errno
+            if (errno == null || !unforcible(errno)) throw e
+            runeLog("could not force the file to storage, which its provider keeps: $e")
+            return false
+        }
+    }
 
     override fun write(b: Int) = out.write(b)
 
@@ -344,6 +385,11 @@ class Writing(private val out: OutputStream, private val closeWithError: (String
         runCatching { closeWithError(why) }
         runCatching { out.close() }
     }
+
+    /** Whether [errno] says that a descriptor's storage cannot be forced at all, rather than that forcing it failed. */
+    private fun unforcible(errno: Int) =
+        errno == OsConstants.EINVAL || errno == OsConstants.EROFS || errno == OsConstants.ENOTSUP || errno == OsConstants.EOPNOTSUPP ||
+            errno == OsConstants.ENOSYS
 }
 
 /**
