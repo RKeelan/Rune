@@ -48,6 +48,10 @@ import java.text.NumberFormat
  * [onReloadSettingAside], each with the byte offset at the top of the screen, for the new version to open at. A reload that waits
  * more than a second on the file's provider shows how long it has waited in place of the bar, with Cancel, which calls
  * [onCancelReload].
+ *
+ * Rename in the bar's menu, given [onRename], as it is for a file in OneDrive, puts a field filled with the file's name in place of
+ * the bar, with Rename, which calls [onRename] with the name wanted and what to do once it is renamed or refused. A refusal is said
+ * in the line under the name, and the field stays. Back closes the field.
  */
 @Composable
 fun EditorScreen(
@@ -60,6 +64,7 @@ fun EditorScreen(
     onReload: (Long?) -> Unit = {},
     onReloadSettingAside: (Long?) -> Unit = {},
     onCancelReload: () -> Unit = {},
+    onRename: ((String, (Renamer.Outcome) -> Unit) -> Unit)? = null,
 ) {
     val interactions = LocalInteractions.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
@@ -71,6 +76,17 @@ fun EditorScreen(
     // The offset at the top of the screen, where a reload's new version opens.
     fun top(): Long? = editor?.position()?.let { it.jump ?: it.anchor.start }
     BackHandler(enabled = reviewing) { reviewing = false }
+    // Whether the field that renames the file is in place of the bar, whether the rename it asked for is under way, and whether
+    // the line under the name says why the name was refused.
+    var renaming by remember(document) { mutableStateOf(false) }
+    var renameBusy by remember(document) { mutableStateOf(false) }
+    var renameRefused by remember(document) { mutableStateOf(false) }
+    fun stopRenaming() {
+        renaming = false
+        if (renameRefused) document.clearNotice()
+        renameRefused = false
+    }
+    BackHandler(enabled = renaming, onBack = ::stopRenaming)
     val colours = MaterialTheme.colorScheme
     val runeColours = LocalRuneColours.current
     val highlightColours =
@@ -97,7 +113,8 @@ fun EditorScreen(
     ReportDrawn()
     NavigationHandle(overCloth = true)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets(typing = true))) {
-        ScreenTop(document.name, subtitle = editorStatus(document), onBack = onBack)
+        // Back, by the gesture or the arrow, closes the field that renames the file before it leaves the editor.
+        ScreenTop(document.name, subtitle = editorStatus(document), onBack = { if (renaming) stopRenaming() else onBack() })
         AndroidView(
             factory = { context -> createEditor(context).also { editor = it } },
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -139,6 +156,42 @@ fun EditorScreen(
                     waited,
                     onCancel = document::cancelSave,
                 )
+
+                renaming && onRename != null -> Row(
+                    Modifier.fillMaxSize().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NameField(
+                        initial = document.name,
+                        key = document,
+                        refused = renameRefused,
+                        action = "Rename",
+                        actionTag = "rename",
+                        enabled = !renameBusy && document.canRename,
+                        onEdited = {
+                            if (renameRefused) document.clearNotice()
+                            renameRefused = false
+                        },
+                        onDone = { name ->
+                            renameBusy = true
+                            onRename(name) { outcome ->
+                                renameBusy = false
+                                when (outcome) {
+                                    Renamer.Outcome.Renamed -> stopRenaming()
+
+                                    // Not once Back has closed the field, which would leave the reason without its name.
+                                    is Renamer.Outcome.Refused -> if (renaming) {
+                                        document.refuse(outcome.message)
+                                        renameRefused = true
+                                    }
+
+                                    Renamer.Outcome.Cancelled -> Unit
+                                }
+                            }
+                        },
+                    )
+                }
 
                 reviewing -> {
                     // Found again only when the version changes, as editing while reviewing can.
@@ -192,6 +245,12 @@ fun EditorScreen(
                         reviewing = true
                         change = 0
                         document.changes().firstOrNull()?.let { editor?.showSelected(it.offset, it.offset + it.length) }
+                    },
+                    canRename = if (onRename != null) document.canRename else null,
+                    onRename = {
+                        if (renameRefused) document.clearNotice()
+                        renameRefused = false
+                        renaming = true
                     },
                     canReload = !document.isSaving && !reloading,
                     onReload = { onReload(top()) },
@@ -272,7 +331,8 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
  * closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always
  * disabled. Tab types a tab, which Gboard has no key for; it and Paste are enabled while [canInsert] is.
  * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file,
- * Reload, and Close, last; Reload and Close are disabled while the document is saving or reloading.
+ * Rename unless [canRename] is null, as it is for a file not in OneDrive, Reload, and Close, last; Rename, Reload, and Close are
+ * disabled while the document is saving or reloading.
  */
 @Composable
 fun EditorBar(
@@ -291,6 +351,8 @@ fun EditorBar(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
+    canRename: Boolean? = null,
+    onRename: () -> Unit = {},
     canReload: Boolean = true,
     onReload: () -> Unit = {},
     canClose: Boolean = true,
@@ -309,7 +371,7 @@ fun EditorBar(
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
         BarButton(Icons.Tab, "Tab", "tab", enabled = canInsert, onClick = onTab)
-        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, canReload, onReload, canClose, onClose)
+        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, canRename, onRename, canReload, onReload, canClose, onClose)
     }
 }
 
@@ -325,6 +387,8 @@ private fun BarMenu(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean,
     onCheckEdits: () -> Unit,
+    canRename: Boolean?,
+    onRename: () -> Unit,
     canReload: Boolean,
     onReload: () -> Unit,
     canClose: Boolean,
@@ -352,6 +416,13 @@ private fun BarMenu(
                 MenuItem("Check edits", "menu-check-edits") {
                     open = false
                     onCheckEdits()
+                }
+            }
+            // Only for a file in OneDrive, and disabled while saving or reloading, as Reload is.
+            if (canRename != null) {
+                MenuItem("Rename", "menu-rename", enabled = canRename) {
+                    open = false
+                    onRename()
                 }
             }
             // Disabled while saving, since a new version would take the place of what the save is writing.

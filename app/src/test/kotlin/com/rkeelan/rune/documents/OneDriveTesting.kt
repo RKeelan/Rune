@@ -10,6 +10,7 @@ import com.rkeelan.rune.core.graph.GraphEndpoints
 import com.rkeelan.rune.core.graph.GraphTimeouts
 import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.core.graph.RefreshTokenStore
+import com.rkeelan.rune.onedrive.OneDriveAccount
 import com.rkeelan.rune.shutDownWhenDone
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -35,7 +36,8 @@ abstract class OneDriveTesting {
     @get:Rule
     val folder = TemporaryFolder()
 
-    protected val fake = FakeGraph()
+    // Rune's own client ID, so that a sign-in made with OneDriveAccount, as renaming needs, is accepted too.
+    protected val fake = FakeGraph(clientId = OneDriveAccount.CLIENT_ID)
     protected val refreshTokens = MemoryTokens(fake.signIn())
 
     // A short read timeout, since on the JDK cancelling a download whose answer has stopped arriving waits for it.

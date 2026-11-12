@@ -13,10 +13,12 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextRange
 import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.EncryptedTokenFile
@@ -556,6 +558,166 @@ class PickerTest {
         onUi(calls::runAll)
         title("Notes")
         assertTrue(creations().isEmpty())
+    }
+
+    /** The requests that renamed an item, as `rename` does. */
+    private fun patches() = fake.graphRequests.filter { it.method == "PATCH" }
+
+    /** Opens the picker at Notes, long presses [file], and taps Rename in the menu that opens. */
+    private fun renaming(file: String = "ideas.md", calls: Executor = InlineExecutor()) {
+        show(signedIn(calls))
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        if (calls is QueuedExecutor) onUi(calls::runAll)
+        tap("Notes")
+        if (calls is QueuedExecutor) onUi(calls::runAll)
+        compose.onNodeWithText(file).performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-rename").performClick()
+        compose.waitForIdle()
+    }
+
+    /** Names the file [name] and taps Rename. */
+    private fun renameTo(name: String) {
+        compose.onNodeWithTag("name-field").performTextReplacement(name)
+        compose.onNodeWithTag("rename").performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `a long press on a file offers Rename, which opens a field filled with its name with its stem selected, and Back closes it`() {
+        renaming()
+        compose.onNodeWithTag("name-field").assertTextEquals("ideas.md")
+        compose.onNodeWithTag("name-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(0, 5)))
+        subtitle("Rename ideas.md")
+        compose.onNodeWithTag("new-file").assertDoesNotExist()
+
+        back()
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        compose.onNodeWithTag("new-file").assertTextEquals("New file here")
+    }
+
+    @Test
+    fun `Rename renames the file, and the folder's listing, the recent file, and its open document take the new name`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        back()
+        compose.onNodeWithTag("open").performClick()
+        title("Notes")
+        compose.onNodeWithText("ideas.md").performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-rename").performClick()
+        compose.waitForIdle()
+
+        renameTo("Ideas 2.md")
+        assertEquals("fail", patches().single().query["@microsoft.graph.conflictBehavior"])
+        assertTrue(fake.childNames(notes).toString(), "Ideas 2.md" in fake.childNames(notes))
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        subtitle("OneDrive › Notes")
+        assertEquals(listOf("Old", "Ideas 2.md", "Log.md"), rows().map { it.substringBefore(" | ") })
+        assertEquals("Ideas 2.md", documents.open.single().name)
+        assertEquals("Ideas 2.md", documents.recents.files.single().name)
+    }
+
+    @Test
+    fun `a name the folder holds, whatever its case, is refused, whether its listing holds it or Graph's does`() {
+        renaming()
+        renameTo("LOG.md")
+        subtitle("LOG.md is already in Notes, so choose another name")
+        assertTrue(patches().isEmpty())
+        compose.onNodeWithTag("name-field").performTextReplacement("Plan.md")
+        subtitle("Rename ideas.md")
+
+        fake.addFile(notes, "Plan.md", ByteArray(10))
+        renameTo("Plan.md")
+        subtitle("Plan.md is already in Notes, so choose another name")
+        assertTrue(patches().isEmpty())
+
+        fake.fail(FakeGraph.Fault.Status(409, code = "nameAlreadyExists")) { it.method == "PATCH" }
+        renameTo("Other.md")
+        subtitle("Other.md is already in Notes, so choose another name")
+        assertEquals(listOf("Log.md", "ideas.md", "Old", "Plan.md"), fake.childNames(notes))
+    }
+
+    @Test
+    fun `an empty name, or one with a character OneDrive refuses, is refused, and changing only the case renames`() {
+        renaming()
+        renameTo("  ")
+        subtitle(Picker.NO_NAME)
+        renameTo("a:b.md")
+        subtitle(Picker.FORBIDDEN_CHARACTERS)
+        assertTrue(patches().isEmpty())
+        renameTo("Ideas.md")
+        assertTrue(fake.childNames(notes).toString(), "Ideas.md" in fake.childNames(notes))
+    }
+
+    @Test
+    fun `a file OneDrive will not rename says so, and offline, says it can't be renamed`() {
+        renaming()
+        fake.fail(FakeGraph.Fault.Status(500, code = "generalException")) { it.method == "PATCH" }
+        renameTo("Plan.md")
+        subtitle("OneDrive couldn't rename ideas.md")
+        compose.onNodeWithTag("name-field").assertTextEquals("Plan.md")
+
+        fake.close()
+        renameTo("Plan.md")
+        subtitle("ideas.md can't be renamed while offline")
+    }
+
+    @Test
+    fun `a file slow to rename says so, after a second with Cancel, which stops waiting for it`() {
+        val calls = QueuedExecutor()
+        renaming(calls = calls)
+        renameTo("Plan.md")
+        subtitle("Renaming…")
+        waitFor(2)
+        compose.onNodeWithTag("opening").assertTextEquals("Renaming ideas.md… 2 s")
+        compose.onNodeWithTag("cancel-opening").performClick()
+        subtitle("Stopped renaming ideas.md after 2 s")
+        onUi(calls::runAll)
+        assertTrue(patches().isEmpty())
+    }
+
+    @Test
+    fun `the editor's menu renames a file in OneDrive, in a field in place of the bar, saying why a name is refused`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-rename").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("name-field").assertTextEquals("ideas.md")
+        compose.onNodeWithTag("bar").assertDoesNotExist()
+
+        renameTo("log.md")
+        compose.onNodeWithTag("subtitle").assert(hasText("log.md is already in Notes, so choose another name · ", substring = true))
+        assertTrue(patches().isEmpty())
+
+        renameTo("Plan.md")
+        title("Plan.md")
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        compose.onNodeWithTag("bar").assertExists()
+        assertTrue(fake.childNames(notes).toString(), "Plan.md" in fake.childNames(notes))
+        assertEquals("Plan.md", documents.recents.files.single().name)
+        waitUntil("the folder's listing to hold the new name") {
+            oneDrive.kept[FolderStep("Notes", fake.givenDriveId, notes)]?.items?.any { it.name == "Plan.md" } == true
+        }
+
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-rename").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("name-field").assertTextEquals("Plan.md")
+        back()
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        assertTrue(navigation.current is Screen.Editor)
     }
 
     @Test

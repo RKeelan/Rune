@@ -50,7 +50,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * arrives, and answers it [answerDelayMillis] later. Neither URL accepts an access token, as Graph warns an upload's may not. As a
  * personal OneDrive does, it refuses a session whose item gives `fileSize`, with 400 `invalidRequest` and no inner code, though
  * Graph's documentation offers `fileSize` for personal accounts alone, and it answers an `If-Match` that no longer matches with
- * 412 `notAllowed`.
+ * 412 `notAllowed`. A `PATCH` of an item that gives its `name` renames it, which changes its `eTag`, and its `cTag` only
+ * if [renameChangesCTag].
  *
  * So that a fake the emulator reaches can be changed from the PC, as another device might change the drive, a `POST` to
  * `/fake/write?path=<path>` replaces the content of the file at that path from the root, such as `Notes/Log.md`, with the
@@ -123,6 +124,10 @@ class FakeGraph(
     @Volatile
     var givesHashes = true
 
+    /** Whether a rename changes a file's `cTag`, as well as its `eTag`, which Graph's documentation leaves open. */
+    @Volatile
+    var renameChangesCTag = false
+
     /** Whether a file's item gives its `cTag`. */
     @Volatile
     var givesCTags = true
@@ -189,7 +194,18 @@ class FakeGraph(
     // The drive and the tokens, guarded by lock.
     private val lock = Any()
 
-    class Item(val id: String, var name: String, val parentId: String?, val isFolder: Boolean, var content: ByteArray, var version: Int, var modified: Instant)
+    class Item(
+        val id: String,
+        var name: String,
+        val parentId: String?,
+        val isFolder: Boolean,
+        var content: ByteArray,
+        var version: Int,
+        var modified: Instant,
+    ) {
+        /** How many times it has been renamed, which changes its `eTag` but not its `cTag`. */
+        var renames = 0
+    }
 
     private val items = LinkedHashMap<String, Item>()
     private var nextId = 0
@@ -440,6 +456,7 @@ class FakeGraph(
         }
         ITEM.matchEntire(path)?.let { match ->
             val (drive, id) = match.destructured
+            if (request.method == "PATCH") return rename(drive, decode(id), request)
             val item = itemIn(drive, decode(id)) ?: return Answer(404, graphError("itemNotFound"))
             return json(200, itemJson(item, withDownloadUrl = "\$select" !in request.query))
         }
@@ -530,7 +547,38 @@ class FakeGraph(
     }
 
     /** Whether [ifMatch], if given, is the item's `cTag` or its `eTag`, either of which `If-Match` takes. */
-    private fun matches(item: Item, ifMatch: String?) = ifMatch == null || ifMatch == cTagOf(item.id) || ifMatch == "\"{${item.id}},${item.version}\""
+    private fun matches(item: Item, ifMatch: String?) = ifMatch == null || ifMatch == cTagOf(item.id) || ifMatch == eTagOf(item)
+
+    private fun eTagOf(item: Item) = "\"{${item.id}},${item.version}.${item.renames}\""
+
+    /**
+     * Renames an item, as a `PATCH` whose body gives only `name` does, unless its folder holds another item of that name, whatever
+     * its case, which Graph refuses with 409 `nameAlreadyExists`. Renaming changes the item's `eTag` and last-modified time, and
+     * leaves its `cTag`, which follows its content, unless [renameChangesCTag].
+     */
+    private fun rename(drive: String, id: String, request: Recorded): Answer {
+        val name =
+            try {
+                ((Json.parseToJsonElement(request.body.decodeToString()) as? JsonObject)?.get("name") as? JsonPrimitive)?.content
+            } catch (_: SerializationException) {
+                null
+            }
+        if (name.isNullOrEmpty() || name.any { it in FORBIDDEN }) return Answer(400, graphError("invalidRequest"))
+        val item = synchronized(lock) {
+            val item = itemIn(drive, id) ?: return Answer(404, graphError("itemNotFound"))
+            if (!matches(item, request.header("If-Match"))) return preconditionFailed()
+            if (items.values.any { it.parentId == item.parentId && it.id != item.id && it.name.equals(name, ignoreCase = true) }) {
+                return Answer(409, graphError("nameAlreadyExists"))
+            }
+            item.apply {
+                this.name = name
+                renames++
+                if (renameChangesCTag) version++
+                modified = tick()
+            }
+        }
+        return json(200, itemJson(item))
+    }
 
     /** Graph's answer to an `If-Match` that no longer matches the item. */
     private fun preconditionFailed() = Answer(412, graphError("notAllowed", "ETag does not match current item's value"))
@@ -719,7 +767,7 @@ class FakeGraph(
         put("name", item.name)
         put("size", item.content.size)
         put("lastModifiedDateTime", item.modified.toString())
-        put("eTag", "\"{${item.id}},${item.version}\"")
+        put("eTag", eTagOf(item))
         if (!item.isFolder && givesCTags) put("cTag", "\"c:{${item.id}},${item.version}\"")
         putJsonObject("parentReference") {
             put("driveId", givenDriveId)
@@ -747,6 +795,9 @@ class FakeGraph(
 
         /** An S256 challenge: a SHA-256 in base64url, without padding. */
         val CHALLENGE = Regex("[A-Za-z0-9_-]{43}")
+
+        /** The characters OneDrive refuses in a name. */
+        const val FORBIDDEN = "\\/:*?\"<>|"
 
         val CREATE = Regex("/drives/([^/]+)/items/([^/:]+):/([^/]+):/content")
         val SESSION = Regex("/drives/([^/]+)/items/([^/:]+)/createUploadSession")

@@ -9,8 +9,10 @@ plugins {
     alias(libs.plugins.ktlint)
 }
 
-// Robolectric reaches into JDK internals for file descriptors, which JDK 17 and later close to it by default.
-val robolectricJvmArgs = listOf("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED")
+// Robolectric reaches into JDK internals for file descriptors, which JDK 17 and later close to it by default. The JDK's
+// HttpURLConnection, which the tests of the picker run Graph's client on, refuses PATCH, so Http sets it in a field of the
+// connection, which they close too (see Http.setMethod in :core).
+val robolectricJvmArgs = listOf("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED", "--add-opens=java.base/java.net=ALL-UNNAMED")
 
 // The release key, from a git-ignored keystore.properties at the repository's root, or else from ~/.android/rune-keystore.properties,
 // which every checkout and worktree on the PC shares (see README). Without either, release builds are signed with the debug key, so

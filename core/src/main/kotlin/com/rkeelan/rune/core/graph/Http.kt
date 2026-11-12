@@ -4,6 +4,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.ProtocolException
 import java.net.URI
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -68,7 +69,7 @@ internal class Http(private val timeouts: GraphTimeouts, private val clock: () -
             connection.useCaches = false
             connection.connectTimeout = timeouts.connectMillis
             connection.readTimeout = timeouts.readMillis
-            connection.requestMethod = method
+            setMethod(connection, method)
             for ((name, value) in headers) connection.setRequestProperty(name, value)
             if (body != null) {
                 // Streaming the body also keeps HttpURLConnection from sending the request again by itself when its connection
@@ -132,5 +133,21 @@ internal class Http(private val timeouts: GraphTimeouts, private val clock: () -
     companion object {
         /** How many times a call waits for throttling to end before it gives up. */
         const val MAX_WAITS = 5
+
+        /**
+         * Sets [connection]'s method to [method]. Android's `HttpURLConnection`, which is OkHttp's, accepts `PATCH`, which Graph
+         * renames an item with, but the JDK's refuses it, though it sends whatever method its `method` field holds. On the JDK,
+         * where the tests run against a fake Graph over plain HTTP, `PATCH` is therefore set in that field directly, which needs
+         * `--add-opens java.base/java.net=ALL-UNNAMED`. That would not reach the connection an `https` URL gives on the JDK,
+         * which hands the request to another inside it, but Android never takes this way.
+         */
+        internal fun setMethod(connection: HttpURLConnection, method: String) {
+            try {
+                connection.requestMethod = method
+            } catch (e: ProtocolException) {
+                if (method != "PATCH") throw e
+                HttpURLConnection::class.java.getDeclaredField("method").apply { isAccessible = true }.set(connection, method)
+            }
+        }
     }
 }

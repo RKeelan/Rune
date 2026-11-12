@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.GraphItem
 import com.rkeelan.rune.core.graph.GraphResult
+import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.formatWait
@@ -31,18 +32,26 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  * meanwhile [waiting] says which it is, as for a folder.
  *
  * Each folder can also make a new, empty file, named in a field in place of its bar ([naming]), which opens once made, as a tapped
- * file does. Home's New shows the picker for that ([new]): at the last folder entered, with the field open.
+ * file does. Home's New shows the picker for that ([new]): at the last folder entered, with the field open. The same field renames
+ * a file long pressed in the folder ([startRenaming]), through [renamer].
  *
  * Its state is read and changed on the main thread.
  */
 @Stable
 class Picker(private val navigation: Navigation, private val opener: FileOpener, private val account: () -> OneDriveAccount) {
     /**
-     * A folder being listed, a file being opened, or a file being made, before it is shown: [name] and [key] are the folder's or the
+     * A folder being listed, a file being opened, made, or renamed, before it is shown: [name] and [key] are the folder's or the
      * file's, [from] was on top when it was tapped, [since] is a [SystemClock.elapsedRealtime], and [cancel] stops waiting for it.
-     * A file being made ([creating]) has no key yet, and no row to shade.
+     * A file being made ([Act.CREATE]) has no key yet, and no row to shade.
      */
-    class Waiting(val name: String, val key: String, val from: Screen, val since: Long, val creating: Boolean = false, val cancel: () -> Unit)
+    class Waiting(val name: String, val key: String, val from: Screen, val since: Long, val act: Act = Act.OPEN, val cancel: () -> Unit)
+
+    /** What the picker waits for, as the screens say it: "Opening Log.md… 3 s". */
+    enum class Act(val doing: String) {
+        OPEN("Opening"),
+        CREATE("Creating"),
+        RENAME("Renaming"),
+    }
 
     /** What the picker opens a file in OneDrive with: [documents], and the file each listed item is, given the way to its folder. */
     class FileOpener(val documents: Documents, val fileOf: (ListedItem, List<FolderStep>) -> DocumentFile)
@@ -68,9 +77,16 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     var forNew: Boolean by mutableStateOf(false)
         private set
 
-    /** The folder whose bar holds the field that names a new file, if any. */
+    /** The folder whose bar holds the field that names a new file, or renames [renaming], if any. */
     var naming: Screen.Folder? by mutableStateOf(null)
         private set
+
+    /** The file the field in [naming]'s bar renames, or null for a field that names a new file. */
+    var renaming: ListedItem? by mutableStateOf(null)
+        private set
+
+    /** Renames files in OneDrive, here and in the editor. */
+    val renamer = Renamer(opener.documents, account)
 
     /** What the line under [screen]'s title says in place of its usual line, if anything. */
     fun messageFor(screen: Screen): String? = message?.takeIf { it.first == screen }?.second
@@ -178,6 +194,66 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         if (navigation.current != screen) return
         message = null
         naming = screen
+        renaming = null
+    }
+
+    /**
+     * Whether [item], a file listed in a folder, can be renamed: with a sign-in, while its document, if it is open, is neither
+     * saving, reloading, nor still arriving, and while the picker waits for nothing.
+     */
+    fun canRename(item: ListedItem): Boolean {
+        val document = opener.documents.find(item.key)
+        return current().signedIn && waiting == null && document?.isSaving != true && document?.isReloading != true && document?.isArriving != true
+    }
+
+    /** Puts the field that renames [item], a file in [screen]'s folder, in [screen]'s bar, as a long press on it asks. */
+    fun startRenaming(screen: Screen.Folder, item: ListedItem) {
+        if (navigation.current != screen || item.isFolder || !canRename(item)) return
+        message = null
+        naming = screen
+        renaming = item
+    }
+
+    /**
+     * Renames the file the field in [screen]'s bar renames to [name] (see [Renamer]), and closes the field once it is renamed. A
+     * name refused, or a rename that fails, says why under the title, and the field stays. A file no longer in OneDrive has its
+     * folder listed again. A rename that was made closes the field even if Cancel had stopped waiting for it, since the file has
+     * been renamed.
+     */
+    fun rename(screen: Screen.Folder, name: String) {
+        val account = current()
+        val item = renaming
+        if (item == null || naming != screen || navigation.current != screen || waiting != null) return
+        if (!canRename(item)) return
+        message = null
+        val cancellation = Cancellation()
+        val waiting = Waiting(item.name, item.key, screen, SystemClock.elapsedRealtime(), Act.RENAME, cancellation::cancel)
+        this.waiting = waiting
+        val ref = ItemRef(item.driveId, item.itemId)
+        renamer.rename(ref, item.name, screen.folder.name, account.kept[screen.folder], name, cancellation) done@{ outcome ->
+            if (outcome == Renamer.Outcome.Renamed) {
+                if (this.waiting === waiting) this.waiting = null
+                if (renaming?.key == item.key) {
+                    naming = null
+                    renaming = null
+                }
+                if (message?.first == screen) message = null
+                return@done
+            }
+            if (this.waiting !== waiting) return@done
+            this.waiting = null
+            when (outcome) {
+                Renamer.Outcome.Renamed -> Unit
+
+                is Renamer.Outcome.Refused -> {
+                    message = screen to outcome.message
+                    if (outcome.message == Renamer.gone(item.name)) refresh(screen)
+                }
+
+                // Cancel has said what it stopped.
+                Renamer.Outcome.Cancelled -> Unit
+            }
+        }
     }
 
     /** Clears what the line under [screen]'s title says, as editing the name it was about does. */
@@ -193,14 +269,14 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
      */
     fun create(screen: Screen.Folder, name: String) {
         val account = current()
-        if (naming != screen || navigation.current != screen || waiting != null) return
+        if (naming != screen || renaming != null || navigation.current != screen || waiting != null) return
         val wanted = name.trim()
         val folder = screen.folder
         val refusal =
             when {
                 wanted.isEmpty() -> NO_NAME
                 wanted.any { it in FORBIDDEN } -> FORBIDDEN_CHARACTERS
-                account.kept[folder]?.holds(wanted) == true -> taken(wanted, folder)
+                account.kept[folder]?.holds(wanted) == true -> taken(wanted, folder.name)
                 else -> null
             }
         if (refusal != null) {
@@ -209,12 +285,12 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         }
         message = null
         val cancellation = Cancellation()
-        val waiting = Waiting(wanted, "", screen, SystemClock.elapsedRealtime(), creating = true, cancel = cancellation::cancel)
+        val waiting = Waiting(wanted, "", screen, SystemClock.elapsedRealtime(), Act.CREATE, cancellation::cancel)
         this.waiting = waiting
         fun failed(result: GraphResult<*>) {
             this.waiting = null
             when (result) {
-                is GraphResult.Conflict -> message = screen to taken(wanted, folder)
+                is GraphResult.Conflict -> message = screen to taken(wanted, folder.name)
 
                 GraphResult.NotFound -> gone(account, screen.chain)
 
@@ -244,30 +320,34 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         }
     }
 
-    /** Stops waiting for the folder being listed or the file being opened or made, and says so under the title of the screen on top. */
+    /**
+     * Stops waiting for the folder being listed or the file being opened, made, or renamed, and says so under the title of the screen
+     * on top.
+     */
     fun cancel() {
         val waiting = waiting ?: return
         this.waiting = null
         waiting.cancel()
         val top = navigation.current
         val waited = formatWait(SystemClock.elapsedRealtime() - waiting.since)
-        if (top.inPicker) message = top to "Stopped ${if (waiting.creating) "creating" else "opening"} ${waiting.name} after $waited"
+        if (top.inPicker) message = top to "Stopped ${waiting.act.doing.lowercase()} ${waiting.name} after $waited"
     }
 
     /**
-     * Stops waiting for a folder or a file, without saying so, closes the field that names a new file, and clears what the line under
-     * the title said, as the picker moves.
+     * Stops waiting for a folder or a file, without saying so, closes the field that names or renames a file, and clears what the
+     * line under the title said, as the picker moves.
      */
     fun stop() {
         waiting?.cancel?.invoke()
         waiting = null
         message = null
         naming = null
+        renaming = null
     }
 
     /**
-     * Closes the field that names a new file, if [from] holds it, and otherwise closes [from], if it is on top, and lists the folder
-     * that Back reaches if its listing is not kept.
+     * Closes the field that names or renames a file, if [from] holds it, and otherwise closes [from], if it is on top, and lists the
+     * folder that Back reaches if its listing is not kept.
      */
     fun back(from: Screen) {
         if (naming == from && navigation.current == from) {
@@ -275,6 +355,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
             waiting = null
             message = null
             naming = null
+            renaming = null
             return
         }
         stop()
@@ -351,7 +432,10 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         }
         account.kept.drop(folder)
         if (account.kept.last?.startsWith(keys) == true) account.kept.remember(chain.dropLast(1))
-        if (naming?.chain?.startsWith(keys) == true) naming = null
+        if (naming?.chain?.startsWith(keys) == true) {
+            naming = null
+            renaming = null
+        }
         val top = navigation.current
         if (top.inPicker) message = top to "${folder.name} is no longer in OneDrive"
         (top as? Screen.Folder)?.let(::refresh)
@@ -374,7 +458,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         const val UNTITLED = "Untitled.md"
 
         /** The characters OneDrive refuses in a name. */
-        private const val FORBIDDEN = "\\/:*?\"<>|"
+        const val FORBIDDEN = "\\/:*?\"<>|"
 
         const val NO_NAME = "Give the new file a name"
         const val FORBIDDEN_CHARACTERS = "A name can't hold \\ / : * ? \" < > or |"
@@ -389,7 +473,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
 
         fun cannotList(folder: FolderStep) = "OneDrive couldn't list ${folder.name}"
 
-        fun taken(name: String, folder: FolderStep) = "$name is already in ${folder.name}, so choose another name"
+        fun taken(name: String, folderName: String) = "$name is already in $folderName, so choose another name"
 
         fun cannotCreateOffline(name: String) = "$name can't be created while offline"
 

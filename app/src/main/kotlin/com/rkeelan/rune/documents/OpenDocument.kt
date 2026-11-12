@@ -326,7 +326,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * The download the document waits for to become its original, as a copy made on opening does (see [startCopy]), until it does or
      * stops. Main thread only, once the document is listed.
      */
-    private var downloading: OneDriveDownload? = download
+    private var downloading: OneDriveDownload? by mutableStateOf(download)
+
+    /** Whether the file in OneDrive the document reads is still arriving. */
+    val isArriving: Boolean get() = downloading != null
 
     /**
      * Whether the document reads the file it was opened from, as it does until a copy made on opening (see [startCopy]) or a save
@@ -788,6 +791,26 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             }
         }
         checkForChanges()
+    }
+
+    /**
+     * Whether the file can be renamed from its editor: a file in OneDrive, while the document is neither saving nor reloading, and
+     * once the file has arrived, since a rename could change the tag that a download resumed checks. Renaming a file on the phone is
+     * not built.
+     */
+    val canRename: Boolean get() = file is OneDriveFile && !isSaving && !isReloading && !isArriving
+
+    /**
+     * Records that Rune renamed the file in OneDrive to [newName]. [before] is the file's stamp just before the rename, and [after]
+     * the one the rename left. If the stamp recorded is still [before]'s, by its tag, the file had not changed since it was opened or
+     * last saved, and [after] is recorded in its place, so that a tag the rename changed is not taken for a change by the next save.
+     * Otherwise the stamp stays, and the next save finds the change as it would have.
+     */
+    internal fun renamed(newName: String, before: FileStamp, after: FileStamp) {
+        (file as? OneDriveFile)?.renamed(newName)
+        name = newName
+        val recorded = stamp
+        if (recorded?.tag != null && recorded.tag == before.tag && after.tag != null) stamp = after
     }
 
     /**

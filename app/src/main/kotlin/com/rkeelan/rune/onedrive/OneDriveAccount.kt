@@ -17,6 +17,7 @@ import com.rkeelan.rune.core.graph.GraphClient
 import com.rkeelan.rune.core.graph.GraphEndpoints
 import com.rkeelan.rune.core.graph.GraphItem
 import com.rkeelan.rune.core.graph.GraphResult
+import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.core.graph.SignIn
 import com.rkeelan.rune.core.graph.SignInAnswer
 import com.rkeelan.rune.core.graph.TokenKey
@@ -207,6 +208,79 @@ class OneDriveAccount(
         }
     }
 
+    /**
+     * What a rename came to: the file as it [was] just before, and as it is [now], and the folder it is in, with what that folder
+     * holds once renamed, or null if listing it again failed.
+     */
+    class Renamed(val was: GraphItem, val now: GraphItem, val folder: FolderStep, val listing: List<GraphItem>?)
+
+    /**
+     * Renames the file [ref] names to [name] on the listing threads, and tells [done], on the main thread, what came of it. The file
+     * is asked for first, for its folder and its stamp, and its folder listed, which the root's ID is asked for to name, and the
+     * rename is sent only if that listing holds no other item of that name, whatever its case, so that another file is never
+     * replaced even if Graph overlooked `conflictBehavior=fail`; Graph's 409 says the same, as [GraphResult.Conflict]. The folder is
+     * listed again afterwards, for its kept listing. Whatever the calls throw is caught there and reported as a failure, as for [list].
+     */
+    fun rename(ref: ItemRef, name: String, cancel: Cancellation, done: (GraphResult<Renamed>) -> Unit) {
+        calls.execute {
+            val started = System.nanoTime()
+            val result = try {
+                renameNow(ref, name, cancel)
+            } catch (e: Exception) {
+                // Only the class: a message could quote a URL.
+                GraphResult.Failed(e.javaClass.simpleName)
+            }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            // A failure's reason never holds a token or a pre-authenticated URL (see GraphResult.Failed).
+            runeLog(
+                when (result) {
+                    is GraphResult.Success -> "renamed ${result.value.was.name} to $name in $millis ms"
+                    is GraphResult.Failed -> "renaming to $name failed after $millis ms: ${result.reason}${if (result.offline) " (offline)" else ""}"
+                    else -> "renaming to $name after $millis ms: $result"
+                },
+            )
+            main.post { done(result) }
+        }
+    }
+
+    /**
+     * The rename itself (see [rename]). The rename is sent with `If-Match` on the `eTag` the file had when it was fetched, so that
+     * the stamp fetched then is the one the rename's answer follows, with nothing between them, such as a save from another device.
+     * A file changed in between is fetched and renamed once more, and a second change fails the rename. A rename whose answer was
+     * lost or cancelled may have been made all the same, so the file is then fetched again, and counts as renamed if it has the
+     * name wanted. Once the rename has been made, Cancel no longer stops the listing that follows it.
+     */
+    // Every result but Success holds no value, so any other a call gives is the rename's.
+    @Suppress("UNCHECKED_CAST")
+    private fun renameNow(ref: ItemRef, name: String, cancel: Cancellation): GraphResult<Renamed> {
+        repeat(RENAME_ATTEMPTS) {
+            val was = graph.item(ref, cancel).let { if (it is GraphResult.Success) it.value else return it as GraphResult<Renamed> }
+            val parent = was.parent ?: return GraphResult.Failed("Graph gave the file no folder")
+            val root = graph.root(cancel).let { if (it is GraphResult.Success) it.value else return it as GraphResult<Renamed> }
+            val folder = if (parent.key == root.ref.key) FolderStep.ROOT else FolderStep("", parent.driveId, parent.itemId)
+            val before = graph.children(parent, cancel).let { if (it is GraphResult.Success) it.value else return it as GraphResult<Renamed> }
+            if (before.any { it.ref.key != was.ref.key && it.name.equals(name, ignoreCase = true) }) return GraphResult.Conflict(NAME_TAKEN)
+            val now = when (val result = graph.rename(ref, name, was.eTag, cancel)) {
+                is GraphResult.Success -> result.value
+
+                GraphResult.PreconditionFailed -> return@repeat
+
+                is GraphResult.Failed, GraphResult.Cancelled -> {
+                    // The answer may have been lost after OneDrive renamed it, or Cancel came while it did. A file found renamed keeps
+                    // the stamp it was renamed from, since what the fetch gives may hold a change made after the rename.
+                    val found = (graph.item(ref, Cancellation()) as? GraphResult.Success)?.value?.takeIf { it.name == name }
+                        ?: return result as GraphResult<Renamed>
+                    found.copy(stamp = was.stamp)
+                }
+
+                else -> return result as GraphResult<Renamed>
+            }
+            val after = (graph.children(parent, Cancellation()) as? GraphResult.Success)?.value
+            return GraphResult.Success(Renamed(was, now, folder, after))
+        }
+        return GraphResult.Failed("The file changed during each rename", status = 412)
+    }
+
     private fun createNow(folder: FolderStep, name: String, cancel: Cancellation): GraphResult<GraphItem> {
         folder.ref?.let { return graph.createEmptyFile(it, name, cancel) }
         val root = graph.root(cancel)
@@ -254,6 +328,12 @@ class OneDriveAccount(
         const val REFUSED = "Microsoft did not accept the sign-in. Sign in again."
         const val OFFLINE = "Could not reach Microsoft, so Rune is not signed in."
         const val FAILED = "Sign-in failed, so Rune is not signed in."
+
+        /** Graph's code for a name already taken in a folder, as its 409 gives it. */
+        const val NAME_TAKEN = "nameAlreadyExists"
+
+        /** How many times a rename is sent to a file that changed between its fetch and the rename. */
+        private const val RENAME_ATTEMPTS = 2
         const val NO_BROWSER = "Signing in needs a browser, and none is installed."
     }
 }

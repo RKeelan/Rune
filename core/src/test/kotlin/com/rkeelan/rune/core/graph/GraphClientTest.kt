@@ -162,6 +162,63 @@ class GraphClientTest {
     }
 
     @Test
+    fun `Rename renames the item with a PATCH, keeping its cTag`() {
+        val id = fake.addFile(fake.rootId, "Log.md", "kept".toByteArray())
+        val tag = fake.cTagOf(id)
+        val renamed = success(client.rename(ItemRef(fake.givenDriveId, id), "Journal.md", ifMatch = null, Cancellation()))
+        assertEquals("Journal.md", renamed.name)
+        assertEquals(tag, renamed.stamp.tag)
+        assertEquals(listOf("Journal.md"), fake.childNames(fake.rootId))
+        val patch = fake.graphRequests.single { it.method == "PATCH" }
+        assertEquals("fail", patch.query["@microsoft.graph.conflictBehavior"])
+        assertEquals("{\"name\":\"Journal.md\"}", patch.body.decodeToString())
+    }
+
+    @Test
+    fun `Rename with If-Match renames only an item unchanged since its eTag was given`() {
+        val id = fake.addFile(fake.rootId, "Log.md", "kept".toByteArray())
+        val ref = ItemRef(fake.givenDriveId, id)
+        val eTag = success(client.item(ref, Cancellation())).eTag!!
+        fake.write(id, "changed elsewhere".toByteArray())
+        assertEquals(GraphResult.PreconditionFailed, client.rename(ref, "Journal.md", eTag, Cancellation()))
+        assertEquals(listOf("Log.md"), fake.childNames(fake.rootId))
+
+        val now = success(client.item(ref, Cancellation())).eTag!!
+        assertEquals("Journal.md", success(client.rename(ref, "Journal.md", now, Cancellation())).name)
+        assertEquals(now, fake.graphRequests.last { it.method == "PATCH" }.header("If-Match"))
+    }
+
+    @Test
+    fun `Rename never takes a name already in the folder, whatever its case`() {
+        val id = fake.addFile(fake.rootId, "Log.md", "kept".toByteArray())
+        fake.addFile(fake.rootId, "Ideas.md", ByteArray(0))
+        assertEquals(GraphResult.Conflict("nameAlreadyExists"), client.rename(ItemRef(fake.givenDriveId, id), "ideas.MD", ifMatch = null, Cancellation()))
+        assertEquals(listOf("Log.md", "Ideas.md"), fake.childNames(fake.rootId))
+    }
+
+    @Test
+    fun `Rename can change only the case of a name`() {
+        val id = fake.addFile(fake.rootId, "log.md", ByteArray(0))
+        assertEquals("Log.md", success(client.rename(ItemRef(fake.givenDriveId, id), "Log.md", ifMatch = null, Cancellation())).name)
+    }
+
+    @Test
+    fun `Rename of a file that is gone is not found`() {
+        val id = fake.addFile(fake.rootId, "Log.md", ByteArray(0))
+        fake.delete(id)
+        assertEquals(GraphResult.NotFound, client.rename(ItemRef(fake.givenDriveId, id), "Journal.md", ifMatch = null, Cancellation()))
+    }
+
+    @Test
+    fun `Rename without a server is offline`() {
+        val id = fake.addFile(fake.rootId, "Log.md", ByteArray(0))
+        success(client.root(Cancellation()))
+        fake.close()
+        val result = client.rename(ItemRef(fake.givenDriveId, id), "Journal.md", ifMatch = null, Cancellation())
+        assertTrue("Expected offline, got $result", result is GraphResult.Failed && result.offline)
+    }
+
+    @Test
     fun `a dropped connection fails the call`() {
         // HttpURLConnection sends a GET whose connection drops once more by itself, so every attempt is dropped.
         fake.fail(FakeGraph.Fault.Drop, times = 10, matches = ::isRoot)

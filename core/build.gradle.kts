@@ -36,6 +36,9 @@ tasks.test {
     // drains it for up to 5 seconds while holding the stream's lock, which holds a call that closes the stream after a stall.
     // Android's HttpURLConnection, which is OkHttp's, has no such cleaner, so the tests turn off the JDK's keep-alive instead.
     systemProperty("http.keepAlive", "false")
+    // The JDK's HttpURLConnection refuses PATCH, which Graph renames an item with, so Http sets it in a field of the connection,
+    // which JDK 17 and later close to it by default (see Http.setMethod).
+    jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
 }
 
 // Runs the fake Graph server from the test fixtures on the PC, for the dev flavour on the emulator (see README.md and

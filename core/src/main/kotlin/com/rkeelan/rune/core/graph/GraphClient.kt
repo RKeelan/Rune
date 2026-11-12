@@ -1,5 +1,7 @@
 package com.rkeelan.rune.core.graph
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.net.URI
 import java.net.URISyntaxException
 import java.nio.file.Path
@@ -55,6 +57,30 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
     fun createEmptyFile(folder: ItemRef, name: String, cancel: Cancellation): GraphResult<GraphItem> = graphResult {
         val url = "${itemUrl(folder)}:/${encodeSegment(name)}:/content?@microsoft.graph.conflictBehavior=fail"
         GraphResult.Success(decode<WireItem>(call("PUT", url, cancel, RequestBody.of(ByteArray(0)), "text/plain").body).toItem(folder.driveId))
+    }
+
+    /**
+     * Renames the item [ref] names to [name], or returns [GraphResult.Conflict] if its folder already holds another item of that
+     * name, which it leaves as it is, and returns the item as it then is. With [ifMatch], the item's `eTag`, OneDrive renames it
+     * only if it has not changed since, and otherwise the rename returns [GraphResult.PreconditionFailed]. `conflictBehavior` is
+     * in the URL, as for [createEmptyFile]. Graph's documentation shows an answer that gives only some of the item's fields, so a
+     * file whose answer gives no `cTag` is fetched afterwards, for its stamp; if that fetch fails, the stamp has no tag.
+     */
+    fun rename(ref: ItemRef, name: String, ifMatch: String?, cancel: Cancellation): GraphResult<GraphItem> = graphResult {
+        val url = "${itemUrl(ref)}?@microsoft.graph.conflictBehavior=fail"
+        val body = buildJsonObject { put("name", name) }.toString().toByteArray()
+        val headers = if (ifMatch != null) mapOf("If-Match" to ifMatch) else emptyMap()
+        val renamed = decode<WireItem>(call("PATCH", url, cancel, RequestBody.of(body), "application/json", headers).body)
+        if (renamed.cTag != null || renamed.folder != null) return@graphResult GraphResult.Success(renamed.toItem(ref.driveId))
+        val item =
+            try {
+                fetch(ref, cancel)
+            } catch (_: Exception) {
+                // The item has been renamed whatever becomes of the fetch, or of reading its answer, so the rename succeeded, without
+                // a tag.
+                renamed
+            }
+        GraphResult.Success(item.toItem(ref.driveId))
     }
 
     /**
@@ -161,7 +187,7 @@ class GraphClient(private val tokens: AccessTokens, private val endpoints: Graph
     }
 
     internal companion object {
-        const val ITEM_FIELDS = "id,name,size,lastModifiedDateTime,cTag,folder,file,parentReference"
+        const val ITEM_FIELDS = "id,name,size,lastModifiedDateTime,cTag,eTag,folder,file,parentReference"
         const val PAGE_SIZE = 200
 
         /** The most of an answer's body read where only an error's is wanted, which is far less. */

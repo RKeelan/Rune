@@ -141,6 +141,9 @@ class KeptListings(private val dir: File, private val files: Executor, private v
     /** The listing kept for [folder], if it is kept and has been read (see [load]). */
     operator fun get(folder: FolderStep): Listing? = listings[folder.key]
 
+    /** A listing that has been read and holds the item [key] names, if one has, which is that of the folder the item is in. */
+    fun holding(key: String): Listing? = listings.values.firstOrNull { listing -> listing.items.any { it.key == key } }
+
     /** Reads the listings kept for [folders] that have not been read, and then runs [then], at once if there are none to read. */
     fun load(folders: List<FolderStep>, then: () -> Unit = {}) {
         val unread = folders.map { it.key }.distinct().filter { it !in listings && it !in absent }

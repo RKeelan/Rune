@@ -8,7 +8,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.OneDriveFile
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
@@ -97,6 +99,12 @@ fun RuneScreens(
                         onReload = { at -> documents.reload(document, at) },
                         onReloadSettingAside = { at -> documents.reloadSettingAside(document, at) },
                         onCancelReload = { documents.cancelReload(document) },
+                        onRename = (document.file as? OneDriveFile)?.let { file ->
+                            { name, done ->
+                                val folderName = Renamer.folderNameOf(document.location)
+                                picker.renamer.rename(file.ref, document.name, folderName, listing = null, name, Cancellation(), done)
+                            }
+                        },
                     )
                 }
             }

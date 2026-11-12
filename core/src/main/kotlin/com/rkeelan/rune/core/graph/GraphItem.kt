@@ -16,7 +16,8 @@ data class ItemRef(val driveId: String, val itemId: String) {
  * A file or folder in OneDrive, with what the picker shows of it and what stamps a file. [stamp] holds its size, its last-modified
  * time in milliseconds since the epoch, and its `cTag` as its tag, which changes with a file's content and not with a rename;
  * Graph gives a folder no `cTag`. [quickXorHash] is the only hash Graph gives for every file in a personal OneDrive. [childCount]
- * is how many items a folder holds, and null for a file.
+ * is how many items a folder holds, and null for a file. [eTag] changes with any change to the item, its name included, and is what
+ * a rename sends in `If-Match`.
  */
 data class GraphItem(
     val ref: ItemRef,
@@ -26,6 +27,7 @@ data class GraphItem(
     val stamp: FileStamp,
     val quickXorHash: String?,
     val childCount: Int? = null,
+    val eTag: String? = null,
 )
 
 /**
@@ -82,6 +84,7 @@ internal class WireItem(
     val size: Long? = null,
     val lastModifiedDateTime: String? = null,
     val cTag: String? = null,
+    val eTag: String? = null,
     val folder: WireFolder? = null,
     val file: WireFile? = null,
     val parentReference: WireReference? = null,
@@ -99,6 +102,7 @@ internal class WireItem(
             stamp = FileStamp(size, lastModifiedDateTime?.let(::epochMillis), cTag),
             quickXorHash = file?.hashes?.quickXorHash,
             childCount = folder?.childCount,
+            eTag = eTag,
         )
     }
 }

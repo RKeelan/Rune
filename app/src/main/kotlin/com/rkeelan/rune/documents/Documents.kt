@@ -146,6 +146,16 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     fun find(key: String): OpenDocument? = open.firstOrNull { it.key == key }
 
+    /**
+     * Records that Rune renamed the file [key] names to [name], in the recent files, the open document of it, which [before] and
+     * [after] restamp (see [OpenDocument.renamed]), and the restored document of it, whether listed or closing while Undo is offered.
+     */
+    fun renamed(key: String, name: String, before: FileStamp, after: FileStamp) {
+        recents.renamed(key, name)
+        (open.firstOrNull { it.key == key } ?: closing.firstOrNull { it.key == key })?.renamed(name, before, after)
+        restoredFor(key)?.name = name
+    }
+
     private fun restoredFor(key: String): RestoredDocument? = restored.firstOrNull { it.key == key } ?: closingRestored.firstOrNull { it.key == key }
 
     private fun keptFor(key: String): KeptJournal? = kept.firstOrNull { it.key == key } ?: closingKept.firstOrNull { it.key == key }

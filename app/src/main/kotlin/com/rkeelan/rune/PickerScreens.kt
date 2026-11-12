@@ -2,7 +2,7 @@ package com.rkeelan.rune
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -95,7 +97,7 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
         bar = {},
     ) {
         item(key = "onedrive") {
-            PickerRow(Icons.Cloud, "OneDrive", status, "picker-onedrive", picker.waiting?.key == FolderStep.ROOT.key, onOneDrive)
+            PickerRow(Icons.Cloud, "OneDrive", status, "picker-onedrive", picker.waiting?.key == FolderStep.ROOT.key, onClick = onOneDrive)
         }
         item(key = "phone") { PickerRow(Icons.Phone, "This phone", THIS_PHONE_DETAIL, "picker-phone", waiting = false, onClick = onPhone) }
     }
@@ -107,7 +109,8 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
  * in the bar, and once a sign-in succeeds it is listed again. Tapping a folder calls [onFolder], and tapping a file [onFile].
  *
  * With a sign-in, the bar holds New file here, which puts a field that names a new file in the bar, with Create (see
- * [Picker.create]). It is disabled while the folder cannot be listed for want of a network.
+ * [Picker.create]). It is disabled while the folder cannot be listed for want of a network. A long press on a file opens a menu
+ * with Rename, which puts the same field in the bar, filled with the file's name, with Rename (see [Picker.rename]).
  */
 @Composable
 fun FolderScreen(
@@ -127,6 +130,7 @@ fun FolderScreen(
     val now = System.currentTimeMillis()
     val refresh = picker.refreshOf(folder)
     val naming = picker.naming == screen && oneDrive.signedIn
+    val renaming = picker.renaming.takeIf { naming }
     val usual = when {
         oneDrive.signingIn -> "Signing in…"
 
@@ -146,6 +150,8 @@ fun FolderScreen(
 
         refresh == Picker.Refresh.FAILED -> "Couldn't refresh · as listed ${formatListedAt(listing.listedAt, now)}"
 
+        renaming != null -> "Rename ${renaming.name}"
+
         naming -> "New file in ${Picker.pathOf(screen.chain)}"
 
         else -> Picker.pathOf(screen.chain)
@@ -162,7 +168,27 @@ fun FolderScreen(
             when {
                 !oneDrive.signedIn -> ToolButton("Sign in", onSignIn, Modifier.weight(1f).testTag("sign-in"), enabled = !oneDrive.signingIn)
 
-                naming -> NameField(picker, screen, refused = picker.messageFor(screen) != null)
+                renaming != null -> NameField(
+                    initial = renaming.name,
+                    key = renaming.key,
+                    refused = picker.messageFor(screen) != null,
+                    action = "Rename",
+                    actionTag = "rename",
+                    enabled = picker.canRename(renaming),
+                    onEdited = { picker.clearMessage(screen) },
+                    onDone = { picker.rename(screen, it) },
+                )
+
+                naming -> NameField(
+                    initial = Picker.UNTITLED,
+                    key = screen,
+                    refused = picker.messageFor(screen) != null,
+                    action = "Create",
+                    actionTag = "create",
+                    enabled = picker.waiting == null,
+                    onEdited = { picker.clearMessage(screen) },
+                    onDone = { picker.create(screen, it) },
+                )
 
                 else -> ToolButton(
                     "New file here",
@@ -184,7 +210,16 @@ fun FolderScreen(
                     PickerRow(Icons.Folder, item.name, formatItems(item.childCount ?: 0), "folder", waiting) { onFolder(item.step) }
                 } else {
                     val detail = listOfNotNull(formatSize(item.size), item.modified?.let { formatWhen(it, now) }).joinToString(" · ")
-                    PickerRow(Icons.File, item.name, detail, "file", waiting) { onFile(item) }
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        PickerRow(Icons.File, item.name, detail, "file", waiting, onLongClick = { if (oneDrive.signedIn) menu = true }) { onFile(item) }
+                        Menu(expanded = menu, onDismiss = { menu = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
+                            MenuItem("Rename", onClick = {
+                                menu = false
+                                picker.startRenaming(screen, item)
+                            }, Modifier.testTag("menu-rename"), enabled = picker.canRename(item))
+                        }
+                    }
                 }
             }
         }
@@ -192,30 +227,35 @@ fun FolderScreen(
 }
 
 /**
- * What the line under [screen]'s title says: "Opening…", or "Creating…" for a new file, for the first second of waiting for a folder
- * or a file tapped or made there, as Home does for a file, then anything the picker has to say, and otherwise [usual].
+ * What the line under [screen]'s title says: "Opening…", or "Creating…" or "Renaming…", for the first second of waiting for a folder
+ * or a file tapped, made, or renamed there, as Home does for a file, then anything the picker has to say, and otherwise [usual].
  */
 private fun subtitle(picker: Picker, screen: Screen, usual: String, waited: Long?): String {
     val waiting = picker.waiting
-    if (waiting != null && waiting.from == screen && waited != null && waited < OFFER_CANCEL_MILLIS) {
-        return if (waiting.creating) "Creating…" else "Opening…"
-    }
+    if (waiting != null && waiting.from == screen && waited != null && waited < OFFER_CANCEL_MILLIS) return "${waiting.act.doing}…"
     return picker.messageFor(screen) ?: usual
 }
 
 /**
- * The field that names a new file, filled at first with [Picker.UNTITLED], its stem selected, and Create. The keyboard's Done
- * creates it too, and editing the name clears what the line under the title said of it, which [refused] marks it for, with a 2 dp
- * border in error inside its edge. The field is a paper label set into the cloth: the paper, with an inner shadow along its top, and a
- * light edge below it.
+ * The field that names a file, in a bar, filled at first with [initial], its stem selected, and a button that says [action], which
+ * calls [onDone] with the name, as the keyboard's Done does, while [enabled]. It starts afresh for each [key]. Editing the name calls
+ * [onEdited], which clears what the line under the title said of it, which [refused] marks it for, with a 2 dp border in error inside
+ * its edge. The field is a paper label set into the cloth: the paper, with an inner shadow along its top, and a light edge below it.
  */
 @Composable
-private fun RowScope.NameField(picker: Picker, screen: Screen.Folder, refused: Boolean) {
-    var value by remember(screen) {
-        mutableStateOf(TextFieldValue(Picker.UNTITLED, selection = TextRange(0, Picker.UNTITLED.substringBeforeLast('.').length)))
-    }
+internal fun RowScope.NameField(
+    initial: String,
+    key: Any,
+    refused: Boolean,
+    action: String,
+    actionTag: String,
+    enabled: Boolean,
+    onEdited: () -> Unit,
+    onDone: (String) -> Unit,
+) {
+    var value by remember(key) { mutableStateOf(TextFieldValue(initial, selection = TextRange(0, initial.substringBeforeLast('.').length))) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(screen) { focus.requestFocus() }
+    LaunchedEffect(key) { focus.requestFocus() }
     val colours = MaterialTheme.colorScheme
     val runeColours = LocalRuneColours.current
     val shape = MaterialTheme.shapes.extraSmall
@@ -223,7 +263,7 @@ private fun RowScope.NameField(picker: Picker, screen: Screen.Folder, refused: B
         BasicTextField(
             value = value,
             onValueChange = { changed ->
-                if (changed.text != value.text) picker.clearMessage(screen)
+                if (changed.text != value.text) onEdited()
                 value = changed
             },
             modifier = Modifier.weight(1f).fillMaxHeight().focusRequester(focus).testTag("name-field"),
@@ -231,7 +271,7 @@ private fun RowScope.NameField(picker: Picker, screen: Screen.Folder, refused: B
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
             cursorBrush = SolidColor(colours.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { picker.create(screen, value.text) }),
+            keyboardActions = KeyboardActions(onDone = { if (enabled) onDone(value.text) }),
             decorationBox = { field ->
                 Box(
                     Modifier
@@ -250,7 +290,7 @@ private fun RowScope.NameField(picker: Picker, screen: Screen.Folder, refused: B
             },
         )
     }
-    ToolButton("Create", onClick = { picker.create(screen, value.text) }, modifier = Modifier.testTag("create"), enabled = picker.waiting == null)
+    ToolButton(action, onClick = { onDone(value.text) }, modifier = Modifier.testTag(actionTag), enabled = enabled)
 }
 
 /** A text field's inner shadow along its top, of black at 35% falling 1 dp and blurred over 2 dp, and the light edge below it. */
@@ -286,7 +326,7 @@ private fun PickerLayout(
                 val waiting = picker.waiting
                 if (waiting != null && waited != null && waited >= OFFER_CANCEL_MILLIS) {
                     Text(
-                        "${if (waiting.creating) "Creating" else "Opening"} ${waiting.name}… ${formatWait(waited)}",
+                        "${waiting.act.doing} ${waiting.name}… ${formatWait(waited)}",
                         Modifier.weight(1f).padding(start = 4.dp).testTag("opening"),
                         style = barTextStyle(),
                         maxLines = 1,
@@ -301,15 +341,15 @@ private fun PickerLayout(
     }
 }
 
-/** A folder, a file, or a place to open from, shaded while [waiting] for it to be listed or opened. */
+/** A folder, a file, or a place to open from, shaded while [waiting] for it to be listed, opened, or renamed. */
 @Composable
-private fun PickerRow(icon: ImageVector, name: String, detail: String, tag: String, waiting: Boolean, onClick: () -> Unit) {
+private fun PickerRow(icon: ImageVector, name: String, detail: String, tag: String, waiting: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .background(if (waiting) LocalRuneColours.current.shade else Color.Transparent)
-            .clickable(onClick = onClick)
+            .combinedClickable(onLongClick = onLongClick, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .testTag(tag),
         horizontalArrangement = Arrangement.spacedBy(16.dp),

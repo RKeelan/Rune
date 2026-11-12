@@ -84,6 +84,11 @@ class OneDriveFile(
         }
     }
 
+    /** Goes by [name] from now on, as once Rune has renamed the file. */
+    fun renamed(name: String) {
+        currentName = name
+    }
+
     override fun stamp(cancel: CancellationSignal?): FileStamp? = when (val result = call(cancel) { graph().item(ref, it) }) {
         is GraphResult.Success -> result.value.stamp
         GraphResult.Cancelled -> throw OperationCanceledException()

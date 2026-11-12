@@ -41,7 +41,11 @@ sealed interface ListedDocument {
  * of the file or a save replays from Rune's own files.
  */
 @Stable
-class RestoredDocument internal constructor(override val key: String, override val name: String, override val location: String) : ListedDocument {
+class RestoredDocument internal constructor(override val key: String, name: String, override val location: String) : ListedDocument {
+    /** The name the recent files remember, or one Rune has renamed the file to since. */
+    override var name by mutableStateOf(name)
+        internal set
+
     /** Assumed until the journal has been read, so that Home never says a document has no unsaved edits when it has. */
     override var dirty by mutableStateOf(true)
         internal set

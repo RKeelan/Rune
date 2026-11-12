@@ -43,7 +43,10 @@ class Recents(private val file: File, private val writer: Executor, private val 
     }
 
     /** Records [document]'s name as it now is, as when its provider has been asked for it, without moving it. */
-    fun renamed(document: DocumentFile) = update(files.map { if (it.key == document.key) it.copy(name = document.name) else it })
+    fun renamed(document: DocumentFile) = renamed(document.key, document.name)
+
+    /** Records that the file [key] names is now called [name], without moving it. */
+    fun renamed(key: String, name: String) = update(files.map { if (it.key == key) it.copy(name = name) else it })
 
     /** Forgets [key], as for a file that can no longer be opened. */
     fun forget(key: String) = update(files.filter { it.key != key })
