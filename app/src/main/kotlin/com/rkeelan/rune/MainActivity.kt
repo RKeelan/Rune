@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var interactions: InteractionTimer
     private lateinit var closing: Closing
     private lateinit var picker: Picker
+    private lateinit var updates: AppUpdates
 
     /** The touch that started the file being opened, timed until its editor shows. */
     private var opening: PendingInteraction? = null
@@ -61,6 +62,7 @@ class MainActivity : ComponentActivity() {
         val opener = Picker.FileOpener(documents) { item, chain -> app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain)) }
         picker = Picker(navigation, opener) { app.oneDrive }
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
+        updates = if (fakesUpdate(intent)) AppUpdates.faked(this) else AppUpdates(this)
         val actions =
             ScreenActions(
                 openOnPhone = { pickFile.launch(arrayOf("text/*", "application/octet-stream")) },
@@ -83,7 +85,7 @@ class MainActivity : ComponentActivity() {
             RuneTheme {
                 // Test tags become resource ids in uiautomator dumps, which validation scripts read.
                 Box(Modifier.semantics { testTagsAsResourceId = true }) {
-                    CompositionLocalProvider(LocalInteractions provides interactions) {
+                    CompositionLocalProvider(LocalInteractions provides interactions, LocalInstallUpdate provides updates.install) {
                         RuneScreens(navigation, documents, closing, picker, app.oneDrive, app.preferences, actions)
                     }
                 }
@@ -97,6 +99,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Each time Rune comes into view, so that Home offers a version Play has had since, and an interrupted update resumes.
+        updates.check()
     }
 
     override fun onResume() {

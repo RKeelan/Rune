@@ -159,6 +159,7 @@ fun HomeRoute(
         onNew = onNew,
         onCancelOpening = documents::cancelOpening,
         onSettings = onSettings,
+        onUpdate = LocalInstallUpdate.current,
     )
 }
 
@@ -192,6 +193,7 @@ private fun closeRefusal(document: ListedDocument): String = if (document.isRelo
  * most recent first, with Open and New below them, within reach of the thumb. Swiping an open document away closes it, and a
  * snackbar saying so, [closed], offers to undo that. A document being saved stays where it is when swiped, and [onCloseRefused]
  * is called instead. While a file is slow to open, [opening] says how long it has taken, with Cancel, in place of Open and New.
+ * While Play has a newer version, Update beside the menu calls [onUpdate].
  */
 @Composable
 fun HomeScreen(
@@ -209,6 +211,7 @@ fun HomeScreen(
     onNew: () -> Unit,
     onCancelOpening: () -> Unit,
     onSettings: () -> Unit,
+    onUpdate: (() -> Unit)? = null,
 ) {
     NavigationHandle(overCloth = true)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets())) {
@@ -228,6 +231,7 @@ fun HomeScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (onUpdate != null) ClothButton("Update", onUpdate, Modifier.testTag("update"))
             HomeMenu(onSettings)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {

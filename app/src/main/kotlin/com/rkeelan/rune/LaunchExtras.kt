@@ -22,6 +22,8 @@ data class LaunchFile(val key: String, val at: OpenAt)
  * - `copyLimit` (a long, in bytes) sets the largest file that opening copies into Rune's storage (see
  *   [com.rkeelan.rune.documents.DocumentHost.copyLimit]): 0 copies none, and a large limit lets `scripts/measure-copy.sh` time
  *   copies of larger files.
+ * - `fakeUpdate` (a boolean) has Home offer Update, as it does when Play has a newer version of a copy Play installed (see
+ *   [fakesUpdate]).
  *
  * Only the dev flavour reads them; elsewhere, and without `path` or `uri`, this is null.
  */
@@ -50,3 +52,9 @@ fun applyTuning(intent: Intent, app: RuneApplication, flavour: String = BuildCon
     val quiet = intent.getLongExtra("imeQuiet", -1)
     if (quiet >= 0) app.windowPolicy = app.windowPolicy.copy(quietMillis = quiet)
 }
+
+/**
+ * Whether the launch extras ask for an update that Play's fake says is waiting, so that Home shows Update, which otherwise only a
+ * copy Play installed shows (see [AppUpdates.faked]). Only the dev flavour reads it.
+ */
+fun fakesUpdate(intent: Intent, flavour: String = BuildConfig.FLAVOR): Boolean = flavour == "dev" && intent.getBooleanExtra("fakeUpdate", false)

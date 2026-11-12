@@ -171,6 +171,8 @@ dependencies {
     implementation(libs.androidx.browser)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.play.app.update)
+    implementation(libs.androidx.fragment)
 
     testImplementation(testFixtures(project(":core")))
     testImplementation(libs.junit)

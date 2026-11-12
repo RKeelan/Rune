@@ -4,6 +4,10 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -69,6 +73,9 @@ class ScreensTest {
         closing = Closing(documents)
     }
 
+    /** What Home's Update calls, which shows only while this is not null. */
+    private var install: (() -> Unit)? by mutableStateOf(null)
+
     private fun show() {
         val actions =
             ScreenActions(
@@ -79,7 +86,13 @@ class ScreensTest {
             )
         val oneDrive = testOneDrive(dir)
         val picker = testPicker(navigation, documents, oneDrive)
-        compose.setContent { MaterialTheme { RuneScreens(navigation, documents, closing, picker, oneDrive, testPreferences(dir), actions) } }
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalInstallUpdate provides install) {
+                    RuneScreens(navigation, documents, closing, picker, oneDrive, testPreferences(dir), actions)
+                }
+            }
+        }
     }
 
     /** Documents as a new process makes them after Android killed one that had [name] open, with unsaved edits. */
@@ -370,6 +383,22 @@ class ScreensTest {
         show()
         compose.onNodeWithTag("back").performClick()
         assertEquals(Screen.Home, navigation.current)
+    }
+
+    @Test
+    fun `Home shows Update beside its menu only while an update is offered, and the editor never does`() {
+        show()
+        compose.onNodeWithTag("update").assertDoesNotExist()
+        var installs = 0
+        compose.runOnUiThread { install = { installs++ } }
+        compose.onNodeWithTag("update").assertExists()
+        assertTrue(compose.onNodeWithTag("update").getUnclippedBoundsInRoot().right <= compose.onNodeWithTag("menu").getUnclippedBoundsInRoot().left)
+        compose.onNodeWithTag("update").performClick()
+        assertEquals(1, installs)
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread { navigation.reset(listOf(Screen.Home, Screen.Editor(log.key))) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("update").assertDoesNotExist()
     }
 
     @Test

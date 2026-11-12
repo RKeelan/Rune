@@ -139,7 +139,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Top bar
 
 * The top bar is paper. It holds Back, as an icon button in `onSurface`; the title, in `titleMedium` and `onSurface`, on one line, cut short with an ellipsis; and the subtitle under it, in `bodySmall` italic and `onSurfaceVariant`, which is always present. A 1 dp rule in `outlineVariant` runs along its bottom.
-* Home's top bar has no Back. Its title is in `titleLarge`, and it ends with the overflow menu's icon button.
+* Home's top bar has no Back. Its title is in `titleLarge`, and it ends with the overflow menu's icon button, after Update, a cloth button, while Google Play has a newer version.
 * A pressed icon button is drawn on `shade` within a 48 dp circle.
 
 ### Bottom bars
