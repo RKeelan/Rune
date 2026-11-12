@@ -1,5 +1,6 @@
 import com.android.build.api.variant.HostTestBuilder
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -10,6 +11,16 @@ plugins {
 
 // Robolectric reaches into JDK internals for file descriptors, which JDK 17 and later close to it by default.
 val robolectricJvmArgs = listOf("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED")
+
+// The release key, from a git-ignored keystore.properties at the repository's root, or else from ~/.android/rune-keystore.properties,
+// which every checkout and worktree on the PC shares (see README). Without either, release builds are signed with the debug key, so
+// that CI and `./gradlew check` build without the secret.
+val keystoreProperties = listOf(
+    rootProject.file("keystore.properties"),
+    File(System.getProperty("user.home"), ".android/rune-keystore.properties"),
+).firstOrNull { it.isFile }?.let { file ->
+    Properties().apply { file.inputStream().use(::load) }
+}
 
 android {
     namespace = "com.rkeelan.rune"
@@ -37,14 +48,25 @@ android {
         }
     }
 
+    signingConfigs {
+        if (keystoreProperties != null) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
-        // Measurements use release builds: a debuggable build runs far slower on ART. Every build is signed with the debug key,
-        // because Android refuses an update signed with a different key.
+        // Measurements use release builds: a debuggable build runs far slower on ART. Release builds are signed with the one stable
+        // release key, so that each installs over the last, since Android refuses an update signed with a different key.
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

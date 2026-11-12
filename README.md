@@ -31,6 +31,34 @@ $env:ANDROID_SERIAL = "emulator-5554"
 
 `installProdRelease` installs the prod flavour. To open files by path in the dev flavour, grant it storage access with `adb shell appops set com.rkeelan.rune.dev MANAGE_EXTERNAL_STORAGE allow`.
 
+## Signing
+
+Release builds are signed with one stable key, so that each installs over the last without losing Rune's data. The key lives in a keystore kept in 1Password, attached to the Secure Note "Rune" in the Private vault. Gradle reads the keystore's location and passwords from the first of these that exists:
+
+- `keystore.properties` at the repository's root, which Git ignores. It serves that one checkout.
+- `~/.android/rune-keystore.properties`, which every checkout and worktree on the PC shares, so a worktree signs with the release key without anything copied into it.
+
+Without either, release builds are signed with the debug key, which is how CI builds them. Debug builds are always signed with the debug key.
+
+The keystore and its properties file are kept in `~/.android`, outside any checkout. To create the keystore once, with the JDK's `keytool`:
+
+```powershell
+& "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -v -keystore $HOME\.android\rune-release.jks -alias rune -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=RKeelan"
+```
+
+Then write `~/.android/rune-keystore.properties`. A PKCS12 keystore, keytool's default, uses its password for the key too. `storeFile` is absolute, with forward slashes, since a backslash is an escape in a properties file:
+
+```properties
+storeFile=C:/Users/<user>/.android/rune-release.jks
+storePassword=<the keystore's password>
+keyAlias=rune
+keyPassword=<the keystore's password>
+```
+
+A relative `storeFile` is relative to the repository's root. On another PC, download the keystore from the 1Password item into `~/.android` and write the properties file again.
+
+Android refuses to install a build over one signed with a different key. A device holding such a build must have it uninstalled first, which deletes Rune's unsaved edits, open and recent files, settings, and folder permissions.
+
 ## A fake OneDrive
 
 `./gradlew :core:fakeGraph` runs a fake of Microsoft Graph and its sign-in on the PC, at port 18787 (`-Pport=` for another), with a small drive of folders and files. It listens on the loopback address only, which the emulator reaches at `10.0.2.2`, and prints each request it is sent. Point the dev flavour at it, and back at Microsoft's, with the debug receiver:

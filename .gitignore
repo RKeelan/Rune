@@ -8,6 +8,11 @@
 .cxx
 local.properties
 
+# The Android release key and its passwords
+keystore.properties
+*.jks
+*.keystore
+
 # Claude Code local settings
 .claude/settings.local.json
 
