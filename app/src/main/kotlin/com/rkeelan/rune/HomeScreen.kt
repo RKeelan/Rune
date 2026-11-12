@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -22,6 +23,7 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -215,23 +217,14 @@ fun HomeScreen(
 ) {
     NavigationHandle(overCloth = true)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets())) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = TOP_HEIGHT).ruleBelow(MaterialTheme.colorScheme.outlineVariant).padding(start = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
+        ClothTop {
+            Column(Modifier.weight(1f).padding(start = 16.dp)) {
                 Text("Rune", style = MaterialTheme.typography.titleLarge)
                 // Always present, so that nothing below moves when it says something.
-                Text(
-                    status,
-                    Modifier.testTag("status"),
-                    style = subtitleStyle(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(status, Modifier.testTag("status"), style = subtitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (onUpdate != null) ClothButton("Update", onUpdate, Modifier.testTag("update"))
+            // 40 dp high, in a 48 dp target, so that it clears the fillet along the bottom of the bar.
+            if (onUpdate != null) ToolButton("Update", onUpdate, Modifier.minimumInteractiveComponentSize().height(40.dp).testTag("update"))
             HomeMenu(onSettings)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
@@ -343,7 +336,7 @@ private fun UndoSnackbar(message: String, onUndo: () -> Unit) {
 private fun HomeMenu(onSettings: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        PaperIconButton(Icons.More, "More", onClick = { open = true }, modifier = Modifier.testTag("menu"))
+        StampedIconButton(Icons.More, "More", enabled = true, onClick = { open = true }, modifier = Modifier.testTag("menu"))
         // A popup is a window of its own, outside the activity's content, so it needs its own test tags as resource ids.
         Menu(expanded = open, onDismiss = { open = false }, modifier = Modifier.semantics { testTagsAsResourceId = true }) {
             MenuItem(

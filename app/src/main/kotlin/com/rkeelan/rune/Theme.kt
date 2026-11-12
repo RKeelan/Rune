@@ -132,7 +132,7 @@ private val DarkColours =
 /** The colours of the roles no Material role fits, provided beside the [ColorScheme] as [LocalRuneColours]. */
 @Immutable
 class RuneColours(
-    /** The cloth of the bars at the bottom, flat oxblood, the same in both themes, as are the four colours after it. */
+    /** The cloth of the bars at the top and bottom of a screen, flat oxblood, the same in both themes, as are the four colours after it. */
     val cloth: Color,
     /** Gold leaf, for whatever on the cloth can be pressed. */
     val gilt: Color,

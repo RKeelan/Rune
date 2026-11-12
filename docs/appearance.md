@@ -1,12 +1,12 @@
 # Rune's appearance
 
-Rune's look is Cloth and Paper: the text sits on cream paper, and the controls the thumb uses sit on oxblood cloth stamped in gold, after the launcher icon's oxblood, gold, and cream. This document specifies it as tokens, foundations, and components, so that implementing it is a matter of mapping them onto Compose's `MaterialTheme` and the editor view's paints.
+Rune's look is Cloth and Paper: the text sits on cream paper, and the bars that hold the controls sit on oxblood cloth stamped in gold, after the launcher icon's oxblood, gold, and cream. This document specifies it as tokens, foundations, and components, so that implementing it is a matter of mapping them onto Compose's `MaterialTheme` and the editor view's paints.
 
 The rules about appearance that concern behaviour rather than the look, such as the size of text, the size of touch targets, nothing moving as state changes, and the font following the file type, are in the Appearance section of [`design.md`](design.md).
 
 ## Principles
 
-* Paper is for reading and writing, and cloth for pressing. The text, the lists, and the top of each screen are paper; the bars at the bottom, where the thumb works, are cloth, and everything on them is stamped in gold.
+* Paper is for reading and writing, and cloth for pressing. The text and the lists are paper; the bars at the top and the bottom of each screen are cloth, and everything on them that can be pressed is stamped in gold.
 * The document reads at least as well as it would in a plain editor: it sits on flat paper, and nothing decorative crosses the text.
 * Depth appears only where it explains something: a press sinks into the cloth, a menu lies above the page, and a swiped row lifts off the cloth beneath it.
 * Nothing animates. Every state is drawn in its final form in a single frame.
@@ -24,10 +24,10 @@ Each token gives its light value, then its dark value, with the contrast of the 
 
 * `background` and `surface`: the paper. Light #F2EBDC, dark #1C1614.
 * `surfaceContainer`: paper lifted above the page, for menus. Light #F9F5EC, dark #28201D. Ink on it is 14.6:1 and 11.5:1.
-* `onSurface`: the ink, for text and for the icons in the top bar. Light #2A201B, 13.4:1; dark #E4DAC6, 12.9:1.
-* `onSurfaceVariant`: muted ink, for subtitles, details, line numbers, and the picker's icons. Light #6B5D52, 5.3:1; dark #A29483, 6.0:1.
+* `onSurface`: the ink, for text. Light #2A201B, 13.4:1; dark #E4DAC6, 12.9:1.
+* `onSurfaceVariant`: muted ink, for details, line numbers, and the picker's icons. Light #6B5D52, 5.3:1; dark #A29483, 6.0:1.
 * `outline`: the switch when it is off, and the scrollbar's thumb. Light #8A7B6E, 3.4:1; dark #7E7062, 3.7:1.
-* `outlineVariant`: hairlines that only divide, such as the rule under the top bar and the edge of a menu. Light #DCD0BB, dark #3A302B. They are decorative, and held to no contrast.
+* `outlineVariant`: hairlines that only divide, such as the edge of a menu. Light #DCD0BB, dark #3A302B. They are decorative, and held to no contrast.
 * `primary`: headings, links, section labels, a document's state on Home, the caret, and the selection handles. Light oxblood #7F0000, 9.3:1; dark gold #D4A843, 8.1:1. `onPrimary` is the paper, at the same contrasts.
 * `secondary`: list and quote markers, HTML and JSX tags, MDX's `import` and `export` lines, and `{expressions}`. Light bronze #7A5612, 5.6:1; dark rose #D98D7D, 6.9:1.
 * `tertiary`: code, in manuscript blue. Light #2E4374, 8.1:1; dark #A2B4DD, 8.6:1.
@@ -40,7 +40,7 @@ These are the same in both themes.
 
 * `cloth`, which is also `primaryContainer`, `secondaryContainer`, and `errorContainer`: oxblood, #730603, drawn flat. Material components that fill with a container colour, such as `FilledTonalButton` and the background of a swiped row, are therefore cloth.
 * `gilt`, which is also `onPrimaryContainer`, `onSecondaryContainer`, and `onErrorContainer`: gold leaf, #D4A843, for whatever on the cloth can be pressed. 5.4:1.
-* `onCloth`: cream, #ECE4D2, for what a bar says as distinct from what it does, such as "Saving… 3 s". 9.4:1.
+* `onCloth`: cream, #ECE4D2, for what a bar says as distinct from what it does, such as a screen's title or "Saving… 3 s". 9.4:1.
 * `burnished`: dusty rose, #B9877B, for a control on the cloth that cannot be used now. 3.9:1. It is only 1.4:1 from gilt in lightness, and is told from it by hue, rose rather than yellow, and by having half gilt's saturation.
 
 #### Marks in the text
@@ -106,7 +106,7 @@ Paper and cloth are flat. Nothing uses Material's tonal elevation, and the only 
 ### Iconography
 
 * Icons are Material Icons' paths, under the Apache License 2.0, as `Icons.kt` draws them: 24 dp, in 48 dp targets.
-* On the paper, icons are in `onSurface` in the top bar and in `onSurfaceVariant` in the picker's rows. On the cloth they are stamped in `gilt`, or in `burnished` when they cannot be used.
+* On the paper, icons are in `onSurfaceVariant`, as in the picker's rows. On the cloth they are stamped in `gilt`, or in `burnished` when they cannot be used.
 
 ### Materials
 
@@ -118,7 +118,7 @@ Gold is applied by stamping.
 
 * A stamped icon or label is drawn in `gilt` over a copy of itself in black at 30%, 1 dp higher, so that the leaf sits in a shallow impression.
 * A control that cannot be used is stamped the same way in `burnished`, the cloth pressed without leaf.
-* A bar's top edge has a 1 dp line of black at 30%, and 4 dp below it a 1 dp fillet of `gilt` at 85% opacity, the width of the screen.
+* A bar's edge, where its cloth meets the paper, has a 1 dp line of black at 30%, and 4 dp inside it a 1 dp fillet of `gilt` at 85% opacity, the width of the screen.
 
 ### Motion
 
@@ -130,17 +130,16 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Layout
 
-* The paper runs behind the status bar, whose icons are dark on the light paper and light on the dark. A bottom bar's cloth runs behind the navigation handle, which is light on it. Settings has no bottom bar, so its paper runs behind the handle, which is dark on the light paper and light on the dark.
-* The top bar is 56 dp high, or taller if the font scale makes its title and subtitle need more. The editor's bottom bar is 56 dp high, and Home's and the picker's are 72 dp, holding 48 dp buttons 12 dp from the edges and from each other.
+* The top bar's cloth runs behind the status bar, whose icons are light on it in both themes. A bottom bar's cloth runs behind the navigation handle, which is light on it. Settings has no bottom bar, so its paper runs behind the handle, which is dark on the light paper and light on the dark.
+* The top bar is 56 dp high below the status bar, or taller if the font scale makes its title and subtitle need more. The editor's bottom bar is 56 dp high, and Home's and the picker's are 72 dp, holding 48 dp buttons 12 dp from the edges and from each other.
 * With line numbers on, 16 dp separate the gutter's numbers from the text, and hold the margin rule.
 
 ## Components
 
 ### Top bar
 
-* The top bar is paper. It holds Back, as an icon button in `onSurface`; the title, in `titleMedium` and `onSurface`, on one line, cut short with an ellipsis; and the subtitle under it, in `bodySmall` italic and `onSurfaceVariant`, which is always present. A 1 dp rule in `outlineVariant` runs along its bottom.
-* Home's top bar has no Back. Its title is in `titleLarge`, and it ends with the overflow menu's icon button, after Update, a cloth button, while Google Play has a newer version.
-* A pressed icon button is drawn on `shade` within a 48 dp circle.
+* The top bar is cloth, with the bar's edge and fillet along its bottom. It holds Back, as a stamped icon button; the title, in `titleMedium` and `onCloth`, on one line, cut short with an ellipsis; and the subtitle under it, in `bodySmall` italic and `onCloth`, which is always present.
+* Home's top bar has no Back. Its title is in `titleLarge`, and it ends with the overflow menu's stamped icon button, after Update, a tooled button 40 dp high in a 48 dp target, so that it clears the fillet, while Google Play has a newer version.
 
 ### Bottom bars
 
@@ -151,14 +150,14 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Buttons
 
-* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Create, New file here, the picker's Sign in, and the Cancel beside a slow open are tooled buttons.
+* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Create, New file here, the picker's Sign in, the Cancel beside a slow open, and Home's Update are tooled buttons.
 * A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in and Sign out are cloth buttons.
 * A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. The editor's Cancel, Overwrite, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`.
 * Pressed, a button sinks. Disabled, its label and border are stamped in `burnished`, and it keeps its place.
 
 ### Stamped icon buttons
 
-* A stamped icon button is a 24 dp icon stamped in `gilt`, in a 48 dp target. The bar's actions, and the previous and next arrows beside a search, are stamped icon buttons.
+* A stamped icon button is a 24 dp icon stamped in `gilt`, in a 48 dp target. Back, Home's overflow menu, the editor's bar's actions, and the previous and next arrows beside a search are stamped icon buttons.
 * Pressed, it sinks within a 48 dp circle. Disabled, it is stamped in `burnished`, in its place.
 
 ### List rows

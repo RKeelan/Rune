@@ -16,17 +16,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -78,8 +86,8 @@ import androidx.compose.ui.graphics.Shadow as TextShadow
 import androidx.compose.ui.graphics.shadow.Shadow as BoxShadow
 
 /*
- * The controls of Cloth and Paper, as Components in docs/appearance.md specifies them: the bars at the bottom, which are cloth, and
- * what is stamped in gold on them; buttons and icon buttons; menus; and the press each control shows in place of Material's ripple.
+ * The controls of Cloth and Paper, as Components in docs/appearance.md specifies them: the bars at the top and bottom of a screen,
+ * which are cloth, and what is stamped in gold on them; buttons and icon buttons; menus; and the press each control shows in place of Material's ripple.
  */
 
 /** The impression a stamp leaves: a copy of what is stamped, in black at 30%, 1 dp higher, which the leaf sits in. */
@@ -188,11 +196,42 @@ internal fun sinkPress(shape: Shape = RectangleShape): Indication = Press(sinks 
 /** Fills with the cloth, flat oxblood, behind the content. */
 internal fun Modifier.cloth(): Modifier = background(Cloth)
 
-/** A bar's top edge: a 1 dp line of black at 30%, and 4 dp below it a 1 dp fillet of gilt at 85%, the width of the bar. */
-private fun Modifier.barEdge(gilt: Color): Modifier = drawBehind {
+/**
+ * A bar's edge where it meets the paper, along its top, or along its bottom if not [top]: a 1 dp line of black at 30%, and 4 dp
+ * inside it a 1 dp fillet of gilt at 85%, the width of the bar.
+ */
+private fun Modifier.barEdge(gilt: Color, top: Boolean = true): Modifier = drawBehind {
     val line = 1.dp.toPx()
-    drawRect(IMPRESSION, size = Size(size.width, line))
-    drawRect(gilt.copy(alpha = 0.85f), Offset(0f, 4.dp.toPx()), Size(size.width, line))
+    val inset = 4.dp.toPx()
+    val edge = if (top) 0f else size.height - line
+    val fillet = if (top) inset else size.height - line - inset
+    drawRect(IMPRESSION, Offset(0f, edge), Size(size.width, line))
+    drawRect(gilt.copy(alpha = 0.85f), Offset(0f, fillet), Size(size.width, line))
+}
+
+/** The locals of what is on the cloth: what it says is in cream, and what is pressed on it sinks. */
+@Composable
+private fun OnCloth(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalContentColor provides LocalRuneColours.current.onCloth, LocalIndication provides sinkPress(), content = content)
+}
+
+/**
+ * The top of a screen: cloth, with its edge and fillet along its bottom, at least [TOP_HEIGHT] high below the status bar, which the
+ * cloth runs behind. What it says is in cream, and what is pressed on it sinks.
+ */
+@Composable
+internal fun ClothTop(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .cloth()
+            .barEdge(LocalRuneColours.current.gilt, top = false)
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
+            .heightIn(min = TOP_HEIGHT),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OnCloth { content() }
+    }
 }
 
 /**
@@ -201,12 +240,11 @@ private fun Modifier.barEdge(gilt: Color): Modifier = drawBehind {
  */
 @Composable
 internal fun ClothBar(height: Dp, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    val colours = LocalRuneColours.current
     Box(
-        modifier.fillMaxWidth().cloth().barEdge(colours.gilt).navigationBarsPadding().height(height),
+        modifier.fillMaxWidth().cloth().barEdge(LocalRuneColours.current.gilt).navigationBarsPadding().height(height),
         contentAlignment = Alignment.CenterStart,
     ) {
-        CompositionLocalProvider(LocalContentColor provides colours.onCloth, LocalIndication provides sinkPress(), content = { content() })
+        OnCloth { content() }
     }
 }
 
@@ -283,7 +321,7 @@ internal fun BarTextButton(
     }
 }
 
-/** A stamped icon button, as the editor's bar's are: a 24 dp icon stamped in gilt, or in burnished while disabled, in a 48 dp target. */
+/** A stamped icon button, as Back and the editor's bar's are: a 24 dp icon stamped in gilt, or in burnished while disabled, in a 48 dp target. */
 @Composable
 internal fun StampedIconButton(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colours = LocalRuneColours.current
@@ -292,17 +330,6 @@ internal fun StampedIconButton(icon: ImageVector, description: String, enabled: 
         contentAlignment = Alignment.Center,
     ) {
         StampedIcon(icon, description, if (enabled) colours.gilt else colours.burnished)
-    }
-}
-
-/** An icon button on the paper, as Back is: a 24 dp icon in ink, in a 48 dp target, drawn on shade within a circle while pressed. */
-@Composable
-internal fun PaperIconButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier.size(48.dp).clickable(interactionSource = null, indication = shadePress(CircleShape), role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
