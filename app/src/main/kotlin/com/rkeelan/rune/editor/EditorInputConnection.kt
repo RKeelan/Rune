@@ -54,11 +54,18 @@ internal class EditorInputConnection(private val editor: EditorView, private val
         return batchDepth > 0
     }
 
-    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
-        edit("commitText", { "${quote(text)} $newCursorPosition" }) { super.commitText(text, newCursorPosition) }
+    /** Whether [text] is Enter, as Gboard sends it, and the editor continued a Markdown list item or quote for it. */
+    private fun continuedList(text: CharSequence?, newCursorPosition: Int) =
+        text?.toString() == "\n" && newCursorPosition == 1 && !stale() && editor.continueList()
+
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean = edit("commitText", { "${quote(text)} $newCursorPosition" }) {
+        continuedList(text, newCursorPosition) || super.commitText(text, newCursorPosition)
+    }
 
     override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
-        edit("commitText", { "${quote(text)} $newCursorPosition" }) { super.commitText(text, newCursorPosition, textAttribute) }
+        edit("commitText", { "${quote(text)} $newCursorPosition" }) {
+            continuedList(text, newCursorPosition) || super.commitText(text, newCursorPosition, textAttribute)
+        }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
         edit("setComposingText", { "${quote(text)} $newCursorPosition" }) { super.setComposingText(text, newCursorPosition) }

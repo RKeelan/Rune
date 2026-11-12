@@ -369,8 +369,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     val document: Document = openDocument()
 
-    /** The flavour of Markdown the file is highlighted as, or null for a file that is not highlighted. */
-    private val dialect: Dialect? = Dialect.forFileName(file.typeName)
+    /** The flavour of Markdown the file is highlighted as, and whose lists Enter continues, or null for a file that is neither. */
+    val dialect: Dialect? = Dialect.forFileName(file.typeName)
 
     /**
      * Highlights the document on a thread of its own until [release]. Lexing the lines around the screen keeps the pages it reads,

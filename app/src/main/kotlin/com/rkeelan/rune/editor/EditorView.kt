@@ -47,9 +47,12 @@ import androidx.core.graphics.withTranslation
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
+import com.rkeelan.rune.core.ListContinuation
+import com.rkeelan.rune.core.ListEnter
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PageNotReadyException
 import com.rkeelan.rune.core.PieceTree
+import com.rkeelan.rune.core.TAB_SPACES
 import com.rkeelan.rune.core.Utf8
 import com.rkeelan.rune.documents.DocumentListener
 import com.rkeelan.rune.documents.OpenDocument
@@ -65,9 +68,6 @@ import kotlin.math.roundToInt
 private const val NEWLINE = '\n'.code.toByte()
 
 private const val DIGITS = "0123456789"
-
-/** How far apart tab stops are, in spaces of the text's face. */
-internal const val TAB_SPACES = 4
 
 /** The size of the editor's text, in sp: Material 3's Body Large, as `design.md` requires. */
 const val EDITOR_TEXT_SP = 16f
@@ -1252,6 +1252,36 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** Types a tab in place of the selection, as the Tab key does; the bar offers it because Gboard has no Tab key. */
     fun tab() = replaceSelection("\t")
 
+    /**
+     * Types Enter in place of the selection where Enter continues a Markdown list item or quote, as [ListContinuation] decides,
+     * and returns whether it did; otherwise Enter types a plain newline. It reads only the keyboard's window, which holds the
+     * selection as the keyboard last left it, so Enter on a line that starts before the window types a plain newline.
+     */
+    internal fun continueList(): Boolean {
+        if (document == null || readOnly || open?.dialect == null) return false
+        val e = imeEditable
+        val from = Selection.getSelectionStart(e)
+        val to = Selection.getSelectionEnd(e)
+        if (from < 0 || to < 0 || BaseInputConnection.getComposingSpanStart(e) >= 0) return false
+        val min = minOf(from, to)
+        val max = maxOf(from, to)
+        val lineStart = e.lastIndexOf('\n', min - 1) + 1
+        if (lineStart == 0 && imeWindow.start > 0) return false
+        // The window's first line may start before the window, so an item's parent is looked for only from its first whole line.
+        val textStart = if (imeWindow.start > 0) e.indexOf('\n') + 1 else 0
+        val lineEnd = e.indexOf('\n', max)
+        val reachesEnd = lineEnd >= 0 || imeWindow.toDocument(e, e.length) == document?.length
+        val restBlank = reachesEnd && e.subSequence(max, if (lineEnd >= 0) lineEnd else e.length).isBlank()
+        val enter = ListContinuation.enter(e.subSequence(textStart, min), restBlank) ?: return false
+        selectionStart = imeWindow.toDocument(e, from)
+        selectionEnd = imeWindow.toDocument(e, to)
+        when (enter) {
+            is ListEnter.Continue -> replaceRange(imeWindow.toDocument(e, min), imeWindow.toDocument(e, max), enter.text)
+            is ListEnter.Rewrite -> replaceRange(imeWindow.toDocument(e, lineStart), imeWindow.toDocument(e, max), enter.text)
+        }
+        return true
+    }
+
     fun selectAll() {
         // Selecting a whole multi-gigabyte document is legal; the keyboard's window then holds only the end with the cursor.
         selectionStart = 0
@@ -1505,7 +1535,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 }
             }
 
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> replaceSelection("\n")
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (!continueList()) replaceSelection("\n")
 
             KeyEvent.KEYCODE_DPAD_LEFT -> moveCursor(if (selMin != selMax && !shift) selMin else previousCharStart(selectionEnd), shift)
 

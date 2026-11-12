@@ -6,6 +6,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import com.rkeelan.rune.bundledEditorFaces
+import com.rkeelan.rune.core.TAB_SPACES
 import com.rkeelan.rune.openFile
 import com.rkeelan.rune.testDocuments
 import org.junit.Assert.assertEquals
