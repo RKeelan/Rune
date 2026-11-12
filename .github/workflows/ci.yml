@@ -66,7 +66,7 @@ jobs:
     # downloads on first use. A pull request can restore entries
     # saved on main but not those of other pull requests, so only runs on main save one. The key changes with Gradle's inputs,
     # which the push trigger lists; when no entry matches it, the newest entry saved on main is restored, which lacks only what
-    # has changed since.
+    # has changed since. version.properties, which holds only Rune's version, is left out, so that a new version keeps the cache.
     - name: Restore Gradle's cache
       id: gradle-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

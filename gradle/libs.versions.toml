@@ -12,6 +12,7 @@ espresso = "3.7.0"
 junit = "4.13.2"
 ktlintPlugin = "14.2.0"
 ktlint = "1.8.0"
+playPublisher = "4.1.1"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
@@ -34,3 +35,4 @@ kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlintPlugin" }
+play-publisher = { id = "com.github.triplet.play", version.ref = "playPublisher" }

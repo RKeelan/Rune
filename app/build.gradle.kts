@@ -1,4 +1,5 @@
 import com.android.build.api.variant.HostTestBuilder
+import com.github.triplet.gradle.androidpublisher.ReleaseStatus
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import java.util.Properties
 
@@ -7,6 +8,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ktlint)
+    alias(libs.plugins.play.publisher)
 }
 
 // Robolectric reaches into JDK internals for file descriptors, which JDK 17 and later close to it by default. The JDK's
@@ -24,6 +26,21 @@ val keystoreProperties = listOf(
     Properties().apply { file.inputStream().use(::load) }
 }
 
+// Rune's version, Major.Minor.Revision, from rune.version in version.properties (see README). The version code is
+// major * 1,000,000 + minor * 1,000 + revision, so a newer version always has the greater code, as Play requires of each upload.
+val runeVersion = Properties()
+    .apply { rootProject.file("version.properties").inputStream().use(::load) }
+    .getProperty("rune.version")
+    ?: error("version.properties has no rune.version")
+val runeVersionCode = runeVersion.split(".").map(String::toIntOrNull).let { parts ->
+    val (major, minor, revision) = parts.filterNotNull().takeIf { it.size == 3 && parts.size == 3 }
+        ?: error("rune.version must be Major.Minor.Revision, not $runeVersion")
+    require(major in 0..2099 && minor in 0..999 && revision in 0..999) {
+        "rune.version $runeVersion is out of range for a version code: the major must be at most 2099, the others at most 999"
+    }
+    major * 1_000_000 + minor * 1_000 + revision
+}
+
 android {
     namespace = "com.rkeelan.rune"
     compileSdk {
@@ -34,8 +51,8 @@ android {
         applicationId = "com.rkeelan.rune"
         minSdk = 34
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = runeVersionCode
+        versionName = runeVersion
     }
 
     // prod is the app in daily use. dev is for development, installs alongside it, and answers debug commands over adb.
@@ -102,6 +119,24 @@ android {
         // These fire whenever a newer version is published, which would fail unrelated changes. Dependabot owns upgrades.
         disable += setOf("GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi", "NewerVersionAvailable")
     }
+
+    // Only prod is published. dev has its own application id, which Play does not know, and it is the flavour measured.
+    playConfigs {
+        register("dev") {
+            enabled = false
+        }
+    }
+}
+
+// Publishing prod to Google Play's internal testing track, which scripts/publish.ps1 runs (see README). Each release rolls out to
+// the track's testers at once. The service account's JSON key is the file named by `-Prune.playCredentials=<path>`, relative to the
+// repository's root, or else the contents of the ANDROID_PUBLISHER_CREDENTIALS environment variable. Only the publish tasks read it,
+// so building and checking need neither.
+play {
+    track = "internal"
+    releaseStatus = ReleaseStatus.COMPLETED
+    defaultToAppBundles = true
+    providers.gradleProperty("rune.playCredentials").orNull?.let { serviceAccountCredentials.set(rootProject.file(it)) }
 }
 
 kotlin {

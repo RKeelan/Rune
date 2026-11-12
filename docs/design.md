@@ -17,7 +17,7 @@ Rune is an Android text editor for the maintainer's phone, a Pixel 10 Pro XL. It
 * No whole-document parse. Highlighting is line by line and approximate, and anything that needs a full Markdown parser parses only the blocks on screen, because a parse that builds a tree of the whole document cannot keep up with a multi-gigabyte one (see Highlighting).
 * No transitions, sliding sheets, or dialogs. A confirmation that is needed appears in place of the control that asked for it.
 * No autosave to the file itself. Unsaved work is kept in the app's own storage instead (see Undo, recovery, and the journal).
-* No store listing. Builds are installed with adb, as Meals' are.
+* No public store listing. The phone gets the prod flavour from Google Play's internal testing track, as it gets Lore, and every other build is installed with adb (see README).
 
 ## Later
 
