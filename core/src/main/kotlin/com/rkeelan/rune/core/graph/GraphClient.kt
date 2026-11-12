@@ -19,9 +19,15 @@ class GraphEndpoints(val graph: String = "https://graph.microsoft.com", val logi
 /**
  * Microsoft Graph's calls for a personal OneDrive, made on the calling thread, each ended by its [Cancellation]. Each call
  * carries an access token from [tokens]; an access token Graph refuses with 401 is refreshed and the call sent once more. A 429
- * or a 503 is sent again once the wait its `Retry-After` asks for has passed.
+ * or a 503 is sent again once the wait its `Retry-After` asks for has passed. [log] takes a line for the app's log about a
+ * failure a call tries again after, which holds no token or pre-authenticated URL.
  */
-class GraphClient(private val tokens: AccessTokens, private val endpoints: GraphEndpoints = GraphEndpoints(), timeouts: GraphTimeouts = GraphTimeouts()) {
+class GraphClient(
+    private val tokens: AccessTokens,
+    private val endpoints: GraphEndpoints = GraphEndpoints(),
+    timeouts: GraphTimeouts = GraphTimeouts(),
+    internal val log: (String) -> Unit = {},
+) {
     internal val http = Http(timeouts)
 
     /** The drive's root folder. */

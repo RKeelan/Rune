@@ -210,6 +210,16 @@ class DownloadTest {
     }
 
     @Test
+    fun `each failure the download tries again after is logged, without the URL`() {
+        val logged = Collections.synchronizedList(ArrayList<String>())
+        val logging = GraphClient(tokens, fake.endpoints, log = logged::add)
+        fake.fail(FakeGraph.Fault.Status(401, code = "unauthenticated"), times = 10, matches = ::isDownload)
+        assertTrue(download(client = logging) is GraphResult.Failed)
+        assertEquals(4, logged.size)
+        assertTrue(logged.toString(), logged.all { "401" in it && "://" !in it && "/download/" !in it })
+    }
+
+    @Test
     fun `refusals that bytes come between do not end the download`() {
         fake.fail(FakeGraph.Fault.Cut(100_000), matches = ::isDownload)
         fake.fail(FakeGraph.Fault.Status(410, code = "gone"), times = 4, matches = ::isDownload)

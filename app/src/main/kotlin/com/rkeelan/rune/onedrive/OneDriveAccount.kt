@@ -55,7 +55,7 @@ class OneDriveAccount(
     private val store: EncryptedTokenFile = EncryptedTokenFile(tokenFile, key) { held -> main.post { signedIn = held } }
 
     val tokens = AccessTokens(CLIENT_ID, store, endpoints)
-    val graph = GraphClient(tokens, endpoints)
+    val graph = GraphClient(tokens, endpoints, log = ::runeLog)
 
     /** The folder listings the picker keeps, and the last folder entered, in the directory that holds the refresh token. */
     val kept = KeptListings(checkNotNull(tokenFile.parentFile), files, main)

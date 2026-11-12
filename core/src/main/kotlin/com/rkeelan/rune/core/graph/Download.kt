@@ -26,7 +26,8 @@ data class Downloaded(val opened: FileStamp, val now: FileStamp?)
  *
  * A download keeps trying through a lost network, with waits growing to 30 seconds, until it is cancelled. It ends on its own only
  * when the file has changed or been deleted, the sign-in is needed, Graph refuses it, or it cannot be written to storage. A
- * download URL that refuses five answers in a row, while Graph answers the fetches of the item, is a refusal too. Once it is
+ * download URL that refuses five answers in a row, while Graph answers the fetches of the item, is a refusal too. Each failure
+ * it tries again after goes to the client's log, without the URL, so that a download that keeps failing shows why. Once it is
  * complete, it is forced to storage, and the item is fetched once more for its tag.
  *
  * Given [resuming], the source of a download of the same file into [into] that stopped before it was whole, it goes on from
@@ -111,12 +112,15 @@ internal class Download(
                 try {
                     fetchRest(url, opened, size, channel, source)
                 } catch (e: RetryLaterException) {
+                    tryingAgain(e)
                     asked = e.millis
                 } catch (e: RefusedAnswerException) {
                     if (++refusals == MAX_REFUSALS) throw DownloadRefusedException(e.status)
+                    tryingAgain(e)
                 } catch (e: IOException) {
                     if (isFatal(e)) throw e
                     // It dropped or stalled: resume.
+                    tryingAgain(e)
                 }
                 if (have == size) break
                 if (have > before) {
@@ -233,10 +237,13 @@ internal class Download(
                 return downloadUrl(item)
             } catch (e: IOException) {
                 if (!isTransient(e)) throw e
+                tryingAgain(e)
             }
             cancel.sleep(waitAfter(waits++))
         }
     }
+
+    private fun tryingAgain(e: IOException) = client.log("download of ${ref.itemId} at byte $have of the file failed, trying again: ${describe(e)}")
 
     private fun isFatal(e: IOException) = e is CancelledException || e is StorageException || e is ChangedDuringDownloadException
 
