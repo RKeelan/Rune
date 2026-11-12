@@ -255,10 +255,23 @@ class Journal private constructor(
      */
     fun abandon() = release()
 
-    /** Releases the journal's files and deletes them and its directory, discarding the document's unsaved work and history. */
+    /**
+     * Releases the journal's files and deletes them and its directory, discarding the document's unsaved work and history. A file
+     * it cannot delete leaves the directory, and is the failure it throws, but does not keep the others from being deleted. On
+     * Windows, where the tests run, a file deleted while something still has it open, as a download whose last read has yet to
+     * return, stays listed until it is closed, and refuses to be deleted again.
+     */
     fun delete() {
         release()
-        Files.list(directory).use { files -> files.toList() }.forEach { Files.deleteIfExists(it) }
+        var failure: IOException? = null
+        for (file in Files.list(directory).use { files -> files.toList() }) {
+            try {
+                Files.deleteIfExists(file)
+            } catch (e: IOException) {
+                failure?.addSuppressed(e) ?: run { failure = e }
+            }
+        }
+        failure?.let { throw it }
         Files.deleteIfExists(directory)
     }
 
