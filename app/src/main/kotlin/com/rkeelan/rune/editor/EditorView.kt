@@ -49,6 +49,7 @@ import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.core.ListContinuation
 import com.rkeelan.rune.core.ListEnter
+import com.rkeelan.rune.core.LogHeader
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PageNotReadyException
 import com.rkeelan.rune.core.PieceTree
@@ -60,6 +61,7 @@ import com.rkeelan.rune.formatMillis
 import com.rkeelan.rune.runeLog
 import java.io.IOException
 import java.text.BreakIterator
+import java.time.Clock
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -298,6 +300,14 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     private var draggingHandle: Handle? = null
     private var actionMode: ActionMode? = null
+
+    // The chip offering a log's heading in place of `#D`, where the `#D` starts, and the heading it shows.
+    private var logHeaderChip: ActionMode? = null
+    private var logHeaderAt = -1L
+    private var logHeaderText = ""
+
+    /** The clock whose date and time zone the log heading uses, or null for the phone's; tests fix it. */
+    internal var logHeaderClock: Clock? = null
 
     // Keystroke timing: the first keyboard call since the last frame, and when it arrived.
     private var pendingInput: String? = null
@@ -1168,6 +1178,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
         }
         open?.onEdited(selectionStart != selectionEnd)
+        updateLogHeaderChip()
         onChanged()
     }
 
@@ -1281,6 +1292,80 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
         return true
     }
+
+    /**
+     * Where the `#D` that the log heading would replace starts, in document bytes, or null where the heading is not offered. It is
+     * offered in a Markdown or MDX file that can be edited, with no selection, when the cursor's line up to the cursor is `#D` or
+     * `#d`. It reads only the keyboard's window, never storage, so it is not offered on a line that starts before the window.
+     */
+    private fun logHeaderTrigger(): Long? {
+        if (document == null || readOnly || open?.dialect == null || selectionStart != selectionEnd) return null
+        val e = imeEditable
+        val cursor = imeWindow.toWindow(e, selectionEnd)
+        val start = cursor - LogHeader.TRIGGER.length
+        if (cursor < 0 || start < 0) return null
+        val lineStarts = if (start == 0) imeWindow.start == 0L else e[start - 1] == '\n'
+        if (!lineStarts || !LogHeader.triggers(e.subSequence(start, cursor))) return null
+        return imeWindow.toDocument(e, start)
+    }
+
+    private fun logHeading() = LogHeader.heading(logHeaderClock ?: Clock.systemDefaultZone())
+
+    /** The heading offered in place of `#D` at the cursor, or null if none is, for tests. */
+    internal val logHeaderOffered: String? get() = logHeaderTrigger()?.let { logHeading() }
+
+    /** Shows the log heading's chip at the cursor while [logHeaderTrigger] finds `#D` there, and closes it once it does not. */
+    private fun updateLogHeaderChip() {
+        val at = logHeaderTrigger()
+        if (at == null || !isFocused) {
+            logHeaderChip?.finish()
+            return
+        }
+        if (logHeaderChip != null && at == logHeaderAt) return
+        logHeaderChip?.finish()
+        logHeaderAt = at
+        logHeaderText = logHeading()
+        logHeaderChip = startActionMode(logHeaderCallback, ActionMode.TYPE_FLOATING)
+    }
+
+    /**
+     * Replaces the `#D` before the cursor with [heading], in one edit and so one undo step, leaving the cursor after the heading's
+     * colon and space. Returns false, changing nothing, if the cursor's line up to the cursor is no longer `#D`.
+     */
+    internal fun insertLogHeader(heading: String = logHeading()): Boolean {
+        val at = logHeaderTrigger() ?: return false
+        replaceRange(at, at + LogHeader.TRIGGER.length, heading)
+        return true
+    }
+
+    private val logHeaderCallback =
+        object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                menu.add(Menu.NONE, Menu.FIRST, 0, logHeaderText)
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                mode.finish()
+                insertLogHeader(logHeaderText)
+                return true
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (logHeaderChip === mode) logHeaderChip = null
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                val caret = caretAt(selectionEnd)
+                if (caret == null) {
+                    outRect.set(textLeft, 0, width - padding, height)
+                } else {
+                    outRect.set(caret.x.toInt(), caret.top, caret.x.toInt() + 1, caret.bottom)
+                }
+            }
+        }
 
     fun selectAll() {
         // Selecting a whole multi-gigabyte document is legal; the keyboard's window then holds only the end with the cursor.
@@ -1848,11 +1933,13 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        updateLogHeaderChip()
         invalidate()
     }
 
     override fun onDetachedFromWindow() {
         actionMode?.finish()
+        logHeaderChip?.finish()
         open?.position = position()
         super.onDetachedFromWindow()
     }
