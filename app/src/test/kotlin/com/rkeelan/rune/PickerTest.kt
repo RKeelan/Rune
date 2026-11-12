@@ -754,6 +754,52 @@ class PickerTest {
     }
 
     @Test
+    fun `New in the editor's menu opens the picker over the editor, and Create opens the new file over it, so that Back returns`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        val ideas = documents.open.single()
+        val first = Screen.Editor(ideas.key)
+        onUi {
+            ideas.document.replace(0, 0, "x".toByteArray(), 0)
+            ideas.onEdited(hasSelection = false)
+        }
+
+        // Back out of the picker, a level at a time, returns to the editor New was chosen in.
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-new").performClick()
+        compose.waitForIdle()
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertTextEquals("Untitled.md")
+        subtitle("New file in OneDrive › Notes")
+        repeat(4) { back() }
+        assertEquals(listOf(Screen.Home, first), navigation.stack)
+        title("ideas.md")
+        assertTrue(ideas.dirty)
+
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-new").performClick()
+        compose.waitForIdle()
+        create("Plan.md")
+        waitUntil("the new file to open") { navigation.stack.size == 3 }
+        val plan = documents.open.single { it.name == "Plan.md" }
+        assertEquals(listOf(Screen.Home, first, Screen.Editor(plan.key)), navigation.stack)
+        title("Plan.md")
+        assertTrue("Plan.md" in fake.childNames(notes))
+
+        back()
+        assertEquals(listOf(Screen.Home, first), navigation.stack)
+        title("ideas.md")
+        assertTrue(ideas.dirty)
+        assertTrue(ideas in documents.open)
+        back()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+    }
+
+    @Test
     fun `Sign out deletes the listings and the last folder, so that Open shows the top level`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()

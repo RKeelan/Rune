@@ -108,6 +108,24 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
         while (screens.size > count) screens.removeAt(screens.lastIndex)
     }
 
+    /**
+     * Closes the picker's screens, if it is open, in a single frame, and returns the screen then on top: the one the picker was shown
+     * over, Home or an editor.
+     */
+    fun closePicker(): Screen {
+        val picker = screens.indexOf(Screen.Picker)
+        if (picker > 0) keepBottom(picker)
+        return current
+    }
+
+    /**
+     * Closes the picker's screens and shows [editor] over the screen the picker was shown over, in a single frame, so that Back
+     * returns there: Home, or the editor New was chosen in. An editor shown already stays as it is.
+     */
+    fun showOverPicker(editor: Screen.Editor) {
+        if (closePicker() != editor) open(editor)
+    }
+
     /** Closes the editors of documents that are no longer open, as after the process has been restarted. */
     fun closeEditorsExcept(open: (String) -> Boolean) {
         screens.removeAll { it is Screen.Editor && !open(it.key) }

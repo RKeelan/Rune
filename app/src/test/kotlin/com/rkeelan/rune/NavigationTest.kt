@@ -105,6 +105,30 @@ class NavigationTest {
     }
 
     @Test
+    fun `a file opened in the picker shows over the screen the picker was shown over, Home or an editor, in its place`() {
+        val root = Screen.Folder(listOf(FolderStep.ROOT))
+        val plan = Screen.Editor("onedrive:d!2")
+        navigation.open(listOf(Screen.Picker, root), from = Screen.Home)
+        navigation.showOverPicker(log)
+        assertEquals(listOf(Screen.Home, log), navigation.stack)
+
+        navigation.open(listOf(Screen.Picker, root), from = log)
+        navigation.showOverPicker(plan)
+        assertEquals(listOf(Screen.Home, log, plan), navigation.stack)
+        navigation.back()
+        assertEquals(listOf(Screen.Home, log), navigation.stack)
+
+        navigation.open(listOf(Screen.Picker, root), from = log)
+        navigation.showOverPicker(log)
+        assertEquals("the editor the picker was shown over is shown once", listOf(Screen.Home, log), navigation.stack)
+
+        navigation.open(listOf(Screen.Picker, root), from = log)
+        assertEquals(log, navigation.closePicker())
+        assertEquals(listOf(Screen.Home, log), navigation.stack)
+        assertEquals("with no picker open, nothing closes", log, navigation.closePicker())
+    }
+
+    @Test
     fun `the screens survive being serialised, as the activity saves them`() {
         navigation.open(Screen.Picker)
         navigation.open(Screen.Folder(listOf(FolderStep.ROOT)))

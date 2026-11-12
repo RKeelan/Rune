@@ -28,12 +28,12 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  * and meanwhile [waiting] says which it is, with a Cancel. Entering a folder remembers it as the last one entered, where Open
  * starts, with the folders on the way to it behind it, each listed when Back reaches it if its listing is not kept.
  *
- * A file tapped in a folder opens with [opener], and its editor appears, with Home below it, once its first page has been read;
- * meanwhile [waiting] says which it is, as for a folder.
+ * A file tapped in a folder opens with [opener], and its editor appears in the picker's place, over the screen it was shown over,
+ * once its first page has been read; meanwhile [waiting] says which it is, as for a folder.
  *
  * Each folder can also make a new, empty file, named in a field in place of its bar ([naming]), which opens once made, as a tapped
- * file does. Home's New shows the picker for that ([new]): at the last folder entered, with the field open. The same field renames
- * a file long pressed in the folder ([startRenaming]), through [renamer].
+ * file does. New, on Home or in an editor's menu, shows the picker for that ([new]): at the last folder entered, with the field
+ * open. The same field renames a file long pressed in the folder ([startRenaming]), through [renamer].
  *
  * Its state is read and changed on the main thread.
  */
@@ -73,7 +73,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     private var seen: OneDriveAccount? = null
     private var seenGeneration = 0
 
-    /** Whether the picker was shown by Home's New, so that its top level is titled New file and This phone makes a file. */
+    /** Whether the picker was shown by New, so that its top level is titled New file and This phone makes a file. */
     var forNew: Boolean by mutableStateOf(false)
         private set
 
@@ -94,16 +94,20 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     /** What the last listing of [folder] in the background came to, unless it succeeded. */
     fun refreshOf(folder: FolderStep): Refresh? = refreshes[folder.key]
 
-    /** Shows the picker over Home: at the last folder entered, with the folders on the way to it behind it, or else at its top level. */
-    fun open() = show(forNew = false)
+    /**
+     * Shows the picker over Home, which is on top: at the last folder entered, with the folders on the way to it behind it, or else at
+     * its top level.
+     */
+    fun open() = show(Screen.Home, forNew = false)
 
     /**
-     * Shows the picker over Home to make a new file: at the last folder entered, as [open] does, with the field that names it open
-     * if Rune is signed in, or else at its top level, titled New file.
+     * Shows the picker over [from], Home or an editor, if it is still on top, to make a new file: at the last folder entered, as
+     * [open] does, with the field that names it open if Rune is signed in, or else at its top level, titled New file. The file made
+     * opens over [from], so that Back from its editor returns there.
      */
-    fun new() = show(forNew = true)
+    fun new(from: Screen = Screen.Home) = show(from, forNew = true)
 
-    private fun show(forNew: Boolean) {
+    private fun show(from: Screen, forNew: Boolean) {
         val account = current()
         stop()
         this.forNew = forNew
@@ -112,7 +116,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
             // Read from storage first, so that the folder on top appears with its listing, and those behind it have theirs for Back.
             account.kept.load(chain) {
                 val folders = chain.indices.map { Screen.Folder(chain.subList(0, it + 1).toList()) }
-                navigation.open(listOf(Screen.Picker) + folders, from = Screen.Home)
+                navigation.open(listOf(Screen.Picker) + folders, from)
                 val top = (navigation.current as? Screen.Folder)?.takeIf { it in folders } ?: return@load
                 refresh(top)
                 if (forNew && account.signedIn) naming = top
@@ -159,8 +163,8 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     }
 
     /**
-     * Opens [item], a file tapped in [screen], and once its first page has been read, shows its editor with Home below it, so that
-     * Back goes Home. A file that cannot be opened says why under the title, and its folder is listed again, in case it is gone.
+     * Opens [item], a file tapped in [screen], and once its first page has been read, shows its editor in the picker's place, so that
+     * Back returns to the screen the picker was shown over. A file that cannot be opened says why under the title, and its folder is listed again, in case it is gone.
      */
     fun tapFile(screen: Screen.Folder, item: ListedItem) {
         current()
@@ -183,7 +187,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
             }) { document ->
                 if (this.waiting !== waiting) return@open
                 this.waiting = null
-                if (navigation.current == screen) navigation.reset(listOf(Screen.Home, Screen.Editor(document.key)))
+                if (navigation.current == screen) navigation.showOverPicker(Screen.Editor(document.key))
             }
         // Being opened already, from Home, which says how long it is taking.
         if (!opens && this.waiting === waiting) this.waiting = null

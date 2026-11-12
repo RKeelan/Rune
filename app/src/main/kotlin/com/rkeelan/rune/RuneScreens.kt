@@ -20,7 +20,7 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
 class ScreenActions(
     /** Starts the system's file picker, for files on the phone and in other apps, as the picker's This phone does. */
     val openOnPhone: () -> Unit,
-    /** Starts the system's create-document picker, as This phone does in the picker that Home's New shows. */
+    /** Starts the system's create-document picker, as This phone does in the picker that New shows. */
     val new: () -> Unit,
     /** Opens a file opened before, a recent file or a restored document, by its key, and shows it once its first page is in. */
     val reopen: (String) -> Unit,
@@ -96,6 +96,7 @@ fun RuneScreens(
                                 closing.close(document)
                             }
                         },
+                        onNew = { picker.new(from = screen) },
                         onReload = { at -> documents.reload(document, at) },
                         onReloadSettingAside = { at -> documents.reloadSettingAside(document, at) },
                         onCancelReload = { documents.cancelReload(document) },

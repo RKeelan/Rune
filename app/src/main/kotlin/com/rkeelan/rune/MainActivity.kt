@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                 new = { createFile.launch("Untitled.md") },
                 reopen = { key ->
                     opening = interactions.startPending("open-file")
-                    open(fileFor(key), OpenAt.Start, fromHome = true)
+                    open(fileFor(key), OpenAt.Start, from = Screen.Home)
                 },
                 createEditor = { context ->
                     EditorView(context, app.editorFaces(EDITOR_TEXT_SP * context.resources.configuration.fontScale)).apply {
@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) handle(intent)
         // The editor on top when Android killed the process comes back once its file has opened again, if Home is still on top.
-        recreated?.reopen?.let { open(fileFor(it), OpenAt.Start, fromHome = true) }
+        recreated?.reopen?.let { open(fileFor(it), OpenAt.Start, from = Screen.Home) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -126,11 +126,11 @@ class MainActivity : ComponentActivity() {
         applyTuning(intent, app)
         if ((intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_EDIT) && uri != null) {
             keepAccess(uri)
-            open(SafFile(this, uri), OpenAt.Start, fromHome = false)
+            open(SafFile(this, uri), OpenAt.Start, from = null)
             return
         }
         val launch = launchFile(intent) ?: return
-        open(DocumentFile.of(this, launch.key, app.documents.recents.files.firstOrNull { it.key == launch.key }), launch.at, fromHome = false)
+        open(DocumentFile.of(this, launch.key, app.documents.recents.files.firstOrNull { it.key == launch.key }), launch.at, from = null)
     }
 
     /**
@@ -142,16 +142,20 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Opens a file from the system's pickers, keeping access to it so that it reopens from Home after a restart. One chosen through
-     * the picker's This phone opens from Home, which shows how long it takes, as one chosen with New does.
+     * Opens a file from the system's pickers, keeping access to it so that it reopens from Home after a restart. The picker closes,
+     * and the file's editor shows over the screen it was shown over, Home or the editor New was chosen in; Home shows how long the
+     * file takes to open.
      */
     private fun openPicked(uri: Uri) {
         keepAccess(uri)
-        if (navigation.current.inPicker) {
-            picker.stop()
-            navigation.keepBottom(1)
-        }
-        open(SafFile(this, uri), OpenAt.Start, fromHome = true)
+        val from =
+            if (navigation.current.inPicker) {
+                picker.stop()
+                navigation.closePicker()
+            } else {
+                Screen.Home
+            }
+        open(SafFile(this, uri), OpenAt.Start, from)
     }
 
     private fun keepAccess(uri: Uri) {
@@ -169,14 +173,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Opens [file] at [at], and shows its editor once its first page is in: over Home when opened from it, if Home is still on top,
-     * or else as the only screen above Home, so that Back goes Home.
+     * Opens [file] at [at], and shows its editor once its first page is in: over [from], the screen it was opened from, if that is
+     * still on top, or with [from] null, as the only screen above Home, so that Back goes Home.
      */
-    private fun open(file: DocumentFile, at: OpenAt, fromHome: Boolean) {
+    private fun open(file: DocumentFile, at: OpenAt, from: Screen?) {
         app.documents.open(file, at) { document ->
             val editor = Screen.Editor(document.key)
-            if (fromHome) {
-                navigation.open(editor, from = Screen.Home)
+            if (from != null) {
+                if (from != editor) navigation.open(editor, from)
             } else {
                 navigation.reset(listOf(Screen.Home, editor))
             }

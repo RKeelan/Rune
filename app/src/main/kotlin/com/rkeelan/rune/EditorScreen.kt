@@ -42,7 +42,8 @@ import java.text.NumberFormat
 /**
  * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
  * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
- * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving or reloading.
+ * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving or reloading. New in the
+ * bar's menu calls [onNew], which leaves the document open with its edits, as Back does.
  *
  * Reload in the bar's menu calls [onReload], and Keep theirs in the bar that asks about a change to the file calls
  * [onReloadSettingAside], each with the byte offset at the top of the screen, for the new version to open at. A reload that waits
@@ -61,6 +62,7 @@ fun EditorScreen(
     onReleased: (EditorView) -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit = {},
+    onNew: () -> Unit = {},
     onReload: (Long?) -> Unit = {},
     onReloadSettingAside: (Long?) -> Unit = {},
     onCancelReload: () -> Unit = {},
@@ -252,6 +254,7 @@ fun EditorScreen(
                         renameRefused = false
                         renaming = true
                     },
+                    onNew = onNew,
                     canReload = !document.isSaving && !reloading,
                     onReload = { onReload(top()) },
                     canClose = !document.isSaving && !reloading,
@@ -331,8 +334,8 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
  * closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always
  * disabled. Tab types a tab, which Gboard has no key for; it and Paste are enabled while [canInsert] is.
  * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file,
- * Rename unless [canRename] is null, as it is for a file not in OneDrive, Reload, and Close, last; Rename, Reload, and Close are
- * disabled while the document is saving or reloading.
+ * New, Rename unless [canRename] is null, as it is for a file not in OneDrive, Reload, and Close, last; Rename, Reload, and Close
+ * are disabled while the document is saving or reloading.
  */
 @Composable
 fun EditorBar(
@@ -351,6 +354,7 @@ fun EditorBar(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
+    onNew: () -> Unit = {},
     canRename: Boolean? = null,
     onRename: () -> Unit = {},
     canReload: Boolean = true,
@@ -371,7 +375,7 @@ fun EditorBar(
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
         BarButton(Icons.Tab, "Tab", "tab", enabled = canInsert, onClick = onTab)
-        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, canRename, onRename, canReload, onReload, canClose, onClose)
+        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, onNew, canRename, onRename, canReload, onReload, canClose, onClose)
     }
 }
 
@@ -387,6 +391,7 @@ private fun BarMenu(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean,
     onCheckEdits: () -> Unit,
+    onNew: () -> Unit,
     canRename: Boolean?,
     onRename: () -> Unit,
     canReload: Boolean,
@@ -417,6 +422,11 @@ private fun BarMenu(
                     open = false
                     onCheckEdits()
                 }
+            }
+            // The file items follow the editing ones. New is never disabled: it leaves this document open, as Back does.
+            MenuItem("New", "menu-new") {
+                open = false
+                onNew()
             }
             // Only for a file in OneDrive, and disabled while saving or reloading, as Reload is.
             if (canRename != null) {

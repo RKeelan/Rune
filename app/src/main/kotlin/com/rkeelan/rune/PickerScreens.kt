@@ -76,7 +76,7 @@ internal const val SIGN_IN_NOTE = "Sign in to OneDrive to see your folders and f
 
 /**
  * The picker's top level, which Open shows when no folder has been entered: OneDrive, with whether Rune is signed in, which
- * [onOneDrive] enters, and This phone, which [onPhone] hands off to the system's picker. Shown by Home's New, it is titled New file,
+ * [onOneDrive] enters, and This phone, which [onPhone] hands off to the system's picker. Shown by New, it is titled New file,
  * and [onPhone] starts the system's create-document picker instead.
  */
 @Composable
