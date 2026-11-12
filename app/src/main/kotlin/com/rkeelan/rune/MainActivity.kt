@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
         val saved = savedInstanceState?.getSerializable(SCREENS, ArrayList::class.java) as List<Screen>?
         val recreated = saved?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
-        closing = Closing(documents)
+        closing = app.closing
         val opener = Picker.FileOpener(documents) { item, chain -> app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain)) }
         picker = Picker(navigation, opener) { app.oneDrive }
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))

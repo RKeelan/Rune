@@ -30,6 +30,10 @@ class RuneApplication : Application() {
     lateinit var documents: Documents
         private set
 
+    /** The document closed last, which Undo can bring back, kept across the activities made again for a change of configuration. */
+    lateinit var closing: Closing
+        private set
+
     /** The choices made in Settings. */
     lateinit var preferences: Preferences
         private set
@@ -76,6 +80,7 @@ class RuneApplication : Application() {
         val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
         host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
         documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
+        closing = Closing(documents)
         val uiModes = getSystemService(UiModeManager::class.java)
         preferences = Preferences(File(filesDir, "preferences.json"), singleThread("preferences")) { theme ->
             uiModes.setApplicationNightMode(theme.nightMode)

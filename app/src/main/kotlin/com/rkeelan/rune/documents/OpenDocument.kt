@@ -1438,7 +1438,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         fileThread.execute {
             try {
                 document.close()
-            } catch (e: IOException) {
+            } catch (e: Exception) {
+                // Listing the journal's directory can throw an unchecked exception, which left uncaught on this thread would end the app.
                 runeLog("could not delete the journal of $name: $e")
             } finally {
                 closed.complete(Unit)

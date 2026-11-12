@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.lifecycle.Lifecycle
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OpenDocument
@@ -263,6 +264,33 @@ class ScreensTest {
         compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
         assertNull(documents.find(log.key))
         assertNull(closing.closed)
+    }
+
+    @Test
+    fun `leaving Rune while Undo is offered closes the document for good, deleting its journal`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+        }
+        log.document.journal!!.flush()
+        val private = File(dir, "private")
+        show()
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertExists()
+        assertTrue("the journal stays while Undo is offered", private.listFiles().orEmpty().isNotEmpty())
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(closing.closed)
+        assertFalse(documents.isClosing(log))
+        assertTrue("a process started later finds nothing to restore", private.listFiles().orEmpty().isEmpty())
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        compose.onAllNodesWithTag("document").assertCountEquals(0)
     }
 
     @Test

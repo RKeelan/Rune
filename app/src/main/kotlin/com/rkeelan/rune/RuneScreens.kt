@@ -2,6 +2,7 @@ package com.rkeelan.rune
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.ReportDrawn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -35,7 +36,8 @@ class ScreenActions(
 /**
  * The screen [navigation] has on top. Back closes it, and never closes a document; in the picker, it goes up a level. Returning
  * to the foreground checks the open documents' files for changes made elsewhere, and lists again the folder the picker shows,
- * and going to the background writes the documents' journals to storage.
+ * and going to the background writes the documents' journals to storage and closes for good the document whose close Undo was
+ * offered for.
  */
 @Composable
 fun RuneScreens(
@@ -52,7 +54,13 @@ fun RuneScreens(
         documents.checkForChanges()
         picker.foreground()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { documents.flushJournals() }
+    val activity = LocalActivity.current
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        documents.flushJournals()
+        // Android may kill the process once Rune is out of view, which would bring the document back as restored. An activity
+        // stopped only to be made again for a change of configuration, such as the theme, leaves the offer to the next one.
+        if (activity?.isChangingConfigurations != true) closing.finish()
+    }
     BackHandler(enabled = navigation.canGoBack) {
         val top = navigation.current
         if (top.inPicker) picker.back(top) else navigation.back()

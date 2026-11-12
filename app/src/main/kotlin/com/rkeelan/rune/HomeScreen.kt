@@ -66,8 +66,9 @@ import kotlinx.coroutines.delay
 internal const val UNDO_MILLIS = 4_000L
 
 /**
- * The document closed last, by a swipe on Home or by Close in its editor's menu, which Undo can bring back until the offer expires
- * or another is closed. Only then is its file closed and its journal and private copies deleted.
+ * The document closed last, by a swipe on Home or by Close in its editor's menu, which Undo can bring back until the offer expires,
+ * another is closed, or Rune leaves the screen. Only then is its file closed and its journal and private copies deleted. It outlives
+ * the activity, as [Documents] does, so that an activity made again for a change of configuration offers Undo as the one before did.
  */
 @Stable
 class Closing(private val documents: Documents) {
