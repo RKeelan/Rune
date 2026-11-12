@@ -43,7 +43,8 @@ class AccessTokens(
     // Counts sign-ins and sign-outs, so that a refresh that finishes after one of them keeps nothing it was given.
     private var generation = 0
 
-    // Orders writes to the store, so that a refresh that finishes after a sign-in or a sign-out cannot undo it.
+    // Orders writes to the store, and a refresh's read of it, so that a refresh that finishes after a sign-in or a sign-out
+    // cannot undo it, and one that begins while a sign-in saves sends nothing.
     private val storeLock = Any()
 
     private class Refresh(val generation: Int) {
@@ -82,7 +83,9 @@ class AccessTokens(
             } catch (e: Exception) {
                 throw asIOException(e, "Could not keep the sign-in")
             }
+            // A call that found no access token while the store saved may have begun a refresh, which must keep nothing over this.
             synchronized(lock) {
+                supersede()
                 access = granted.accessToken
                 expiresAt = expiry(granted)
             }
@@ -101,11 +104,16 @@ class AccessTokens(
     /** Forgets the access token, and ends any refresh in flight, which then keeps nothing it is given. */
     private fun forget() {
         synchronized(lock) {
-            generation++
-            refreshing?.cancel?.cancel()
-            refreshing = null
+            supersede()
             access = null
         }
+    }
+
+    /** Ends any refresh in flight, which then keeps nothing it is given. Called holding [lock]. */
+    private fun supersede() {
+        generation++
+        refreshing?.cancel?.cancel()
+        refreshing = null
     }
 
     /**
@@ -145,7 +153,10 @@ class AccessTokens(
 
     /** A new access token, kept with the refresh token that came with it, or null if a sign-in or sign-out overtook the refresh. */
     private fun refreshed(refresh: Refresh): String? {
-        val refreshToken = store.load() ?: throw SignInNeededException()
+        val refreshToken = synchronized(storeLock) {
+            if (superseded(refresh)) return null
+            store.load()
+        } ?: throw SignInNeededException()
         val form = mapOf("client_id" to clientId, "grant_type" to "refresh_token", "refresh_token" to refreshToken, "scope" to SCOPE)
         val granted = try {
             request(form, refresh.cancel)

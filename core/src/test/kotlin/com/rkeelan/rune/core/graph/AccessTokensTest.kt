@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /** A refresh token kept in memory, as the app keeps it in an encrypted file. */
-class MemoryStore(@Volatile var token: String? = null) : RefreshTokenStore {
+open class MemoryStore(@Volatile var token: String? = null) : RefreshTokenStore {
     override fun load(): String? = token
 
     override fun save(token: String) {
@@ -259,6 +259,15 @@ class AccessTokensTest {
 
     @Test
     fun `a sign-in replaces the tokens a refresh in flight would have kept`() {
+        // Saving takes a while, as the Keystore's encryption does, so the call whose refresh the sign-in ends tries again meanwhile.
+        val store = object : MemoryStore(store.token) {
+            override fun save(token: String) {
+                Thread.sleep(50)
+                super.save(token)
+            }
+        }
+        val tokens = AccessTokens(fake.clientId, store, fake.endpoints)
+        val client = GraphClient(tokens, fake.endpoints)
         val answer = release()
         fake.fail(FakeGraph.Fault.Stall(answer), matches = { isToken(it) && it.form["grant_type"] == "refresh_token" })
         var result: GraphResult<GraphItem>? = null
