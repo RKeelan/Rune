@@ -519,7 +519,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `saving a file changed since it was opened asks in place of the bar, saying where it changed, and Keep mine saves`() {
+    fun `saving a file changed since it was opened asks in place of the bar, saying where it changed, and Keep mine keeps the edits`() {
         val log = openFile(documents, dir, "Log.md")
         File(dir, "Log.md").writeText("changed elsewhere\n")
         compose.runOnUiThread {
@@ -529,10 +529,15 @@ class ScreensTest {
         }
         show()
         compose.onNodeWithTag("save").performClick()
-        compose.onNodeWithTag("conflict").assertTextEquals("Changed on disk")
+        compose.onNodeWithTag("subtitle").assertTextEquals("Changed on disk since opened")
+        compose.onNodeWithTag("conflict").assertExists()
+        compose.onNodeWithTag("resolve").assertExists()
         compose.onNodeWithTag("bar").assertDoesNotExist()
 
+        // The edits overlap the change, so Keep mine settles the overlap with them, and the save goes on to write them.
         compose.onNodeWithTag("keep-mine").performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
         compose.onNodeWithTag("bar").assertExists()
         assertEquals("x# Log.md\n\nSome text.\n", File(dir, "Log.md").readText())
     }
@@ -555,7 +560,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `Keep theirs in the bar that asks about a changed file opens the new version in the same editor, and Home lists the edits`() {
+    fun `Keep theirs in the bar that asks about a changed file opens the new version in the same editor, without the edits that overlap`() {
         val log = openFile(documents, dir, "Log.md")
         File(dir, "Log.md").writeText("changed elsewhere\n")
         compose.runOnUiThread {
@@ -567,21 +572,61 @@ class ScreensTest {
         compose.onNodeWithTag("menu").performClick()
         compose.onNodeWithTag("menu-reload").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("conflict").assertTextEquals("Changed on disk")
+        compose.onNodeWithTag("subtitle").assertTextEquals("Changed on disk since opened; 1 edit overlaps")
         compose.onNodeWithTag("keep-mine").assertExists()
 
         compose.onNodeWithTag("keep-theirs").performClick()
         shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
         compose.onNodeWithTag("bar").assertExists()
-        compose.onNodeWithTag("subtitle").assertTextEquals("Reloaded; your edits are on Home as Edits not put back")
+        compose.onNodeWithTag("subtitle").assertTextContains("No overlaps left · ", substring = true)
         assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
         val reloaded = documents.find(log.key)!!
         assertEquals("changed elsewhere\n", String(reloaded.document.tree.bytes(0, reloaded.document.length.toInt())))
 
+        // Undo returns to settling the overlap.
+        compose.onNodeWithTag("undo").performClick()
+        compose.onNodeWithTag("overlaps-left").assertTextEquals("1 overlap left")
+
         back()
-        compose.onAllNodesWithTag("document").assertCountEquals(2)
-        compose.onAllNodesWithTag("document")[1].assertTextContains("Edits not put back", substring = true)
+        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        compose.onAllNodesWithTag("document")[0].assertTextContains("Overlaps to resolve", substring = true)
+    }
+
+    @Test
+    fun `Resolve shows the overlaps to settle, with Save and Reload disabled until none are left`() {
+        val log = openFile(documents, dir, "Log.md", "one\ntwo\nthree\n")
+        File(dir, "Log.md").writeText("ONE\ntwo\nTHREE\n")
+        compose.runOnUiThread {
+            log.document.replace(13, 0, "!".toByteArray(), 13)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-reload").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("resolve").performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+        val reloaded = documents.find(log.key)!!
+        assertEquals("ONE\ntwo\nthree!\n", String(reloaded.document.tree.bytes(0, reloaded.document.length.toInt())))
+        compose.onNodeWithTag("subtitle").assertTextEquals("Merged 1 change from disk")
+        compose.onNodeWithTag("overlaps-left").assertTextEquals("1 overlap left")
+        compose.onNodeWithTag("save").assertIsNotEnabled()
+        compose.onNodeWithTag("bar").assertDoesNotExist()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-reload").assertIsNotEnabled()
+        compose.onNodeWithTag("menu-close").assertIsEnabled()
+        compose.onNodeWithTag("menu-new").assertIsEnabled()
+        compose.onNodeWithTag("menu-start").performClick()
+
+        compose.runOnUiThread { reloaded.listener.let { it as EditorView }.settle(1, com.rkeelan.rune.core.Choice.THEIRS) }
+        compose.waitForIdle()
+        assertEquals("ONE\ntwo\nTHREE\n", String(reloaded.document.tree.bytes(0, reloaded.document.length.toInt())))
+        compose.onNodeWithTag("bar").assertExists()
+        compose.onNodeWithTag("subtitle").assertTextContains("No overlaps left · ", substring = true)
+        compose.onNodeWithTag("save").assertIsEnabled()
     }
 
     @Test
@@ -684,5 +729,30 @@ class ScreensTest {
         compose.runOnUiThread { documents.open(PathFile(File(dir, "missing.md"))) {} }
         shadowOf(Looper.getMainLooper()).idle()
         compose.onNodeWithTag("status").assertTextContains("Could not open missing.md", substring = true)
+    }
+
+    @Test
+    fun `Close while overlaps are open leaves the document open, for Home to list as having overlaps to resolve`() {
+        val log = openFile(documents, dir, "Log.md", "one\ntwo\nthree\n")
+        File(dir, "Log.md").writeText("one\ntwo\nTHREE\n")
+        compose.runOnUiThread {
+            log.document.replace(13, 0, "!".toByteArray(), 13)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-reload").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("resolve").performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-close").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        assertTrue(documents.find(log.key)!!.overlapsOpen)
+        compose.onAllNodesWithTag("document")[0].assertTextContains("Overlaps to resolve", substring = true)
     }
 }

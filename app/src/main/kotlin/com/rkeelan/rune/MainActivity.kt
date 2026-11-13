@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
                     EditorView(context, app.editorFaces(EDITOR_TEXT_SP * context.resources.configuration.fontScale)).apply {
                         id = R.id.editor
                         windowPolicy = app.windowPolicy
+                        labelFace = bundledLabelFace(context.assets)
                         app.editor = this
                     }
                 },

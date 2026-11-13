@@ -8,6 +8,7 @@ import com.rkeelan.rune.InlineExecutor
 import com.rkeelan.rune.QueuedExecutor
 import com.rkeelan.rune.canSave
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.editorStatus
 import com.rkeelan.rune.shutDownWhenDone
@@ -562,5 +563,160 @@ class ReloadTest {
         assertEquals("it cannot be discarded", -1, documents.close(kept))
         assertTrue(fresh in documents.open)
         assertTrue(kept.recovered.exists())
+    }
+
+    @Test
+    fun `a reload asks how many edits overlap the changes, and Resolve opens the overlaps, which survive the app being killed`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        type(document, 7, "!") // two!
+        notes.writeText("ONE\nTWO\nthree\n")
+
+        documents.reload(document)
+        main.idle()
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertEquals(1, document.conflictOverlaps)
+        assertTrue(document.canResolve)
+        assertEquals("Changed on disk since opened; 1 edit overlaps", editorStatus(document))
+
+        documents.resolve(document)
+        main.idle()
+        val resolved = documents.find(notes.path)!!
+        assertNotSame(document, resolved)
+        // The change to ONE is next to the overlap's line, so the merge takes it into the overlap.
+        assertEquals("one\ntwo!\nthree\n", text(resolved))
+        assertEquals(1, resolved.openOverlaps)
+        assertTrue(resolved.overlapsOpen)
+        assertFalse(canSave(resolved))
+        resolved.save()
+        assertEquals(SaveState.Idle, resolved.saveState)
+        assertNull(resolved.notice)
+        resolved.flushJournal()
+        resolved.document.journal!!.flush()
+
+        val after = testDocuments(killed(dir))
+        main.idle()
+        assertTrue(after.restored.single().overlapsOpen)
+        val again = open(after, PathFile(notes))
+        assertEquals("one\ntwo!\nthree\n", text(again))
+        assertEquals(1, again.openOverlaps)
+        assertEquals("ONE\nTWO\n", String(again.document.theirs(again.document.overlaps.open.single())))
+    }
+
+    @Test
+    fun `Keep mine and Keep theirs after a reload settle every overlap, unsaved, and keep the changes that merged`() {
+        for (settle in listOf(Choice.YOURS, Choice.THEIRS)) {
+            notes.writeText("one\ntwo\nthree\nfour\n")
+            val documents = testDocuments(folder.newFolder())
+            val document = open(documents, PathFile(notes))
+            type(document, 7, "!") // two!
+            notes.writeText("one\nTWO\nthree\nFOUR\n")
+            documents.reload(document)
+            main.idle()
+            assertEquals(SaveState.Conflict, document.saveState)
+
+            documents.resolve(document, settle = settle)
+            main.idle()
+            val settled = documents.find(notes.path)!!
+            assertEquals(if (settle == Choice.YOURS) "one\ntwo!\nthree\nFOUR\n" else "one\nTWO\nthree\nFOUR\n", text(settled))
+            assertFalse(settled.overlapsOpen)
+            assertTrue(settled.overlapsResolved)
+            assertTrue(settled.dirty)
+            assertTrue(canSave(settled))
+            assertTrue(editorStatus(settled).startsWith("No overlaps left · "))
+            // Undo returns to settling the overlap one at a time.
+            settled.document.undo(0)
+            settled.onEdited(hasSelection = false)
+            assertEquals(1, settled.openOverlaps)
+            assertEquals("one\ntwo!\nthree\nFOUR\n", text(settled))
+            assertEquals("Merged 1 change from disk", editorStatus(settled))
+            documents.close(settled)
+        }
+    }
+
+    @Test
+    fun `edits that cannot be put back leave Resolve out, and say so`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
+        host.mergeLimits = com.rkeelan.rune.core.MergeLimits(maxInserted = 1)
+        val documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        val document = open(documents, PathFile(notes))
+        type(document, 7, "!")
+        notes.writeText("one\nTWO\nthree\n")
+
+        documents.resolve(document)
+        main.idle()
+        assertSame(document, documents.find(notes.path))
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertTrue(document.mergeRefused)
+        assertFalse(document.canResolve)
+        assertEquals("Too many changes to merge", editorStatus(document))
+    }
+
+    @Test
+    fun `Keep mine and Keep theirs after a save finds the change settle every overlap and finish the save`() {
+        for (settle in listOf(Choice.YOURS, Choice.THEIRS)) {
+            notes.writeText("one\ntwo\nthree\nfour\n")
+            val documents = testDocuments(folder.newFolder())
+            val document = open(documents, PathFile(notes))
+            type(document, 7, "!") // two!
+            notes.writeText("one\nTWO\nthree\nFOUR\n")
+            document.save()
+            main.idle()
+            assertEquals(SaveState.Conflict, document.saveState)
+            assertNull("a save does not know how many overlap", document.conflictOverlaps)
+
+            documents.resolve(document, settle = settle)
+            main.idle()
+            val saved = documents.find(notes.path)!!
+            val want = if (settle == Choice.YOURS) "one\ntwo!\nthree\nFOUR\n" else "one\nTWO\nthree\nFOUR\n"
+            assertEquals(want, notes.readText())
+            assertFalse(saved.dirty)
+            assertFalse(saved.overlapsResolved)
+            documents.close(saved)
+        }
+    }
+
+    @Test
+    fun `Resolve after a save finds the change leaves the overlaps open and saves nothing`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        type(document, 7, "!")
+        notes.writeText("one\nTWO\nthree\n")
+        document.save()
+        main.idle()
+
+        documents.resolve(document)
+        main.idle()
+        val resolved = documents.find(notes.path)!!
+        assertTrue(resolved.overlapsOpen)
+        assertEquals("one\nTWO\nthree\n", notes.readText())
+    }
+
+    @Test
+    fun `a read that fails while the edits are fitted keeps Resolve, says why, and leaves Keep mine as it was`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val file = GatedFile(notes)
+        val documents = testDocuments(dir)
+        val document = open(documents, file)
+        type(document, 7, "!")
+        notes.writeText("one\nTWO\nthree\n")
+        // The new version's first screen is read, and then the merge's first read fails.
+        file.failReadsAfter = 1
+
+        documents.resolve(document)
+        main.idle()
+        assertSame(document, documents.find(notes.path))
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertFalse(document.mergeRefused)
+        assertTrue(document.canResolve)
+        assertEquals("Couldn't read notes.md. Edits kept; try again.", editorStatus(document))
+
+        file.failReadsAfter = null
+        documents.resolve(document)
+        main.idle()
+        assertTrue(documents.find(notes.path)!!.overlapsOpen)
     }
 }

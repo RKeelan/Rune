@@ -17,6 +17,14 @@ internal object FontFiles {
     const val PLEX_MONO_SEMIBOLD = "fonts/ibmplexmono/IBMPlexMono-SemiBold.ttf"
 }
 
+/** Crimson Pro at 600, the labels' face, for the labels the editor draws itself. */
+internal fun bundledLabelFace(assets: AssetManager): Typeface {
+    val font = Font.Builder(assets, FontFiles.CRIMSON_PRO).setFontVariationSettings("'wght' 600").setWeight(600).build()
+    return Typeface.CustomFallbackBuilder(
+        FontFamily.Builder(font).build(),
+    ).setSystemFallback("serif").setStyle(FontStyle(600, FontStyle.FONT_SLANT_UPRIGHT)).build()
+}
+
 /**
  * The editor's faces in the bundled fonts: Source Serif 4 at 400 and 600, with its optical size set to [size], the size of the text
  * in sp scaled by the font scale, and IBM Plex Mono, whose bold is its SemiBold, which Android slants for bold italic. Characters

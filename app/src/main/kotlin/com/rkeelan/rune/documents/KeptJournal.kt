@@ -51,6 +51,9 @@ class KeptJournal internal constructor(
     /** Whether its recovered text, should it have been put back on a changed file in its turn, is unchecked. */
     override val suspect: Boolean get() = document?.suspect == true
 
+    /** Whether its recovered text, should it have been put back on a changed file in its turn, has overlaps to settle. */
+    override val overlapsOpen: Boolean get() = document?.overlapsOpen == true
+
     companion object {
         /** What the name of the recovered text starts with, followed by its extension. */
         const val RECOVERED = "recovered."

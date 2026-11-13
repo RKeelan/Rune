@@ -28,15 +28,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.documents.formatWait
 import com.rkeelan.rune.editor.EditorColours
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.editor.HighlightColours
+import com.rkeelan.rune.editor.OverlapColours
 import java.text.NumberFormat
 
 /**
@@ -45,10 +48,15 @@ import java.text.NumberFormat
  * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving or reloading. New in the
  * bar's menu calls [onNew], which leaves the document open with its edits, as Back does.
  *
- * Reload in the bar's menu calls [onReload], and Keep theirs in the bar that asks about a change to the file calls
- * [onReloadSettingAside], each with the byte offset at the top of the screen, for the new version to open at. A reload that waits
- * more than a second on the file's provider shows how long it has waited in place of the bar, with Cancel, which calls
- * [onCancelReload].
+ * Reload in the bar's menu calls [onReload], and in the bar that asks about a change to the file, Resolve calls [onResolve], as do
+ * Keep mine and Keep theirs, with the way to settle every overlap, for a document that can put its edits back on the new version
+ * ([OpenDocument.canResolve]); for any other, Keep theirs calls [onReloadSettingAside], and Keep mine saves over the change. Each
+ * passes the byte offset at the top of the screen, for the new version to open at. A reload that waits more than a second on the
+ * file's provider shows how long it has waited in place of the bar, with Cancel, which calls [onCancelReload].
+ *
+ * While the document has overlaps to settle, the bar counts them, with Undo, Redo, previous and next, which show each in turn,
+ * Save, disabled, and the menu, in which Rename and Reload are disabled, and Close leaves the document open, as Back does, so that
+ * its overlaps stay to be settled.
  *
  * Rename in the bar's menu, given [onRename], as it is for a file in OneDrive, puts a field filled with the file's name in place of
  * the bar, with Rename, which calls [onRename] with the name wanted and what to do once it is renamed or refused. A refusal is said
@@ -70,6 +78,7 @@ fun EditorScreen(
     onNew: () -> Unit = {},
     onReload: (Long?) -> Unit = {},
     onReloadSettingAside: (Long?) -> Unit = {},
+    onResolve: (Long?, Choice?) -> Unit = { _, _ -> },
     onCancelReload: () -> Unit = {},
     onRename: ((String, (Renamer.Outcome) -> Unit) -> Unit)? = null,
     onSaveIn: ((String, (Recreator.Outcome) -> Unit) -> Unit)? = null,
@@ -81,6 +90,8 @@ fun EditorScreen(
     // reload's new version starts afresh.
     var reviewing by remember(document) { mutableStateOf(false) }
     var change by remember(document) { mutableIntStateOf(0) }
+    // Which of the overlaps still open the previous and next arrows last showed.
+    var overlap by remember(document) { mutableIntStateOf(-1) }
 
     // The offset at the top of the screen, where a reload's new version opens.
     fun top(): Long? = editor?.position()?.let { it.jump ?: it.anchor.start }
@@ -149,6 +160,21 @@ fun EditorScreen(
             lineNumber = colours.onSurfaceVariant.toArgb(),
             marginRule = runeColours.marginRule.toArgb(),
             highlight = highlightColours,
+            overlap =
+            OverlapColours(
+                ground = colours.surfaceContainer.toArgb(),
+                hairline = colours.outlineVariant.toArgb(),
+                label = colours.onSurfaceVariant.toArgb(),
+                action = colours.primary.toArgb(),
+                current = runeColours.shade.toArgb(),
+                yours = runeColours.yours.toArgb(),
+                yoursBar = colours.primary.toArgb(),
+                theirs = runeColours.theirs.toArgb(),
+                theirsBar = colours.tertiary.toArgb(),
+                caption = colours.tertiary.toArgb(),
+                merged = colours.tertiary.toArgb(),
+                resolved = colours.primary.toArgb(),
+            ),
         )
     // The editor's text is in its first frame, since the screen opens only once its first page has been read.
     ReportDrawn()
@@ -184,12 +210,20 @@ fun EditorScreen(
                     onCancel = onCancelReload,
                 )
 
-                save == SaveState.Conflict -> ConflictBar(
-                    conflictMessage(document),
-                    onCancel = document::cancelSave,
-                    onKeepMine = if (document.canKeepMine) ({ document.save(overwrite = true) }) else null,
-                    onKeepTheirs = { onReloadSettingAside(top()) },
-                )
+                save == SaveState.Conflict -> if (document.canResolve) {
+                    ConflictBar(
+                        onCancel = document::cancelSave,
+                        onKeepMine = { onResolve(top(), Choice.YOURS) },
+                        onKeepTheirs = { onResolve(top(), Choice.THEIRS) },
+                        onResolve = { onResolve(top(), null) },
+                    )
+                } else {
+                    ConflictBar(
+                        onCancel = document::cancelSave,
+                        onKeepMine = if (document.canKeepMine) ({ document.save(overwrite = true) }) else null,
+                        onKeepTheirs = { onReloadSettingAside(top()) },
+                    )
+                }
 
                 save == SaveState.Unchecked -> UncheckedBar(onCancel = document::cancelSave, onSave = { document.save(checked = true) })
 
@@ -272,6 +306,46 @@ fun EditorScreen(
                     )
                 }
 
+                document.overlapsOpen && !reloading -> {
+                    fun show(step: Int) {
+                        val open = document.document.overlaps.open
+                        if (open.isEmpty()) return
+                        overlap = Math.floorMod(if (overlap < 0 && step < 0) 0 else overlap + step, open.size)
+                        editor?.showOverlap(open[overlap].number)
+                    }
+                    OverlapBar(
+                        count = document.openOverlaps,
+                        canUndo = document.canUndo,
+                        canRedo = document.canRedo,
+                        onUndo = {
+                            interactions.start("undo")
+                            editor?.undo()
+                        },
+                        onRedo = {
+                            interactions.start("redo")
+                            editor?.redo()
+                        },
+                        onPrevious = { show(-1) },
+                        onNext = { show(1) },
+                    ) {
+                        // Close leaves the document open, as Back does, so that its overlaps stay to be settled.
+                        BarMenu(
+                            onSelectAll = { editor?.selectAll() },
+                            onGoToStart = { editor?.goToStart() },
+                            onGoToEnd = { editor?.goToEnd() },
+                            canCheckEdits = false,
+                            onCheckEdits = {},
+                            onNew = onNew,
+                            canRename = if (onRename != null) false else null,
+                            onRename = {},
+                            canReload = false,
+                            onReload = {},
+                            canClose = true,
+                            onClose = onBack,
+                        )
+                    }
+                }
+
                 // While a reload opens the file, the document takes no edits, and the bar offers only what reads it.
                 else -> EditorBar(
                     canUndo = document.canUndo && !reloading,
@@ -312,7 +386,7 @@ fun EditorScreen(
                         renaming = true
                     },
                     onNew = onNew,
-                    canReload = !document.isSaving && !reloading,
+                    canReload = !document.isSaving && !reloading && !document.overlapsOpen,
                     onReload = { onReload(top()) },
                     canClose = !document.isSaving && !reloading,
                     onClose = onClose,
@@ -325,10 +399,12 @@ fun EditorScreen(
 
 /**
  * What the line under the name says: a notice, such as why Copy refused; whether the file has changed on disk, or on OneDrive, is
- * being saved, or what became of it when a save failed or was cancelled; whether the edits were put back on a file changed since
- * they were made; whether it has changed while the editor shows a copy of Rune's own; unsaved edits; and its lines. Why a file in
- * OneDrive stopped arriving before it was whole takes the whole line, after any notice, since its lines are never counted to its
- * end, and the reason needs the room on the phone.
+ * being saved, or what became of it when a save failed or was cancelled; what the bar that asks about a change to the file is
+ * asking about; what a merge brought in while overlaps are open, and that none are left once they are settled; whether the edits
+ * were put back on a file changed since they were made; whether it has changed while the editor shows a copy of Rune's own; unsaved
+ * edits; and its lines. Why a file in OneDrive stopped arriving before it was whole takes the whole line, after any notice, since
+ * its lines are never counted to its end, and the reason needs the room on the phone; so do the bar's question and what a merge
+ * brought in.
  */
 internal fun editorStatus(document: OpenDocument): String {
     val notice = document.notice
@@ -337,6 +413,8 @@ internal fun editorStatus(document: OpenDocument): String {
     if (notice != null && document.noticeTakesLine) return notice
     if (notice == null) document.arrivalStopped?.let { return it }
     val save = document.saveState
+    if (notice == null && save == SaveState.Conflict) return conflictMessage(document)
+    if (notice == null && document.overlapsOpen && save !is SaveState.Failed && !document.isSaving) return mergedMessage(document)
     val state =
         notice ?: when {
             document.changedOnDisk -> "Changed ${document.file.changedWhere}; Rune has stopped reading it"
@@ -344,6 +422,7 @@ internal fun editorStatus(document: OpenDocument): String {
             save is SaveState.Failed -> save.message
             document.suspect -> "Edits put back on a changed file"
             document.fileChanged -> changedMessage(document)
+            document.overlapsResolved -> "No overlaps left"
             document.dirty -> "Unsaved edits"
             else -> document.file.location
         }
@@ -354,25 +433,40 @@ internal fun editorStatus(document: OpenDocument): String {
 internal fun changedMessage(document: OpenDocument): String = "Changed ${document.file.changedWhere} since opened"
 
 /**
- * What the bar that asks about a change to [document]'s file says: where it has changed, "Changed on disk" or "Changed on OneDrive",
- * or for a file in OneDrive that stopped arriving before it was whole, only that. It is shorter than [changedMessage], so that it
- * fits on two lines beside Cancel, Keep mine, and Keep theirs at the phone's width.
+ * What the line under the name says while the bar asks about a change to [document]'s file: that putting the edits back gave up,
+ * "Too many changes to merge"; or where it has changed, with how many edits overlap the changes if a reload found that, as
+ * "Changed on OneDrive since opened; 3 edits overlap"; or, once reading the file has stopped, that it has.
  */
-internal fun conflictMessage(document: OpenDocument): String = if (document.arrivalStopped !=
-    null
-) {
-    "Only part of it arrived"
-} else {
-    "Changed ${document.file.changedWhere}"
+internal fun conflictMessage(document: OpenDocument): String {
+    val overlap = document.conflictOverlaps
+    return when {
+        document.mergeRefused -> "Too many changes to merge"
+        document.changedOnDisk -> "Changed ${document.file.changedWhere}; Rune has stopped reading it"
+        overlap != null && overlap > 0 -> "${changedMessage(document)}; ${countOf(overlap, "edit")} ${if (overlap == 1) "overlaps" else "overlap"}"
+        else -> changedMessage(document)
+    }
 }
 
 /**
+ * What the line under the name says while [document] has overlaps to settle: how many of the new version's changes the merge
+ * brought in, as "Merged 2 changes from OneDrive", or, if it brought in none, that the edits overlap the changes.
+ */
+internal fun mergedMessage(document: OpenDocument): String {
+    val from = document.file.changedWhere.replaceFirst("on ", "from ")
+    val merged = document.mergedChanges
+    return if (merged == 0) "Your edits overlap the changes $from" else "Merged ${countOf(merged, "change")} $from"
+}
+
+/** [count] of [noun], in words a person would say, as "1 change" or "2 changes". */
+private fun countOf(count: Int, noun: String): String = "${NumberFormat.getIntegerInstance().format(count)} $noun${if (count == 1) "" else "s"}"
+
+/**
  * Whether Save is enabled: while the document has unsaved edits, or a save failed, and no save is in progress, unless the document
- * is of a file in OneDrive that stopped arriving before it was whole, which cannot be saved.
+ * is of a file in OneDrive that stopped arriving before it was whole, which cannot be saved, or has overlaps still to settle.
  */
 internal fun canSave(document: OpenDocument): Boolean {
     val save = document.saveState
-    return !document.isSaving && (document.dirty || save is SaveState.Failed) && document.arrivalStopped == null
+    return !document.isSaving && (document.dirty || save is SaveState.Failed) && document.arrivalStopped == null && !document.overlapsOpen
 }
 
 /**
@@ -547,18 +641,53 @@ internal fun ReviewBar(change: Int, count: Int, onPrevious: () -> Unit, onNext: 
 }
 
 /**
- * In place of the bar when saving or Reload found the file changed on disk or on OneDrive, as [message] says, with buttons that say
- * which version wins: Cancel; Keep mine, which saves the document over the change, unless [onKeepMine] is null, as for a document
- * that has stopped reading its file and so cannot be saved; or Keep theirs, which opens the new version and sets the edits aside,
- * for Home to list.
+ * In place of the bar when saving or Reload found the file changed on disk or on OneDrive, which the line under the name says, with
+ * buttons that say which version wins: Cancel; Keep mine, unless [onKeepMine] is null, as for a document that has stopped reading
+ * its file and so cannot be saved; Keep theirs; and Resolve, given [onResolve], which shows where the edits overlap the changes, to
+ * settle one at a time.
  */
 @Composable
-internal fun ConflictBar(message: String, onCancel: () -> Unit, onKeepMine: (() -> Unit)?, onKeepTheirs: () -> Unit) {
-    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        BarText(message, Modifier.weight(1f).testTag("conflict"), lines = 2)
+internal fun ConflictBar(onCancel: () -> Unit, onKeepMine: (() -> Unit)?, onKeepTheirs: () -> Unit, onResolve: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxSize().padding(horizontal = 8.dp).testTag("conflict"), verticalAlignment = Alignment.CenterVertically) {
         BarTextButton("Cancel", onCancel, Modifier.focusProperties { canFocus = false }.testTag("cancel"))
+        Box(Modifier.weight(1f))
         if (onKeepMine != null) BarTextButton("Keep mine", onKeepMine, Modifier.focusProperties { canFocus = false }.testTag("keep-mine"))
         BarTextButton("Keep theirs", onKeepTheirs, Modifier.focusProperties { canFocus = false }.testTag("keep-theirs"))
+        if (onResolve != null) BarTextButton("Resolve", onResolve, Modifier.focusProperties { canFocus = false }.testTag("resolve"))
+    }
+}
+
+/**
+ * In place of the bar while the document has overlaps to settle: Undo and Redo, previous, how many are left, as "2 overlaps left",
+ * next, which show each overlap in turn, Save, disabled until none are left, as stamped icons, and the [menu]. None takes focus.
+ */
+@Composable
+internal fun OverlapBar(
+    count: Int,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    menu: @Composable () -> Unit = {},
+) {
+    Row(Modifier.fillMaxSize().testTag("overlap-bar"), verticalAlignment = Alignment.CenterVertically) {
+        BarButton(Icons.Undo, "Undo", "undo", canUndo, onUndo)
+        BarButton(Icons.Redo, "Redo", "redo", canRedo, onRedo)
+        BarButton(Icons.Previous, "Previous overlap", "previous-overlap", enabled = count > 0, onClick = onPrevious)
+        val left = "${countOf(count, "overlap")} left"
+        Text(
+            left,
+            Modifier.weight(1f).testTag("overlaps-left"),
+            style = barTextStyle(),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        BarButton(Icons.Next, "Next overlap", "next-overlap", enabled = count > 0, onClick = onNext)
+        BarButton(Icons.Save, "Save", "save", enabled = false, onClick = {})
+        menu()
     }
 }
 

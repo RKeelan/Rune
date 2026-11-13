@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.JournalStatus
@@ -142,6 +143,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                     restoredFor(journal.key)?.let {
                         it.dirty = status.modified
                         it.suspect = status.suspect
+                        it.overlapsOpen = status.overlaps
                     }
                     keptFor(journal.key)?.journalled = status.modified
                 }
@@ -568,7 +570,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 changed == null -> document.announce("Couldn't check whether ${document.name} has changed")
                 !changed -> document.announce("${document.name} hasn't changed")
                 document.dirty && !document.canMerge -> document.askAboutChange()
-                else -> reopen(document, at, asking = true)
+                else -> reopen(document, at, Settling.ASK)
             }
         }
     }
@@ -582,7 +584,32 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         if (!canReload(document)) return
         // Leaves the question the bar asked.
         document.cancelSave()
-        reopen(document, at, asking = false)
+        reopen(document, at, Settling.SET_ASIDE)
+    }
+
+    /**
+     * Resolve, Keep mine, and Keep theirs, in the bar that asks about a change to the file, for a document that can put its edits
+     * back ([OpenDocument.canResolve]): opens the new version of [document]'s file in its place, at [at] or where it was, with the
+     * edits put back on it, and where they overlap the file's changes, the user's lines in the text and the new version's beside
+     * them, for the editor to settle one at a time. Given [settle], every overlap is then settled that way, as one undo step. Edits
+     * that cannot be put back leave the document as it was, and the bar asks again, without Resolve; Keep theirs then sets them
+     * aside, as [reloadSettingAside] does. Keep mine and Keep theirs in the bar that Save put up go on to save the new version, as
+     * Save asked; from Reload, they leave it unsaved.
+     */
+    fun resolve(document: OpenDocument, at: Long? = null, settle: Choice? = null) {
+        if (!canReload(document)) return
+        val saveAfter = settle != null && document.askedBySave
+        document.cancelSave()
+        reopen(
+            document,
+            at,
+            when (settle) {
+                null -> Settling.OPEN
+                Choice.YOURS -> Settling.YOURS
+                else -> Settling.THEIRS
+            },
+            saveAfter,
+        )
     }
 
     /**
@@ -601,7 +628,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         document.announce("Stopped reloading after $waited")
     }
 
-    private fun canReload(document: OpenDocument): Boolean = document in open && !document.isSaving && !document.isReloading
+    private fun canReload(document: OpenDocument): Boolean = document in open && !document.isSaving && !document.isReloading && !document.overlapsOpen
 
     /**
      * Opens [document]'s file again, to replace it with the new version. The steps run in turn, each on the main thread or on a
@@ -612,7 +639,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      *    Cancel leaves the document as it was, as does a failure, which the line under the name gives the reason for.
      * 3. If the document has unsaved edits, and its original can be compared with the new version ([OpenDocument.canMerge]), the
      *    edits are fitted to the new version ([merge]), which reads both in full. Cancel still leaves the document as it was. If an
-     *    edit touches a line that changed, a reload [asking] stops, and the bar asks about the change; any other sets the edits aside.
+     *    edit touches a line that changed, a reload from the menu stops, and the bar asks about the change; Resolve, Keep mine, and
+     *    Keep theirs go on, leaving the overlaps to settle. Edits that cannot be put back at all stop a reload from the menu,
+     *    Resolve, and Keep mine, and the bar asks again; Keep theirs sets them aside.
      * 4. The journal is flushed, and if the document has unsaved edits, their text is copied aside as a kept journal ([setAside]),
      *    even if they fit the new version.
      * 5. The document is closed with its journal as it was ([commit]); from here the reload cannot be cancelled.
@@ -625,8 +654,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * At every step the journal, the kept copy of its text, or the new version's journal holds the edits, so the app being killed
      * loses none of them; between steps 4 and 6 more than one does, and Home may then list both.
      */
-    private fun reopen(document: OpenDocument, at: Long?, asking: Boolean) {
-        val attempt = Reloading(document, (at ?: document.position.let { it.jump ?: it.anchor.start }).coerceAtLeast(0), asking)
+    private fun reopen(document: OpenDocument, at: Long?, settle: Settling, saveAfter: Boolean = false) {
+        val attempt = Reloading(document, (at ?: document.position.let { it.jump ?: it.anchor.start }).coerceAtLeast(0), settle, saveAfter)
         reloads[document.key] = attempt
         document.beginReload(attempt.requested)
         runeLog("reloading ${document.name}")
@@ -682,46 +711,72 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      */
     private fun merge(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, version: PieceTree, original: OriginalBuffer) {
         val started = SystemClock.elapsedRealtime()
+        // A read that failed, as a provider or the network can, which trying again may get past, unlike the merge giving up.
+        var failure: Exception? = null
         val outcome =
             try {
-                Merge.onto(raw, version, original, cancelled = { attempt.signal.isCanceled })
+                Merge.onto(raw, version, original, cancelled = { attempt.signal.isCanceled }, limits = host.mergeLimits)
             } catch (e: Exception) {
                 // A provider can throw anything across Binder, and Cancel stops the merge with an exception; either left uncaught on
                 // this thread would end the app.
+                failure = e
                 MergeOutcome.NotMerged("$e")
             } catch (e: OutOfMemoryError) {
+                // Too much to hold, as the merge's limits are meant to catch, which trying again would meet again.
                 MergeOutcome.NotMerged("$e")
             }
         val why = (outcome as? MergeOutcome.NotMerged)?.why
         val ms = SystemClock.elapsedRealtime() - started
         runeLog("merging the edits to ${attempt.document.name} ${if (why == null) "succeeded" else "failed: $why"} ms=$ms")
+        val failed = failure
         host.main.post {
             when {
                 attempt.cancelled -> host.opens.execute { runCatching { raw.close() } }
 
-                // Edits that overlap the file's changes are asked about, as edits that cannot be put back are.
-                outcome is MergeOutcome.Merged && outcome.overlaps.isEmpty() ->
+                // Whatever was asked for, the bar asks again, as it did, so that trying again does what was meant.
+                // Keep theirs for edits that cannot be put back sets them aside whatever the merge came to.
+                failed != null && attempt.settle != Settling.SET_ASIDE -> {
+                    stopToAsk(attempt, raw, null, refused = false)
+                    val document = attempt.document
+                    val why = document.file.failureMessage(failed) ?: "Couldn't read ${document.name}"
+                    document.announce("$why. Edits kept; try again.", wholeLine = true)
+                }
+
+                outcome is MergeOutcome.Merged && (outcome.overlaps.isEmpty() || attempt.settle.opensOverlaps) ->
                     host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = outcome) }
 
-                else -> notMerged(attempt, raw, stamp)
+                // Edits that overlap the file's changes are asked about, with how many there are.
+                outcome is MergeOutcome.Merged && attempt.settle == Settling.ASK -> stopToAsk(attempt, raw, outcome.overlaps.size, refused = false)
+
+                outcome is MergeOutcome.Merged -> host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = null) }
+
+                else -> notMerged(attempt, raw, stamp, refused = true)
             }
         }
     }
 
     /**
-     * After step 3 of [reopen], on the main thread, when the edits do not fit the new version: a reload [Reloading.asking] stops,
-     * leaving the document as it was, and the bar asks about the change; any other goes on to set the edits aside.
+     * After step 3 of [reopen], on the main thread, when the edits cannot be put back on the new version, as [refused] says, or
+     * cannot be compared with it: Keep theirs goes on to set the edits aside, and any other reload stops, leaving the document as
+     * it was, and the bar asks about the change.
      */
-    private fun notMerged(attempt: Reloading, raw: ByteSource, stamp: FileStamp?) {
-        if (!attempt.asking) {
-            host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = null) }
-            return
+    private fun notMerged(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, refused: Boolean = false) {
+        when (attempt.settle) {
+            Settling.SET_ASIDE, Settling.THEIRS -> host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = null) }
+            else -> stopToAsk(attempt, raw, null, refused)
         }
+    }
+
+    /**
+     * Stops [attempt], leaving the document as it was, and has the bar ask about the change, saying how many edits [overlap] the
+     * file's changes if that is known, or that putting them back was [refused].
+     */
+    private fun stopToAsk(attempt: Reloading, raw: ByteSource, overlap: Int?, refused: Boolean) {
         val document = attempt.document
         reloads.remove(document.key)
         host.opens.execute { runCatching { raw.close() } }
         document.endReload()
-        document.askAboutChange()
+        document.askAboutChange(overlap, refused)
     }
 
     /**
@@ -797,7 +852,13 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             val at = fitting?.map(attempt.at) ?: attempt.at
             if (fitting != null) {
                 putBack = true
-                fresh.putBack(fitting.replacements)
+                val settle =
+                    when (attempt.settle) {
+                        Settling.YOURS -> Choice.YOURS
+                        Settling.THEIRS -> Choice.THEIRS
+                        else -> null
+                    }
+                fresh.putBack(fitting.replacements, fitting.overlaps, fitting.fromTheirs, settle)
             }
             fresh.position = EditorPosition.at(at.coerceIn(0, fresh.document.length))
             fresh.loadFirstScreen()
@@ -837,18 +898,24 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         fresh.startIndex()
         fresh.startCopy()
         if (merged) fresh.onEdited(hasSelection = false)
-        fresh.announce(
-            when {
-                kept != null -> RELOADED_SETTING_ASIDE
-                merged -> "Reloaded ${fresh.name} with your edits"
-                else -> "Reloaded ${fresh.name}"
-            },
-            wholeLine = kept != null,
-        )
+        // The save that found the change goes on, once every overlap is settled.
+        val saving = attempt.saveAfter && merged && !fresh.overlapsOpen && fresh.dirty
+        // Overlaps to settle, or settled, say so in the line under the name themselves, as a save does.
+        if (!saving && !fresh.overlapsOpen && !fresh.overlapsResolved) {
+            fresh.announce(
+                when {
+                    kept != null -> RELOADED_SETTING_ASIDE
+                    merged -> "Reloaded ${fresh.name} with your edits"
+                    else -> "Reloaded ${fresh.name}"
+                },
+                wholeLine = kept != null,
+            )
+        }
         runeLog(
             "reloaded ${fresh.name} size=${fresh.document.length} ms=${SystemClock.elapsedRealtime() - attempt.requested} " +
                 "setAside=${kept != null} merged=$merged",
         )
+        if (saving) fresh.save()
     }
 
     /**
@@ -1225,11 +1292,29 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
     }
 
+    /** What a reload does with edits that overlap the file's changes, or that cannot be put back at all. */
+    private enum class Settling(val opensOverlaps: Boolean) {
+        /** Reload, in the menu: stops to ask about either. */
+        ASK(false),
+
+        /** Keep theirs, for a document that cannot put its edits back: sets them aside. */
+        SET_ASIDE(false),
+
+        /** Resolve: leaves the overlaps open, and stops to ask about edits that cannot be put back. */
+        OPEN(true),
+
+        /** Keep mine: settles every overlap with the user's lines, and stops to ask about edits that cannot be put back. */
+        YOURS(true),
+
+        /** Keep theirs: settles every overlap with the new version's lines, and sets aside edits that cannot be put back. */
+        THEIRS(true),
+    }
+
     /**
      * A reload of [document]'s file, to open at [at], a byte offset, from asking its provider for it until the new version replaces
      * the document, or the reload fails or is cancelled.
      */
-    private class Reloading(val document: OpenDocument, val at: Long, val asking: Boolean) {
+    private class Reloading(val document: OpenDocument, val at: Long, val settle: Settling, val saveAfter: Boolean) {
         /** When the reload was asked for, in [SystemClock.elapsedRealtime] milliseconds. */
         val requested = SystemClock.elapsedRealtime()
 

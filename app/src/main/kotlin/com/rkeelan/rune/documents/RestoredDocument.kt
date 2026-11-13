@@ -32,6 +32,9 @@ sealed interface ListedDocument {
 
     /** Whether its edits were put back on a file changed since they were made, and have been neither checked nor saved since. */
     val suspect: Boolean
+
+    /** Whether its edits overlap changes to the file that are still to be settled, which keeps it from being saved. */
+    val overlapsOpen: Boolean get() = false
 }
 
 /**
@@ -55,5 +58,9 @@ class RestoredDocument internal constructor(override val key: String, name: Stri
 
     /** As its journal last recorded; a change to the file since is found only when it is opened. */
     override var suspect by mutableStateOf(false)
+        internal set
+
+    /** As its journal last recorded. */
+    override var overlapsOpen by mutableStateOf(false)
         internal set
 }

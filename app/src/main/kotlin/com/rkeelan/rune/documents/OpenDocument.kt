@@ -7,12 +7,14 @@ import android.os.SystemClock
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import com.rkeelan.rune.core.Buffers
 import com.rkeelan.rune.core.ByteSource
+import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.ClosesWhenIdle
 import com.rkeelan.rune.core.Difference
 import com.rkeelan.rune.core.Document
@@ -20,7 +22,10 @@ import com.rkeelan.rune.core.EditsDoNotFitException
 import com.rkeelan.rune.core.FileChannelByteSource
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
+import com.rkeelan.rune.core.Mark
 import com.rkeelan.rune.core.Merge
+import com.rkeelan.rune.core.MergeLimits
+import com.rkeelan.rune.core.MergedOverlap
 import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.OriginalIdentity
 import com.rkeelan.rune.core.PageCache
@@ -29,6 +34,7 @@ import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.core.Replacement
 import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
+import com.rkeelan.rune.core.Span
 import com.rkeelan.rune.core.graph.Downloaded
 import com.rkeelan.rune.core.graph.GraphResult
 import com.rkeelan.rune.core.highlight.Dialect
@@ -101,6 +107,9 @@ interface DocumentListener {
     /** The file has changed on disk, and reading it has stopped. */
     fun onChangedOnDisk()
 
+    /** The marks of what a merge brought in and of overlaps settled have changed without the text, as when a save drops them. */
+    fun onMarksChanged() {}
+
     /** Where the editor is in the document now. */
     fun position(): EditorPosition
 }
@@ -129,6 +138,9 @@ class DocumentHost(
      * (see [OpenDocument.startCopy]). The dev flavour's launch extras can change it.
      */
     var copyLimit: Long = DEFAULT_COPY_LIMIT
+
+    /** How far a reload goes in putting edits back on a new version of the file before it gives up ([Merge]), which tests lower. */
+    var mergeLimits: MergeLimits = MergeLimits()
 
     /** The directory for the journal of the file [key] names, named by a hash of the key, so that opening the file again finds it. */
     fun journalDirectory(key: String): File {
@@ -472,6 +484,48 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /** Whether the bar may offer Keep mine for a change to the file: not once reading it has stopped, as [save] says. */
     val canKeepMine: Boolean get() = !changedOnDisk
 
+    /** How many overlaps the current version has still to settle (see [Document.overlaps]). */
+    var openOverlaps by mutableIntStateOf(document.overlaps.open.size)
+        private set
+
+    override val overlapsOpen: Boolean get() = openOverlaps > 0
+
+    /** How many of the new version's changes the merge that opened the overlaps brought in, for as long as they are marked. */
+    var mergedChanges by mutableIntStateOf(document.overlaps.marks.count { it.kind == Mark.Kind.MERGED })
+        private set
+
+    /** Whether every overlap has been settled and the settling is not yet saved, as a mark of an overlap resolved shows. */
+    var overlapsResolved by mutableStateOf(false)
+        private set
+
+    /**
+     * How many of the edits overlap the file's changes, as a reload found before it stopped to ask about the change, or null if
+     * that is not known, as when a save found the change. Cleared once the bar stops asking.
+     */
+    var conflictOverlaps: Int? by mutableStateOf(null)
+        private set
+
+    /**
+     * Whether putting the edits back on the file's new version gave up, as it does beyond its limits ([Merge]), so that the bar
+     * asks about the change without Resolve, and Keep mine and Keep theirs keep one version whole. Cleared once the bar stops asking.
+     */
+    var mergeRefused by mutableStateOf(false)
+        private set
+
+    /**
+     * Whether the bar asks about a change to the file because Save found it, rather than Reload, so that Keep mine and Keep theirs
+     * go on to save, as was asked for.
+     */
+    var askedBySave = false
+        private set
+
+    /**
+     * Whether the bar that asks about a change to the file may offer Resolve, and Keep mine and Keep theirs settle the overlaps
+     * rather than keep one version whole: the document has unsaved edits that a reload can put back on the new version, and putting
+     * them back has not given up.
+     */
+    val canResolve: Boolean get() = dirty && canMerge && !mergeRefused && arrivalStopped == null
+
     /** What a download that ended during a reload was to do, which a reload that fails or is cancelled then does. */
     private var deferredDownload: (() -> Unit)? = null
 
@@ -615,6 +669,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     fun onEdited(hasSelection: Boolean) {
         reportChanges()
         dirty = document.isModified
+        refreshOverlaps()
         canUndo = document.canUndo
         canRedo = document.canRedo
         lineCount = document.tree.lineCount
@@ -626,6 +681,18 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             host.main.postDelayed(flushAfterPause, Document.PAUSE_MILLIS)
         }
     }
+
+    private fun refreshOverlaps() {
+        val overlaps = document.overlaps
+        openOverlaps = overlaps.open.size
+        mergedChanges = overlaps.marks.count { it.kind == Mark.Kind.MERGED }
+        overlapsResolved = overlaps.open.isEmpty() && overlaps.marks.any { it.kind == Mark.Kind.RESOLVED }
+        if (overlaps.marks.isEmpty() != marksShown.isEmpty()) listener?.onMarksChanged()
+        marksShown = overlaps.marks
+    }
+
+    // The marks [refreshOverlaps] last found, to tell the editor when they go.
+    private var marksShown: List<Mark> = emptyList()
 
     /**
      * Fills in the line counts that waited for pages now read. Counting lines on the main thread uses only the pages the cache
@@ -1201,6 +1268,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      */
     fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
         if (saving != null || recreating != null || released || isReloading) return
+        conflictOverlaps = null
+        mergeRefused = false
+        askedBySave = true
         // A file in OneDrive that stopped arriving is not whole, which the line under the name says.
         if (arrivalStopped != null) return
         // Overlaps still to settle are never saved.
@@ -1284,6 +1354,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         if (attempt == null) {
             val asking = saveState is SaveState.Conflict || saveState is SaveState.Unchecked || saveState is SaveState.Deleted
             if (asking || saveState is SaveState.Failed) saveState = SaveState.Idle
+            conflictOverlaps = null
+            mergeRefused = false
             return
         }
         val reached = attempt.cancel()
@@ -1669,13 +1741,24 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     val canMerge: Boolean get() = !readsFile && !changedOnDisk && stamp != null
 
     /**
-     * Makes [replacements], the unsaved edits of the document this one replaces in a reload, as one undo step, and forces them to
-     * the journal. Called off the main thread, before the document is listed.
+     * Makes [replacements], the unsaved edits of the document this one replaces in a reload, as one undo step, with the [overlaps]
+     * they leave open and the lines [fromTheirs] the new version brought in, and forces them to the journal. Given [settle], every
+     * overlap is then settled that way, as a second undo step, as Keep mine and Keep theirs do. Called off the main thread, before
+     * the document is listed.
      */
-    internal fun putBack(replacements: List<Replacement>) {
-        if (replacements.isEmpty()) return
-        document.replaceAll(replacements, position.jump ?: 0)
+    internal fun putBack(
+        replacements: List<Replacement>,
+        overlaps: List<MergedOverlap> = emptyList(),
+        fromTheirs: List<Span> = emptyList(),
+        settle: Choice? = null,
+    ) {
+        if (replacements.isEmpty() && fromTheirs.isEmpty()) return
+        val cursor = position.jump ?: 0
+        document.replaceAll(replacements, cursor, overlaps, fromTheirs)
+        if (settle != null) document.settleAll(settle, cursor)
         document.journal?.flush()
+        // Read on the main thread once the document is listed; nothing shows it before.
+        refreshOverlaps()
     }
 
     /**
@@ -1706,9 +1789,16 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
     }
 
-    /** Shows the bar that asks about a change to the file, as a save that finds one does, for Reload to find too. */
-    internal fun askAboutChange() {
-        if (saving == null) saveState = SaveState.Conflict
+    /**
+     * Shows the bar that asks about a change to the file, as a save that finds one does, for Reload to find too, with how many of
+     * the edits [overlap] the file's changes, if the reload found that, or whether putting the edits back [refused].
+     */
+    internal fun askAboutChange(overlap: Int? = null, refused: Boolean = false) {
+        if (saving != null) return
+        saveState = SaveState.Conflict
+        askedBySave = false
+        conflictOverlaps = overlap
+        mergeRefused = refused
     }
 
     /**

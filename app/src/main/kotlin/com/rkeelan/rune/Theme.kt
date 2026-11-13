@@ -153,6 +153,10 @@ class RuneColours(
     val shadow: Color,
     /** The border of a text field set into the cloth, in the dark theme, whose black paper is only 1.5:1 against the cloth. */
     val fieldBorder: Color,
+    /** The ground of the user's lines where they overlap changes to the file, still to be settled. */
+    val yours: Color,
+    /** The ground of the other side's lines of an overlap, beside the user's. */
+    val theirs: Color,
 )
 
 private val LightRuneColours =
@@ -166,6 +170,8 @@ private val LightRuneColours =
         shade = Ink.copy(alpha = 0.08f),
         shadow = Color(0xFF28140A).copy(alpha = 0.24f),
         fieldBorder = Color.Transparent,
+        yours = Oxblood.copy(alpha = 0.07f),
+        theirs = Color(0xFF2E4374).copy(alpha = 0.12f),
     )
 
 private val DarkRuneColours =
@@ -179,6 +185,8 @@ private val DarkRuneColours =
         shade = CreamInk.copy(alpha = 0.08f),
         shadow = Color.Black.copy(alpha = 0.50f),
         fieldBorder = Color(0xFFA29483),
+        yours = Gilt.copy(alpha = 0.09f),
+        theirs = Color(0xFFA2B4DD).copy(alpha = 0.10f),
     )
 
 /** Rune's own colours for the theme shown; the light theme's outside [RuneTheme]. */

@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
 import android.text.Editable
@@ -47,12 +48,14 @@ import android.widget.Magnifier
 import android.widget.OverScroller
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.graphics.withTranslation
+import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.core.ListContinuation
 import com.rkeelan.rune.core.ListEnter
 import com.rkeelan.rune.core.LogHeader
+import com.rkeelan.rune.core.Mark
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PageNotReadyException
 import com.rkeelan.rune.core.PieceTree
@@ -64,6 +67,7 @@ import com.rkeelan.rune.formatMillis
 import com.rkeelan.rune.runeLog
 import java.io.IOException
 import java.text.BreakIterator
+import java.text.NumberFormat
 import java.time.Clock
 import java.util.Locale
 import kotlin.math.abs
@@ -87,6 +91,13 @@ private const val MAX_COPY = 256 shl 10
 /** The most bytes scanned back from the top of the view for the line starts above it: the most of a line that is highlighted. */
 private const val MAX_SCAN_BACK = 64 * 1024
 
+/**
+ * The most bytes, and the most lines, of the other side's lines of an overlap laid out, a few screens of text; the rest are counted,
+ * so that the main thread never lays out a change of a million lines.
+ */
+private const val THEIRS_SHOWN = 16 * 1024
+private const val THEIRS_LINES = 200
+
 /** The fewest lines highlighted above and below those on screen. */
 private const val MIN_HIGHLIGHT_MARGIN = 32
 
@@ -105,7 +116,8 @@ private const val PAGE_NOT_READY = -2L
 /**
  * A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in one,
  * and [startsLine] if it starts a line rather than continuing one, so that only a line's first block is numbered. [spans] are the
- * highlighting it was laid out with, as [Highlights.charSpans] gives them.
+ * highlighting it was laid out with, as [Highlights.charSpans] gives them. The pieces of the overlaps that start in it are drawn
+ * [above] its text, and those of the overlaps that end in it [below].
  */
 private class Block(
     val start: Long,
@@ -115,9 +127,18 @@ private class Block(
     val startsLine: Boolean,
     val layout: StaticLayout,
     val spans: IntArray?,
+    val above: List<Piece> = emptyList(),
+    val below: List<Piece> = emptyList(),
 ) {
     val textBytes: Int get() = decoded.charToByte.last()
-    val height: Int get() = layout.height
+
+    /** How far below the block's top its text starts, past the pieces drawn above it. */
+    val textTop: Int = above.sumOf { it.height }
+
+    val height: Int get() = textTop + layout.height + below.sumOf { it.height }
+
+    /** This block laid out again as [layout], with the highlighting [spans]. */
+    fun relaid(layout: StaticLayout, spans: IntArray?) = Block(start, end, decoded, newline, startsLine, layout, spans, above, below)
 }
 
 /** What a layout is cached by: its text, and the highlighting it is drawn with. */
@@ -137,6 +158,7 @@ data class EditorColours(
     val lineNumber: Int,
     val marginRule: Int,
     val highlight: HighlightColours,
+    val overlap: OverlapColours = OverlapColours.DEFAULT,
 )
 
 /**
@@ -212,6 +234,37 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             fontFeatureSettings = "'tnum', 'lnum'"
         }
     private var lineNumberColour = Color.GRAY
+
+    /** The face of the labels in an overlap's strip, and of the caption over the other side's lines: Crimson Pro, once set. */
+    var labelFace: Typeface = faces.face(code = false, bold = true, italic = false)
+        set(value) {
+            field = value
+            stripAction.typeface = value
+            stripCaption.typeface = value
+        }
+    private val stripLabel =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = faces.face(code = false, bold = false, italic = true)
+            textSize = sp(14f)
+        }
+    private val stripAction =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = labelFace
+            textSize = sp(14f)
+            letterSpacing = 0.12f
+        }
+    private val stripCaption =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = labelFace
+            textSize = sp(12f)
+            letterSpacing = 0.16f
+        }
+    private val overlapPainter = OverlapPainter(stripLabel, stripAction, stripCaption, dp(9f), dp(3f))
+    private val markPaint = Paint()
+    private val stripHeight = dp(48f).roundToInt()
+
+    /** The overlap whose strip the previous and next arrows last showed, which is shaded, or none. */
+    private var currentOverlap = -1
     private var digitWidth = 0f
 
     // Between the numbers and the text, holding the margin rule: two lines, the first [ruleOffset] after the numbers' right edge.
@@ -372,6 +425,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         sizeGutter()
         numberedStart = -1
         layoutCache.evictAll()
+        theirsLaidOut.clear()
         highlightAsked = null
         val position = document?.position ?: EditorPosition.at(0)
         anchor = position.anchor
@@ -431,6 +485,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         lineNumberColour = colours.lineNumber
         rulePaint.color = colours.marginRule
         styles.colours = colours.highlight
+        overlapPainter.colours = colours.overlap
         invalidate()
     }
 
@@ -502,19 +557,24 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         invalidate()
     }
 
+    override fun onMarksChanged() {
+        invalidate()
+    }
+
     // Blocks
 
     private fun layoutFor(text: String, spans: IntArray?): StaticLayout {
         val key = LayoutKey(text, spans)
-        return layoutCache.get(key) ?: StaticLayout.Builder
-            .obtain(withTabStops(inRows(styles.styled(text, spans))), 0, text.length, textPaint, textWidth)
-            .setIncludePad(false)
-            // An empty row takes no span, so it is given the rows' metrics this way. Android 14 has no way to, and lays it out at the
-            // face's own height.
-            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) setMinimumFontMetrics(rows.metrics) }
-            .build()
-            .also { layoutCache.put(key, it) }
+        return layoutCache.get(key) ?: buildLayout(text, spans).also { layoutCache.put(key, it) }
     }
+
+    private fun buildLayout(text: String, spans: IntArray?): StaticLayout = StaticLayout.Builder
+        .obtain(withTabStops(inRows(styles.styled(text, spans))), 0, text.length, textPaint, textWidth)
+        .setIncludePad(false)
+        // An empty row takes no span, so it is given the rows' metrics this way. Android 14 has no way to, and lays it out at the
+        // face's own height.
+        .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) setMinimumFontMetrics(rows.metrics) }
+        .build()
 
     /** [text] set in [rows]. */
     private fun inRows(text: SpannableString): SpannableString {
@@ -542,8 +602,89 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun makeBlock(start: Long, end: Long, bytes: ByteArray, from: Int, to: Int, newline: Boolean, startsLine: Boolean): Block {
         val decoded = Utf8.decode(bytes, from, to)
         val spans = open?.highlights()?.charSpans(start, decoded)
-        return Block(start, end, decoded, newline, startsLine, layoutFor(decoded.text, spans), spans)
+        val layout = layoutFor(decoded.text, spans)
+        val overlaps = document?.overlaps?.open
+        if (overlaps.isNullOrEmpty()) return Block(start, end, decoded, newline, startsLine, layout, spans)
+        // The last block of a document whose last line has no newline ends where the document does.
+        val last = end == document!!.length && !newline
+        val above = ArrayList<Piece>()
+        val below = ArrayList<Piece>()
+        for (o in overlaps) {
+            if (o.start == o.end) {
+                // An empty overlap's strip and the other side's lines go where its lines would be.
+                when {
+                    o.start >= start && (o.start < end || start == end) -> above += listOf(strip(o.number), theirs(o))
+                    last && o.start == end -> below += listOf(strip(o.number), theirs(o))
+                }
+                continue
+            }
+            if (o.start >= start && (o.start < end || start == end)) above += strip(o.number)
+            if (o.end > start && o.end <= end) below += theirs(o)
+        }
+        return Block(start, end, decoded, newline, startsLine, layout, spans, above, below)
     }
+
+    private fun strip(number: Int) = Strip(number, stripHeight)
+
+    /**
+     * The other side's lines of [overlap], each laid out as a line of the text is, in plain text, from the add buffer, which holds
+     * them, and split as a line longer than [Blocks.MAX_BLOCK] is. They are laid out once, and kept until the text's width changes,
+     * so that editing and scrolling lay out none of them again. Only the first [THEIRS_SHOWN] bytes and [THEIRS_LINES] lines are
+     * laid out, and the rest are counted beneath them, so that a change of a million lines lays out no more than a few screens.
+     */
+    private fun theirs(overlap: com.rkeelan.rune.core.Overlap): Theirs {
+        val key = Triple(overlap.number, overlap.theirsStart, overlap.theirsLength)
+        theirsLaidOut[key]?.let { return it }
+        val add = document!!.buffers.add
+        val bytes = ByteArray(minOf(overlap.theirsLength, THEIRS_SHOWN.toLong()).toInt())
+        add.read(overlap.theirsStart, bytes, 0, bytes.size)
+        // Whole lines, unless the first is longer than all that is shown.
+        var shown = bytes.size
+        if (shown < overlap.theirsLength) {
+            val newline = bytes.lastIndexOf(NEWLINE)
+            if (newline >= 0) shown = newline + 1
+        }
+        val lines = ArrayList<StaticLayout>()
+        var from = 0
+        while (from < shown && lines.size < THEIRS_LINES) {
+            val newline = (from until shown).firstOrNull { bytes[it] == NEWLINE } ?: shown
+            val end = if (newline > from && bytes[newline - 1] == '\r'.code.toByte()) newline - 1 else newline
+            // A line too long to lay out whole goes in segments, as the text's does.
+            var start = from
+            do {
+                val cut = if (end - start > Blocks.MAX_BLOCK) Blocks.cut(bytes.copyOfRange(start, end), Blocks.MAX_BLOCK) else end - start
+                lines += buildLayout(String(bytes, start, cut, Charsets.UTF_8), null)
+                theirsLayoutsBuilt++
+                start += cut
+            } while (start < end)
+            from = newline + 1
+        }
+        shown = minOf(shown, from)
+        val rest = overlap.theirsLength - shown
+        val more =
+            if (rest <= 0) {
+                null
+            } else {
+                val endsLine = add.countNewlines(overlap.theirsStart + overlap.theirsLength - 1, overlap.theirsStart + overlap.theirsLength) == 1L
+                val count = add.countNewlines(overlap.theirsStart + shown, overlap.theirsStart + overlap.theirsLength) + if (endsLine) 0 else 1
+                "${NumberFormat.getIntegerInstance().format(count)} more ${if (count == 1L) "line" else "lines"} not shown"
+            }
+        val where = open?.file?.changedWhere ?: "on disk"
+        val caption = (if (lines.isEmpty()) "Deleted $where" else where.replaceFirstChar { it.uppercase() }).uppercase(Locale.ROOT)
+        val captionHeight = sp(21f).roundToInt()
+        return Theirs(overlap.number, caption, lines, dp(2f).roundToInt(), captionHeight, dp(6f).roundToInt(), more)
+            .also { theirsLaidOut[key] = it }
+    }
+
+    // The other side's lines laid out, by overlap, until the text's width changes.
+    private val theirsLaidOut = HashMap<Triple<Int, Long, Long>, Theirs>()
+
+    /** How many lines of the other side's are laid out, for tests. */
+    internal val theirsLinesLaidOut: Int get() = theirsLaidOut.values.sumOf { it.lines.size }
+
+    /** How many times a line of the other side's has been laid out, for tests. */
+    internal var theirsLayoutsBuilt = 0
+        private set
 
     /**
      * The block that starts at [start]: up to and including the next newline, or a segment of a longer line. [startsLine] if
@@ -620,6 +761,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             return true
         }
         val whole = reading(false) {
+            val jumped = jump != null
             jump?.let { offset ->
                 anchor = ScrollAnchor(lineStartFor(offset.coerceIn(0, doc.length)))
                 jump = null
@@ -628,7 +770,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             val start = anchor.start.coerceIn(0, doc.length)
             val first = blockAt(start, startsLine(start)) ?: blockBefore(start)
             blocks.addLast(first)
-            scrollPx = Blocks.scrollPx(anchor, first.layout.lineCount) { first.layout.getLineTop(it) }
+            scrollPx = Blocks.scrollPx(anchor, first.layout.lineCount) { first.textTop + first.layout.getLineTop(it) }
+            // A jump to a line shows the strip above it, if it has one.
+            if (jumped && anchor.row == 0 && anchor.pixel == 0) scrollPx -= first.textTop
             fill()
             if (jumpShowsScreenAbove) {
                 jumpShowsScreenAbove = false
@@ -692,7 +836,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun afterLayout() {
         val first = blocks.firstOrNull()
         if (first != null) {
-            anchor = Blocks.anchor(first.start, first.layout.lineCount, scrollPx) { first.layout.getLineTop(it) }
+            anchor = Blocks.anchor(first.start, first.layout.lineCount, scrollPx) { first.textTop + first.layout.getLineTop(it) }
             numberTop(first)
             // Fitting the gutter lays the text out again, which comes back here.
             if (fitGutter()) return
@@ -781,14 +925,16 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun rewrap() {
         val first = blocks.firstOrNull()
         if (first != null) {
-            val row = first.layout.getLineForVertical(scrollPx)
+            val row = first.layout.getLineForVertical((scrollPx - first.textTop).coerceAtLeast(0))
             val char = first.layout.getLineStart(row)
             layoutCache.evictAll()
+            theirsLaidOut.clear()
             val relaid = layoutFor(first.decoded.text, first.spans)
             val newRow = relaid.getLineForOffset(char)
             anchor = ScrollAnchor(first.start, newRow, 0)
         } else {
             layoutCache.evictAll()
+            theirsLaidOut.clear()
         }
     }
 
@@ -930,7 +1076,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 val block = blocks[i]
                 val spans = highlights.charSpans(block.start, block.decoded)
                 if (spans.contentEquals(block.spans)) continue
-                blocks[i] = Block(block.start, block.end, block.decoded, block.newline, block.startsLine, layoutFor(block.decoded.text, spans), spans)
+                blocks[i] = block.relaid(layoutFor(block.decoded.text, spans), spans)
                 changed = true
             }
         }
@@ -940,7 +1086,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
         // A line set partly in the monospaced font can wrap differently, so the top row is found again in the new layout.
         val first = blocks.first()
-        scrollPx = Blocks.scrollPx(anchor, first.layout.lineCount) { first.layout.getLineTop(it) }
+        scrollPx = Blocks.scrollPx(anchor, first.layout.lineCount) { first.textTop + first.layout.getLineTop(it) }
         reading(Unit) { fill() }
         dropHidden()
         afterLayout()
@@ -956,16 +1102,23 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     override fun onDraw(canvas: Canvas) {
         // Compose's host does not clip this view, so a block partly above the top would paint over the screen's other content.
         canvas.clipRect(0, 0, width, height)
-        if (document == null) return
-        drawMarginRule(canvas)
+        val doc = document ?: return
         val selMin = minOf(selectionStart, selectionEnd)
         val selMax = maxOf(selectionStart, selectionEnd)
         // The line numbers, while they are known, with the cursor's line in the text's colour while it has focus.
         var line = if (gutterDigits > 0) topLine else -1
         val cursorLine = if (line >= 0 && hasFocus()) lineOnScreen(selectionEnd) else -1
-        var y = -scrollPx
+        val overlaps = doc.overlaps
+        var top = -scrollPx
         for (block in blocks) {
-            if (y >= height) break
+            if (top >= height) break
+            var pieceTop = top
+            for (piece in block.above) {
+                drawPiece(canvas, piece, pieceTop)
+                pieceTop += piece.height
+            }
+            val y = top + block.textTop
+            drawOverlapGrounds(canvas, overlaps, block, y)
             if (line >= 0) {
                 if (block.startsLine) drawNumber(canvas, line, y + block.layout.getLineBaseline(0), line == cursorLine)
                 if (block.newline) line++
@@ -990,10 +1143,46 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                     drawHandle(this, block, selMax)
                 }
             }
-            y += block.height
+            pieceTop = y + block.layout.height
+            for (piece in block.below) {
+                drawPiece(canvas, piece, pieceTop)
+                pieceTop += piece.height
+            }
+            top += block.height
         }
+        // Over the pieces, which run the width of the view, as the rule runs over the text's.
+        drawMarginRule(canvas)
         drawScrollbar(canvas)
         refreshMagnifier()
+    }
+
+    private fun drawPiece(canvas: Canvas, piece: Piece, top: Int) {
+        when (piece) {
+            is Strip -> overlapPainter.drawStrip(canvas, piece, top.toFloat(), width, textLeft.toFloat(), stripEnd, piece.number == currentOverlap)
+            is Theirs -> overlapPainter.drawTheirs(canvas, piece, top.toFloat(), width, textLeft.toFloat())
+        }
+    }
+
+    /** How far from the view's right the strip's actions end, clear of the scrollbar. */
+    private val stripEnd: Float get() = dp(4f)
+
+    /**
+     * The ground and bar of [block]'s text, at [y], where it is among the user's lines of an open overlap, and the bar at the
+     * screen's edge where a merge brought it in or an overlap was settled on it.
+     */
+    private fun drawOverlapGrounds(canvas: Canvas, overlaps: com.rkeelan.rune.core.Overlaps, block: Block, y: Int) {
+        if (overlaps.isEmpty) return
+        val bottom = (y + block.layout.height).toFloat()
+        val colours = overlapPainter.colours
+        if (overlaps.open.any { it.start < it.end && it.start < block.end && it.end > block.start }) {
+            markPaint.color = colours.yours
+            canvas.drawRect(0f, y.toFloat(), width.toFloat(), bottom, markPaint)
+            markPaint.color = colours.yoursBar
+            canvas.drawRect(0f, y.toFloat(), dp(3f), bottom, markPaint)
+        }
+        val mark = overlaps.marks.firstOrNull { it.start < it.end && it.start < block.end && it.end > block.start } ?: return
+        markPaint.color = if (mark.kind == Mark.Kind.MERGED) colours.merged else colours.resolved
+        canvas.drawRect(dp(2f), y + dp(3f), dp(5f), bottom - dp(3f), markPaint)
     }
 
     /** Two vertical lines between the line numbers and the text, the full height of the view, which stay as the text scrolls. */
@@ -1044,8 +1233,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private class Caret(val x: Float, val top: Int, val baseline: Int, val bottom: Int, val left: Float, val right: Float)
 
     private fun caretAt(offset: Long): Caret? {
-        var y = -scrollPx
+        var top = -scrollPx
         for (block in blocks) {
+            val y = top + block.textTop
             if (contains(block, offset)) {
                 val ch = block.decoded.charAt((offset - block.start).toInt())
                 val line = block.layout.getLineForOffset(ch)
@@ -1059,7 +1249,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                     layout.getLineRight(line) + textLeft,
                 )
             }
-            y += block.height
+            top += block.height
         }
         return null
     }
@@ -1068,7 +1258,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         var top = -scrollPx
         for (block in blocks) {
             if (y < top + block.height) {
-                val line = block.layout.getLineForVertical((y - top).toInt().coerceAtLeast(0))
+                val line = block.layout.getLineForVertical((y - top - block.textTop).toInt().coerceAtLeast(0))
                 // A touch in the gutter goes to the start of the row beside it.
                 val ch = block.layout.getOffsetForHorizontal(line, x - textLeft)
                 return block.start + block.decoded.charToByte[ch]
@@ -1677,14 +1867,48 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun moveVertically(direction: Int, extend: Boolean) {
         ensureCursorVisible()
         var caret = caretAt(selectionEnd) ?: return
-        var targetY = caret.top + direction * rowHeight + rowHeight / 2
-        if (targetY < 0 || targetY >= height) {
-            scrollByPixels(direction * rowHeight)
+        // The row above or below, past an overlap's strip and the other side's lines, which take no caret, scrolling it into view.
+        repeat(3) {
+            val targetY = textRowAt(caret.top + direction * rowHeight + rowHeight / 2, direction)
+            if (targetY != null && targetY in 0 until height) {
+                val target = offsetAt(caret.x, targetY.toFloat()) ?: return
+                moveCursor(target, extend)
+                return
+            }
+            val by =
+                when {
+                    targetY == null -> direction * rowHeight
+                    targetY < 0 -> targetY - rowHeight / 2
+                    else -> targetY - height + rowHeight
+                }
+            scrollByPixels(by)
             caret = caretAt(selectionEnd) ?: return
-            targetY = caret.top + direction * rowHeight + rowHeight / 2
         }
-        val target = offsetAt(caret.x, targetY.toFloat()) ?: return
-        moveCursor(target, extend)
+    }
+
+    /**
+     * [y], or if it falls on an overlap's strip or the other side's lines, the middle of the nearest row of text beyond them in
+     * [direction]: null if that row is not laid out.
+     */
+    private fun textRowAt(y: Int, direction: Int): Int? {
+        var top = -scrollPx
+        var previousTextEnd: Int? = null
+        for ((i, block) in blocks.withIndex()) {
+            val textTop = top + block.textTop
+            val textEnd = textTop + block.layout.height
+            val blockEnd = top + block.height
+            if (y < top) return y
+            if (y < textTop) return if (direction > 0) textTop + rowHeight / 2 else previousTextEnd?.let { it - rowHeight / 2 }
+            if (y < textEnd) return y
+            if (y < blockEnd) {
+                if (direction < 0) return textEnd - rowHeight / 2
+                val next = blocks.getOrNull(i + 1) ?: return null
+                return blockEnd + next.textTop + rowHeight / 2
+            }
+            previousTextEnd = textEnd
+            top = blockEnd
+        }
+        return y
     }
 
     // Touch
@@ -1734,6 +1958,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
                 override fun onSingleTapUp(e: MotionEvent): Boolean {
                     performClick()
+                    // A piece of an overlap takes no caret; its strip's actions settle it.
+                    if (tapPiece(e.x, e.y)) {
+                        taps.cancel()
+                        return true
+                    }
                     val count = taps.tap(e.eventTime)
                     val offset = tapOffset(count, e.x, e.y) ?: return true
                     open?.cancelLineSearch()
@@ -1760,6 +1989,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
                 override fun onLongPress(e: MotionEvent) {
                     taps.cancel()
+                    if (pieceAt(e.y) != null) return
                     val offset = offsetAt(e.x, e.y) ?: return
                     requestFocus()
                     selectWordAt(offset)
@@ -1771,6 +2001,68 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             // Taps are counted by [taps]; the detector's own double tap would swallow the second tap's onSingleTapUp.
             setOnDoubleTapListener(null)
         }
+
+    /** The piece of an overlap at [y], if one is there. */
+    private fun pieceAt(y: Float): Piece? {
+        var top = -scrollPx
+        for (block in blocks) {
+            if (y < top + block.height) {
+                var pieceTop = top
+                for (piece in block.above) {
+                    if (y < pieceTop + piece.height) return piece
+                    pieceTop += piece.height
+                }
+                if (y < top + block.textTop + block.layout.height) return null
+                return block.below.firstOrNull()
+            }
+            top += block.height
+        }
+        return null
+    }
+
+    /** Settles the overlap whose strip's action is at [x], [y], if one is; returns whether the tap was on a piece of an overlap. */
+    private fun tapPiece(x: Float, y: Float): Boolean {
+        val piece = pieceAt(y) ?: return false
+        if (piece is Strip) overlapPainter.actionAt(x, width, stripEnd)?.let { settle(piece.number, it) }
+        return true
+    }
+
+    /**
+     * Settles the open overlap numbered [number] by [choice], as an undo step of its own, keeping the text where it was on screen
+     * and the cursor where it was in the text around it.
+     */
+    fun settle(number: Int, choice: Choice) {
+        val doc = document ?: return
+        if (readOnly) return
+        val overlap = doc.overlaps.open.firstOrNull { it.number == number } ?: return
+        val before = doc.length
+        changeDocument { it.settle(number, choice, selectionEnd) }
+        val delta = doc.length - before
+        fun moved(offset: Long) = when {
+            offset >= overlap.end -> offset + delta
+            offset > overlap.start -> overlap.start
+            else -> offset
+        }
+        selectionStart = moved(selectionStart)
+        selectionEnd = moved(selectionEnd)
+        actionMode?.finish()
+        if (currentOverlap == number) currentOverlap = -1
+        val length = overlap.end - overlap.start
+        onDocumentChanged(overlap.start, length, length + delta)
+        rebase()
+        scheduleFrameLog()
+        changed()
+        invalidate()
+    }
+
+    /** Shows the strip of the open overlap numbered [number] at the top, shaded, as the previous and next arrows do. */
+    fun showOverlap(number: Int) {
+        val doc = document ?: return
+        val overlap = doc.overlaps.open.firstOrNull { it.number == number } ?: return
+        currentOverlap = number
+        jump = overlap.start
+        rebuild()
+    }
 
     /** Selects the word holding [offset], by the platform's word boundaries within its block. */
     private fun selectWordAt(offset: Long) {
@@ -2098,7 +2390,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     internal val topRow: LongRange?
         get() {
             val first = blocks.firstOrNull() ?: return null
-            val row = first.layout.getLineForVertical(scrollPx)
+            val row = first.layout.getLineForVertical((scrollPx - first.textTop).coerceAtLeast(0))
             val bytes = first.decoded.charToByte
             return first.start + bytes[first.layout.getLineStart(row)] until first.start + bytes[first.layout.getLineEnd(row)]
         }
