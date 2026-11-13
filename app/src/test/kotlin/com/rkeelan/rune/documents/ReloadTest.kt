@@ -122,16 +122,32 @@ class ReloadTest {
         @Volatile
         var failReadsAfter: Int? = null
 
+        /** Holds each read once this many reads of a source opened after it was set have been made, until [released]. */
+        @Volatile
+        var holdReadsAfter: Int? = null
+
+        /** Counted down once a read is held. */
+        val holding = CountDownLatch(1)
+
+        val released = CountDownLatch(1)
+
         val opens = AtomicInteger()
 
         override fun open(cancel: CancellationSignal?): ByteSource {
             if (opens.getAndIncrement() > 0) gate?.await()
             val source = PathFile(file).open(cancel)
-            val limit = failReadsAfter ?: return source
+            val failAfter = failReadsAfter
+            val holdAfter = holdReadsAfter
+            if (failAfter == null && holdAfter == null) return source
             val reads = AtomicInteger()
             return object : ByteSource by source {
                 override fun read(position: Long, dst: ByteArray, offset: Int, length: Int): Int {
-                    if (reads.getAndIncrement() >= limit) throw IOException("the provider failed")
+                    val read = reads.getAndIncrement()
+                    if (failAfter != null && read >= failAfter) throw IOException("the provider failed")
+                    if (holdAfter != null && read >= holdAfter) {
+                        holding.countDown()
+                        released.await()
+                    }
                     return source.read(position, dst, offset, length)
                 }
             }
@@ -205,6 +221,136 @@ class ReloadTest {
 
         val recovered = open(documents, RecoveredFile(kept))
         assertTrue(text(recovered), text(recovered).contains("\n## At byte 5\n\n```\n world\n```\n"))
+    }
+
+    @Test
+    fun `reloading a changed file with edits that touch no line that changed puts them back on the new version, keeping nothing`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        assertTrue(document.canMerge)
+        type(document, 3, " 1")
+        notes.writeText("zero\none\ntwo\nTHREE\n")
+
+        documents.reload(document)
+        main.idle()
+        val reloaded = documents.find(notes.path)!!
+        assertNotSame(document, reloaded)
+        assertEquals("zero\none 1\ntwo\nTHREE\n", text(reloaded))
+        assertTrue(reloaded.dirty)
+        assertEquals(SaveState.Idle, reloaded.saveState)
+        assertEquals("Reloaded notes.md with your edits", reloaded.notice)
+        assertTrue(documents.kept.isEmpty())
+        assertFalse("no kept journal is left on disk", File(dir, "private").list().orEmpty().any { DocumentHost.KEPT in it })
+
+        // One undo takes the edits back out, leaving the new version.
+        assertTrue(reloaded.document.undo(0) != null)
+        assertEquals("zero\none\ntwo\nTHREE\n", text(reloaded))
+        assertFalse(reloaded.document.canUndo)
+        reloaded.document.redo(0)
+        reloaded.onEdited(hasSelection = false)
+
+        reloaded.save()
+        main.idle()
+        assertEquals("zero\none 1\ntwo\nTHREE\n", notes.readText())
+    }
+
+    @Test
+    fun `edits put back by a reload survive a kill, in the new version's journal`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        type(document, 3, " 1")
+        notes.writeText("one\ntwo\nTHREE\n")
+        documents.reload(document)
+        main.idle()
+        assertEquals("Reloaded notes.md with your edits", documents.find(notes.path)!!.notice)
+
+        val after = testDocuments(killed(dir))
+        main.idle()
+        assertEquals(listOf(notes.path), after.restored.map { it.key })
+        assertTrue(after.kept.isEmpty())
+        val again = open(after, PathFile(notes))
+        assertEquals("one 1\ntwo\nTHREE\n", text(again))
+        assertTrue(again.dirty)
+    }
+
+    @Test
+    fun `Keep theirs after a save finds the change puts the edits back where they touch no line that changed`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        type(document, 3, " 1")
+        notes.writeText("one\ntwo\nTHREE\n")
+        document.save()
+        main.idle()
+        assertEquals(SaveState.Conflict, document.saveState)
+
+        documents.reloadSettingAside(document)
+        main.idle()
+        val reloaded = documents.find(notes.path)!!
+        assertEquals("one 1\ntwo\nTHREE\n", text(reloaded))
+        assertEquals("Reloaded notes.md with your edits", reloaded.notice)
+        assertTrue(documents.kept.isEmpty())
+    }
+
+    @Test
+    fun `a reload that cancels while it fits the edits to the new version leaves the document as it was`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val documents = threaded()
+        val file = GatedFile(notes)
+        val document = open(documents, file)
+        waitFor("the copy") { document.canMerge }
+        type(document, 3, " 1")
+        notes.writeText("one\ntwo\nTHREE\n")
+        // The reload reads the first screen once, and the merge's first read of the new version is held.
+        file.holdReadsAfter = 1
+        gates += file.released
+
+        documents.reload(document)
+        waitFor("the merge to read the new version") { file.holding.count == 0L }
+        main.idle()
+        assertTrue(document.isReloading)
+        documents.cancelReload(document)
+        assertFalse(document.isReloading)
+        file.released.countDown()
+        shutDownWhenDone(pools)
+        main.idle()
+        assertSame(document, documents.find(notes.path))
+        assertEquals("one 1\ntwo\nthree\n", text(document))
+        assertTrue(document.dirty)
+        assertEquals(SaveState.Idle, document.saveState)
+        assertTrue(documents.kept.isEmpty())
+    }
+
+    @Test
+    fun `a file that changes again after the edits were fitted to it opens with them set aside`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val documents = threaded()
+        val document = open(documents, PathFile(notes))
+        waitFor("the copy") { document.canMerge }
+        type(document, 3, " 1")
+        notes.writeText("one\ntwo\nTHREE\n")
+
+        // The main thread runs only what the reload posts to it: the check of the stamp, then the first screen, then the merge.
+        documents.reload(document)
+        repeat(3) { step ->
+            val deadline = System.nanoTime() + 5_000_000_000
+            while (main.isIdle) {
+                check(System.nanoTime() < deadline) { "Timed out waiting for step $step of the reload" }
+                Thread.sleep(5)
+            }
+            if (step < 2) main.runOneTask()
+        }
+        // The merge has fitted the edits; the file changes, keeping its size, before the new version is opened on it.
+        notes.writeText("ONE\ntwo\nTHREE\n")
+
+        waitFor("the reload") { documents.find(notes.path) !== document }
+        val reloaded = documents.find(notes.path)!!
+        assertEquals("ONE\ntwo\nTHREE\n", text(reloaded))
+        assertFalse(reloaded.dirty)
+        assertEquals(Documents.RELOADED_SETTING_ASIDE, reloaded.notice)
+        assertTrue(text(open(documents, RecoveredFile(documents.kept.single()))).contains(" 1"))
     }
 
     @Test

@@ -59,6 +59,20 @@ class OneDriveReloadTest : OneDriveTesting() {
     }
 
     @Test
+    fun `a reload of a file changed on OneDrive away from the edits downloads it again with the edits put back`() {
+        val document = edited()
+        fake.write(logId, (text + "appended elsewhere\n").toByteArray())
+
+        documents.reload(document)
+        val reloaded = reloaded(document)
+        waitFor("the new download to become the original") { !reloaded.readsFile }
+        assertEquals("# Today\n" + text + "appended elsewhere\n", text(reloaded))
+        assertTrue(reloaded.dirty)
+        assertEquals("Reloaded Log.md with your edits", reloaded.notice)
+        assertTrue(documents.kept.isEmpty())
+    }
+
+    @Test
     fun `a reload while the file arrives, of a file unchanged on OneDrive, leaves the download to finish`() {
         fake.downloadRate = 20_000
         val document = openAndWait(documents, log())

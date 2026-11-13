@@ -138,6 +138,34 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         return change
     }
 
+    /**
+     * Makes [replacements], which are in order and do not overlap, each in the offsets of the current version, as one undo step, as
+     * putting edits back on a new version of the file does (see [Merge]). They are made from the last to the first, so that each
+     * one's offset still holds when it is made, and the journal records them as edits, so that replaying it rebuilds the step.
+     */
+    fun replaceAll(replacements: List<Replacement>, cursorBefore: Long) {
+        var previous = Long.MAX_VALUE
+        for (replacement in replacements.asReversed()) {
+            require(replacement.offset + replacement.length <= previous) { "Replacements overlap at ${replacement.offset}" }
+            previous = replacement.offset
+        }
+        var first = true
+        for (replacement in replacements.asReversed()) {
+            val offset = replacement.offset
+            val length = replacement.length
+            val bytes = replacement.bytes
+            require(offset >= 0 && length >= 0 && offset + length <= tree.length) { "Replace of $length at $offset in ${tree.length}" }
+            val addStart = buffers.add.size
+            val change = Change(offset, length, bytes.size.toLong())
+            push(first, cursorBefore, change)
+            tree = tree.replace(offset, length, bytes)
+            if (!replaying) journal?.recordEdit(offset, length, addStart, bytes.size.toLong(), cursorBefore, first)
+            first = false
+        }
+        group = NONE
+        if (!first) lastChange = undoStack.last().change
+    }
+
     /** Ends the current undo step, so that the next edit starts another. Call it when the cursor moves other than by editing. */
     fun endUndoGroup() {
         group = NONE

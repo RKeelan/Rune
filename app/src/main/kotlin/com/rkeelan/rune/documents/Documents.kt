@@ -12,6 +12,9 @@ import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.JournalStatus
+import com.rkeelan.rune.core.Merge
+import com.rkeelan.rune.core.MergeOutcome
+import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.editor.EditorPosition
@@ -551,8 +554,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * Reload, from the editor's menu: picks up a new version of [document]'s file, if there is one. The file is asked whether it
      * has changed since it was opened or last saved. If it has not, the document stays as it is, unsaved edits included, and the
      * line under its name says so. If it has, a document without unsaved edits opens the new version in its place, at [at], a byte
-     * offset, or where it was; one with unsaved edits asks first, as a save that finds the change does, with Keep theirs among the
-     * answers ([reloadSettingAside]). A document that has stopped reading its file counts as changed without asking.
+     * offset, or where it was. One with unsaved edits opens it with the edits put back on it, if none of them touches a line that
+     * changed ([Merge]); otherwise, or if they cannot be put back at all, it asks, as a save that finds the change does, with Keep
+     * theirs among the answers ([reloadSettingAside]). A document that has stopped reading its file counts as changed without asking.
      */
     fun reload(document: OpenDocument, at: Long? = null) {
         if (!canReload(document)) return
@@ -562,23 +566,22 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             when {
                 changed == null -> document.announce("Couldn't check whether ${document.name} has changed")
                 !changed -> document.announce("${document.name} hasn't changed")
-                document.dirty -> document.askAboutChange()
-                else -> reopen(document, at)
+                document.dirty && !document.canMerge -> document.askAboutChange()
+                else -> reopen(document, at, asking = true)
             }
         }
     }
 
     /**
      * Keep theirs, in the bar that asks about a change to the file: opens the new version of [document]'s file in its place, at [at] or
-     * where it was, and sets its unsaved edits aside as a kept journal, which Home lists for them to be recovered from.
-     *
-     * This is where a merge of the edits onto the new version would go first, setting them aside only where it could not.
+     * where it was, with its unsaved edits put back on it if none of them touches a line that changed, and otherwise sets them aside
+     * as a kept journal, which Home lists for them to be recovered from.
      */
     fun reloadSettingAside(document: OpenDocument, at: Long? = null) {
         if (!canReload(document)) return
         // Leaves the question the bar asked.
         document.cancelSave()
-        reopen(document, at)
+        reopen(document, at, asking = false)
     }
 
     /**
@@ -606,18 +609,23 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * 1. The document stops taking edits, and keeps its text on screen ([OpenDocument.beginReload]).
      * 2. The file is opened, and the bytes of its first screen read, which is all that waits on the provider ([fetch]). Until then
      *    Cancel leaves the document as it was, as does a failure, which the line under the name gives the reason for.
-     * 3. The journal is flushed, and if the document has unsaved edits, their text is copied aside as a kept journal ([setAside]).
-     * 4. The document is closed with its journal as it was ([commit]); from here the reload cannot be cancelled.
-     * 5. The journal is discarded, after the work asked for before on its directory, and the new version opened with a journal of
-     *    its own ([replace]), so that nothing replays the old journal.
-     * 6. The new version takes the document's place in [open], under the same key, so the editor shows it in the same view
+     * 3. If the document has unsaved edits, and its original can be compared with the new version ([OpenDocument.canMerge]), the
+     *    edits are fitted to the new version ([merge]), which reads both in full. Cancel still leaves the document as it was. If an
+     *    edit touches a line that changed, a reload [asking] stops, and the bar asks about the change; any other sets the edits aside.
+     * 4. The journal is flushed, and if the document has unsaved edits, their text is copied aside as a kept journal ([setAside]),
+     *    even if they fit the new version.
+     * 5. The document is closed with its journal as it was ([commit]); from here the reload cannot be cancelled.
+     * 6. The journal is discarded, after the work asked for before on its directory, and the new version opened with a journal of
+     *    its own ([replace]), so that nothing replays the old journal. Edits that fit are made in it and forced to its journal, and
+     *    only then is the kept copy of them deleted.
+     * 7. The new version takes the document's place in [open], under the same key, so the editor shows it in the same view
      *    ([replaced]).
      *
-     * At every step either the journal or the kept copy of its text holds the edits, so the app being killed loses none of them;
-     * between steps 3 and 5 both do, and Home then lists both.
+     * At every step the journal, the kept copy of its text, or the new version's journal holds the edits, so the app being killed
+     * loses none of them; between steps 4 and 6 more than one does, and Home may then list both.
      */
-    private fun reopen(document: OpenDocument, at: Long?) {
-        val attempt = Reloading(document, (at ?: document.position.let { it.jump ?: it.anchor.start }).coerceAtLeast(0))
+    private fun reopen(document: OpenDocument, at: Long?, asking: Boolean) {
+        val attempt = Reloading(document, (at ?: document.position.let { it.jump ?: it.anchor.start }).coerceAtLeast(0), asking)
         reloads[document.key] = attempt
         document.beginReload(attempt.requested)
         runeLog("reloading ${document.name}")
@@ -646,19 +654,76 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
     }
 
-    /** After step 2 of [reopen], on the main thread: sets the edits aside, if there are any and the reload goes on. */
+    /** After step 2 of [reopen], on the main thread: fits the edits to the new version, or sets them aside, if the reload goes on. */
     private fun fetched(attempt: Reloading, raw: ByteSource, stamp: FileStamp?) {
         if (attempt.cancelled) {
             host.opens.execute { runCatching { raw.close() } }
             return
         }
-        // The document takes no edits while it reloads, so whether it has any is settled.
-        val setAside = attempt.document.dirty
-        host.opens.execute { setAside(attempt, raw, stamp, setAside) }
+        // The document takes no edits while it reloads, so whether it has any is settled, and so is its version.
+        val document = attempt.document
+        val original = document.document.buffers.original
+        when {
+            !document.dirty -> host.opens.execute { setAside(attempt, raw, stamp, edited = false, merged = null) }
+
+            document.canMerge && original != null -> {
+                val version = document.document.tree
+                host.opens.execute { merge(attempt, raw, stamp, version, original) }
+            }
+
+            else -> notMerged(attempt, raw, stamp)
+        }
     }
 
-    /** Step 3 of [reopen], on a thread of its own: flushes the journal, and copies the text of its edits aside, if [edited]. */
-    private fun setAside(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, edited: Boolean) {
+    /**
+     * Step 3 of [reopen], on a thread of its own: fits the edits that make [version] from [original] to the new version, [raw], which
+     * may take as long as reading both does.
+     */
+    private fun merge(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, version: PieceTree, original: OriginalBuffer) {
+        val started = SystemClock.elapsedRealtime()
+        val outcome =
+            try {
+                Merge.onto(raw, version, original, cancelled = { attempt.signal.isCanceled })
+            } catch (e: Exception) {
+                // A provider can throw anything across Binder, and Cancel stops the merge with an exception; either left uncaught on
+                // this thread would end the app.
+                MergeOutcome.NotMerged("$e")
+            } catch (e: OutOfMemoryError) {
+                MergeOutcome.NotMerged("$e")
+            }
+        val why = (outcome as? MergeOutcome.NotMerged)?.why
+        val ms = SystemClock.elapsedRealtime() - started
+        runeLog("merging the edits to ${attempt.document.name} ${if (why == null) "succeeded" else "failed: $why"} ms=$ms")
+        host.main.post {
+            when {
+                attempt.cancelled -> host.opens.execute { runCatching { raw.close() } }
+                outcome is MergeOutcome.Merged -> host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = outcome) }
+                else -> notMerged(attempt, raw, stamp)
+            }
+        }
+    }
+
+    /**
+     * After step 3 of [reopen], on the main thread, when the edits do not fit the new version: a reload [Reloading.asking] stops,
+     * leaving the document as it was, and the bar asks about the change; any other goes on to set the edits aside.
+     */
+    private fun notMerged(attempt: Reloading, raw: ByteSource, stamp: FileStamp?) {
+        if (!attempt.asking) {
+            host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = null) }
+            return
+        }
+        val document = attempt.document
+        reloads.remove(document.key)
+        host.opens.execute { runCatching { raw.close() } }
+        document.endReload()
+        document.askAboutChange()
+    }
+
+    /**
+     * Step 4 of [reopen], on a thread of its own: flushes the journal, and copies the text of its edits aside, if [edited], whether
+     * or not they were [merged] onto the new version.
+     */
+    private fun setAside(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, edited: Boolean, merged: MergeOutcome.Merged?) {
         val document = attempt.document
         val kept =
             try {
@@ -670,14 +735,14 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 host.main.post { reloadFailed(attempt, e) }
                 return
             }
-        host.main.post { commit(attempt, raw, stamp, kept) }
+        host.main.post { commit(attempt, raw, stamp, kept, merged) }
     }
 
     /**
-     * Step 4 of [reopen], on the main thread: closes the document, leaving its journal, and then replaces it, after the work asked
+     * Step 5 of [reopen], on the main thread: closes the document, leaving its journal, and then replaces it, after the work asked
      * for before on its journal's directory. A reload cancelled meanwhile deletes the copy of the edits it made instead.
      */
-    private fun commit(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, kept: File?) {
+    private fun commit(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, kept: File?, merged: MergeOutcome.Merged?) {
         if (attempt.cancelled) {
             host.opens.execute {
                 runCatching { raw.close() }
@@ -693,16 +758,18 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         val after = journalWork[key] ?: cleaned
         val replaced =
             CompletableFuture.allOf(closed, after.handle { _, _ -> }).handleAsync({ _, _ ->
-                replace(attempt, raw, stamp, kept)
+                replace(attempt, raw, stamp, kept, merged)
             }, host.opens)
         followJournalWork(key, replaced)
     }
 
     /**
-     * Step 5 of [reopen], on a thread of its own: discards the document's journal, so that the new version starts one of its own
-     * rather than replaying it, and opens the new version, reading its first screen.
+     * Step 6 of [reopen], on a thread of its own: discards the document's journal, so that the new version starts one of its own
+     * rather than replaying it, and opens the new version, with the [merged] edits made in it, reading its first screen. Once its
+     * journal holds the edits, the copy of them [kept] is deleted. The file is read again to open it, so the edits are made only if
+     * it still holds the bytes they were placed by, and are otherwise left set aside in [kept].
      */
-    private fun replace(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, kept: File?) {
+    private fun replace(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, kept: File?, merged: MergeOutcome.Merged?) {
         val document = attempt.document
         val directory = host.journalDirectory(document.key).toPath()
         val fresh =
@@ -710,25 +777,44 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 Journal.discard(directory)
                 if (Journal.exists(directory)) throw IOException("its journal could not be deleted")
                 OpenDocument(document.file, host, raw, stamp)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Anything left uncaught here would be lost in the future that runs this, leaving the document reloading for good.
                 runCatching { raw.close() }
-                host.main.post { replaceFailed(attempt, kept, e) }
+                host.main.post { replaceFailed(attempt, kept, e.asException()) }
                 return
             }
+        var putBack = false
         try {
             fresh.openedAt = SystemClock.elapsedRealtimeNanos()
-            fresh.position = EditorPosition.at(attempt.at.coerceIn(0, fresh.document.length))
+            val tree = fresh.document.tree
+            val fitting = merged?.takeIf { it.fits(tree.length) { p, d, o, n -> tree.readThrough(p, d, o, n) } }
+            if (merged != null && fitting == null) runeLog("${fresh.name} changed again while its edits were fitted to it, so they are set aside")
+            val at = fitting?.map(attempt.at) ?: attempt.at
+            if (fitting != null) {
+                putBack = true
+                fresh.putBack(fitting.replacements)
+            }
+            fresh.position = EditorPosition.at(at.coerceIn(0, fresh.document.length))
             fresh.loadFirstScreen()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             runCatching { fresh.abandon() }
-            host.main.post { replaceFailed(attempt, kept, e) }
+            // Edits made in part, or not forced to storage, must never be replayed; the copy of them in [kept] holds them all.
+            if (putBack) runCatching { Journal.discard(directory) }
+            host.main.post { replaceFailed(attempt, kept, e.asException()) }
             return
         }
-        host.main.post { replaced(attempt, fresh, kept) }
+        // The new version's journal holds the edits now, so the copy of them is no longer needed.
+        if (putBack) kept?.let(host::deleteKept)
+        host.main.post { replaced(attempt, fresh, if (putBack) null else kept, putBack) }
     }
 
-    /** Step 6 of [reopen], on the main thread: puts [fresh] in the document's place, and lists the edits set aside in [kept]. */
-    private fun replaced(attempt: Reloading, fresh: OpenDocument, kept: File?) {
+    private fun Throwable.asException(): Exception = this as? Exception ?: IOException(toString(), this)
+
+    /**
+     * Step 7 of [reopen], on the main thread: puts [fresh] in the document's place, and lists the edits set aside in [kept], or says
+     * they were put back on it, if [merged].
+     */
+    private fun replaced(attempt: Reloading, fresh: OpenDocument, kept: File?, merged: Boolean) {
         val document = attempt.document
         reloads.remove(document.key)
         val index = open.indexOf(document)
@@ -745,12 +831,23 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         kept?.let { this.kept.add(0, KeptJournal(it, fresh.name)) }
         fresh.startIndex()
         fresh.startCopy()
-        fresh.announce(if (kept != null) RELOADED_SETTING_ASIDE else "Reloaded ${fresh.name}", wholeLine = kept != null)
-        runeLog("reloaded ${fresh.name} size=${fresh.document.length} ms=${SystemClock.elapsedRealtime() - attempt.requested} setAside=${kept != null}")
+        if (merged) fresh.onEdited(hasSelection = false)
+        fresh.announce(
+            when {
+                kept != null -> RELOADED_SETTING_ASIDE
+                merged -> "Reloaded ${fresh.name} with your edits"
+                else -> "Reloaded ${fresh.name}"
+            },
+            wholeLine = kept != null,
+        )
+        runeLog(
+            "reloaded ${fresh.name} size=${fresh.document.length} ms=${SystemClock.elapsedRealtime() - attempt.requested} " +
+                "setAside=${kept != null} merged=$merged",
+        )
     }
 
     /**
-     * After a failure in step 5 of [reopen]: the document is closed, and its journal discarded, so it leaves the list, with Home
+     * After a failure in step 6 of [reopen]: the document is closed, and its journal discarded, so it leaves the list, with Home
      * saying why. Edits it had are in [kept], which Home lists.
      */
     private fun replaceFailed(attempt: Reloading, kept: File?, e: Exception) {
@@ -775,7 +872,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     }
 
     /**
-     * After a failure in steps 2 or 3 of [reopen], or after it was cancelled: the document goes on as it was, with its edits, and
+     * After a failure in steps 2 to 4 of [reopen], or after it was cancelled: the document goes on as it was, with its edits, and
      * the line under its name says why, unless it was cancelled.
      */
     private fun reloadFailed(attempt: Reloading, e: Exception) {
@@ -1109,7 +1206,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * A reload of [document]'s file, to open at [at], a byte offset, from asking its provider for it until the new version replaces
      * the document, or the reload fails or is cancelled.
      */
-    private class Reloading(val document: OpenDocument, val at: Long) {
+    private class Reloading(val document: OpenDocument, val at: Long, val asking: Boolean) {
         /** When the reload was asked for, in [SystemClock.elapsedRealtime] milliseconds. */
         val requested = SystemClock.elapsedRealtime()
 

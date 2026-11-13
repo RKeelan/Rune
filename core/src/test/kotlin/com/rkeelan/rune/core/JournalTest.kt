@@ -130,6 +130,27 @@ class JournalTest {
     }
 
     @Test
+    fun replacementsMadeTogetherAreOneUndoStepThatReplayRebuilds() {
+        val file = root.resolve("merged.txt")
+        Files.write(file, bytes("one\ntwo\nthree\n"))
+        val directory = root.resolve("journal")
+        val journal = Journal.create(directory, identity(file), PagePool(pageSize, maxPages))
+        val document = Document(Buffers(OriginalBuffer(PageCache(openSource(file), pageSize, maxPages))), journal = journal)
+        documents.add(document)
+        document.replaceAll(listOf(Replacement(0, 3, bytes("ONE")), Replacement(8, 0, bytes("new\n"))), 0)
+        assertEquals("ONE\ntwo\nnew\nthree\n", text(document.tree))
+        assertEquals(Document.Change(0, 8, 12), document.lastChange)
+        journal.flush()
+
+        val replayed = recoverCopy(directory, file, expectOriginalRead = true)
+        assertEquals("ONE\ntwo\nnew\nthree\n", text(replayed.tree))
+        assertTrue(replayed.isModified)
+        replayed.undo(0)
+        assertEquals("one\ntwo\nthree\n", text(replayed.tree))
+        assertFalse(replayed.canUndo)
+    }
+
+    @Test
     fun undoRedoAndReplaySurviveChainedSaves() {
         val random = Random(99)
         val initial = randomText(random, 3000)

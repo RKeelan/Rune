@@ -20,11 +20,13 @@ import com.rkeelan.rune.core.EditsDoNotFitException
 import com.rkeelan.rune.core.FileChannelByteSource
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
+import com.rkeelan.rune.core.Merge
 import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.OriginalIdentity
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PagePool
 import com.rkeelan.rune.core.PieceTree
+import com.rkeelan.rune.core.Replacement
 import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
 import com.rkeelan.rune.core.graph.Downloaded
@@ -1580,6 +1582,22 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
         fileThread.shutdown()
         return closed
+    }
+
+    /**
+     * Whether a reload can put the document's unsaved edits back on a new version of its file ([Merge]): its original is a file of
+     * Rune's own, which it still reads, and which holds the file as it was when opened or last saved, as a known stamp says it does.
+     */
+    val canMerge: Boolean get() = !readsFile && !changedOnDisk && stamp != null
+
+    /**
+     * Makes [replacements], the unsaved edits of the document this one replaces in a reload, as one undo step, and forces them to
+     * the journal. Called off the main thread, before the document is listed.
+     */
+    internal fun putBack(replacements: List<Replacement>) {
+        if (replacements.isEmpty()) return
+        document.replaceAll(replacements, position.jump ?: 0)
+        document.journal?.flush()
     }
 
     /**
