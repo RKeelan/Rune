@@ -209,6 +209,50 @@ class OneDriveAccount(
     }
 
     /**
+     * Makes an empty file called [name] in [folder] on the listing threads, for a file deleted from OneDrive to be saved to, and
+     * tells [done], on the main thread, what came of it: the file, or [GraphResult.Conflict] for a name taken, or
+     * [GraphResult.NotFound] for a folder no longer in OneDrive. A name taken by an empty file of exactly that name is no conflict,
+     * and that file is given, since it is the one an earlier attempt made, if Rune was killed or the answer lost before the
+     * document moved to it. Whatever the calls throw is caught there and reported as a failure, as for [list].
+     */
+    fun createInPlace(folder: FolderStep, name: String, cancel: Cancellation, done: (GraphResult<GraphItem>) -> Unit) {
+        calls.execute {
+            val started = System.nanoTime()
+            val result = try {
+                when (val created = createNow(folder, name, cancel)) {
+                    is GraphResult.Conflict -> emptyIn(folder, name, cancel) ?: created
+                    else -> created
+                }
+            } catch (e: Exception) {
+                // Only the class: a message could quote a URL.
+                GraphResult.Failed(e.javaClass.simpleName)
+            }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            // A failure's reason never holds a token or a pre-authenticated URL (see GraphResult.Failed).
+            runeLog(
+                when (result) {
+                    is GraphResult.Success -> "made $name again in ${folder.name} in $millis ms: ${result.value.stamp.size} bytes"
+
+                    is GraphResult.Failed -> {
+                        val offline = if (result.offline) " (offline)" else ""
+                        "making $name again in ${folder.name} failed after $millis ms: ${result.reason}$offline"
+                    }
+
+                    else -> "making $name again in ${folder.name} after $millis ms: $result"
+                },
+            )
+            main.post { done(result) }
+        }
+    }
+
+    /** The empty file called exactly [name] in [folder], if the folder holds one, as a listing of it shows. */
+    private fun emptyIn(folder: FolderStep, name: String, cancel: Cancellation): GraphResult<GraphItem>? {
+        val listing = listNow(folder, cancel) as? GraphResult.Success ?: return null
+        val empty = listing.value.firstOrNull { !it.isFolder && it.name == name && it.stamp.size == 0L } ?: return null
+        return GraphResult.Success(empty)
+    }
+
+    /**
      * What a rename came to: the file as it [was] just before, and as it is [now], and the folder it is in, with what that folder
      * holds once renamed, or null if listing it again failed.
      */

@@ -14,13 +14,14 @@ import kotlin.concurrent.withLock
  * A file in OneDrive as its download writes it to [path], read as it arrives: a read waits until the download has passed the
  * bytes it asks for. If the download stops without them, a read of bytes it never brought throws [DownloadStoppedException],
  * which says why, while the bytes it did bring stay readable. [size] is the file's size as the download began, [opened] its stamp
- * then, with its `cTag`, and [name] its name then.
+ * then, with its `cTag`, [name] its name then, and [parent] the folder it was in then, if Graph gave it.
  *
  * Nothing that ends the download closes the file or interrupts a thread: a read waiting for bytes wakes once the download stops.
  * [close] closes the file, and wakes a read still waiting, which then fails. A download that stopped can be resumed into the same
  * file through the same source (see [GraphClient.resumeDownload]), after which reads of the missing bytes wait for them again.
  */
-class DownloadSource internal constructor(path: Path, override val size: Long, val opened: FileStamp, val name: String) : ByteSource {
+class DownloadSource internal constructor(path: Path, override val size: Long, val opened: FileStamp, val name: String, val parent: ItemRef? = null) :
+    ByteSource {
     private val channel: FileChannel = FileChannel.open(path, StandardOpenOption.READ)
     private val lock = ReentrantLock()
     private val arrived = lock.newCondition()

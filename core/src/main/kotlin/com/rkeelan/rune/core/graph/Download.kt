@@ -100,7 +100,7 @@ internal class Download(
                     stopped.restart()
                     stopped
                 } else {
-                    storage { DownloadSource(into, size, opened, described.name) }
+                    storage { DownloadSource(into, size, opened, described.name, described.parent) }
                 }
             this.source = source
             began(source)

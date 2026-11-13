@@ -90,13 +90,17 @@ class OneDriveSavingTest : OneDriveTesting() {
     }
 
     @Test
-    fun `a file deleted from OneDrive says so, with its edits kept`() {
+    fun `a file deleted from OneDrive asks whether to save it in its folder, with its edits kept, and Cancel leaves it`() {
         val document = edited()
         fake.delete(logId)
         save(document)
-        assertEquals(SaveState.Failed("No longer in OneDrive, so not saved. Edits kept."), document.saveState)
-        assertTrue(editorStatus(document).startsWith("No longer in OneDrive, so not saved. Edits kept. · "))
+        assertEquals(SaveState.Deleted, document.saveState)
         assertTrue(document.dirty)
+        assertTrue(canSave(document))
+
+        document.cancelSave()
+        assertEquals(SaveState.Idle, document.saveState)
+        assertTrue(editorStatus(document).startsWith("Unsaved edits · "))
     }
 
     @Test
@@ -312,7 +316,6 @@ class OneDriveSavingTest : OneDriveTesting() {
                 OneDriveFile.SAVE_SIGN_IN,
                 OneDriveFile.SAVE_FAILED,
                 OneDriveFile.SAVE_UNCONFIRMED,
-                OneDriveFile.SAVE_GONE,
                 OpenDocument.CANCELLED_AT_END,
             )
         for (message in messages) assertTrue(message, "$message · 12,345 lines".length <= 65)

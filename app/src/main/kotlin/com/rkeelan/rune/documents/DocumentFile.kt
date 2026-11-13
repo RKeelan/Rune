@@ -163,6 +163,9 @@ open class FileUnchangedException(message: String?, cause: Throwable?) : IOExcep
 /** A write refused because the file has changed since the stamp it was given, as OneDrive's 412 says, which left the file as it was. */
 class FileChangedException : FileUnchangedException("The file has changed since its stamp was recorded", null)
 
+/** A write refused because the file is no longer there, as OneDrive's 404 says, which changed nothing. */
+class FileDeletedException : FileUnchangedException("The file is no longer there", null)
+
 /**
  * A write that failed before it changed the file, for the reason its message gives in full, as the line under a document's name
  * says it.

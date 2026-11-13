@@ -333,6 +333,10 @@ class Journal private constructor(
         // The edits put back on a changed file have been checked.
         private const val REVIEWED = 11
 
+        // The file the document is saved to has this identity, and holds none of its versions, as a file made in place of one
+        // deleted has once a move ([move]) has brought the journal to its key.
+        private const val RESTAMPED = 12
+
         /** Whether [directory] holds a journal, which [recover] replays. A journal never flushed holds nothing, and does not count. */
         fun exists(directory: Path): Boolean {
             val log = directory.resolve(LOG)
@@ -436,7 +440,7 @@ class Journal private constructor(
                     }
 
                     // A version none has, as the destination holds none.
-                    UNSAVED -> savedVersion = -1
+                    UNSAVED, RESTAMPED -> savedVersion = -1
                 }
             }
             return version != savedVersion
@@ -620,6 +624,12 @@ class Journal private constructor(
                         }
 
                         REVIEWED -> document.suspect = false
+
+                        // The file made holds none of the document's versions.
+                        RESTAMPED -> {
+                            identity = readIdentity(d)
+                            document.replayUnsaved()
+                        }
                     }
                 }
                 if (onto != null) {
@@ -721,34 +731,53 @@ class Journal private constructor(
          * originals, in three steps, each forced to storage before the next, so that the app being killed or the power cut at any
          * point leaves one journal, under one key:
          *
-         * 1. [writeMoved] writes a log whose head names [uri], beside the log.
+         * 1. [writeMoved] writes a log whose head names [uri], beside the log, ending with [stamp], if given.
          * 2. [replaceWithMoved] puts it in the log's place, after which the head names [uri] but the journal is still in [directory].
          * 3. [moveDirectory] renames [directory] to [to].
          *
          * A process that ends after step 1 leaves the journal under its old key, with a [MOVED_LOG] for the app to delete when it
          * next starts. One that ends after step 2 leaves a journal whose head names a key whose directory is not [directory], which
          * the app finishes moving when it next starts, unless [to] then holds a journal. [to] must not exist.
+         *
+         * [stamp], if given, is the stamp of the file [uri] names, which differs from the one the journal last recorded, as a file
+         * made in place of one deleted does. The moved log records it after its last record, so that replaying the journal takes
+         * it as the file's, as a save's does, whenever the app is killed.
          */
-        fun move(directory: Path, to: Path, uri: String) {
+        fun move(directory: Path, to: Path, uri: String, stamp: FileStamp? = null) {
             if (Files.exists(to)) throw IOException("$to already exists")
-            writeMoved(directory, uri)
+            writeMoved(directory, uri, stamp)
             replaceWithMoved(directory)
             moveDirectory(directory, to)
         }
 
         /**
          * Step 1 of [move]: writes [MOVED_LOG] in [directory], a copy of the closed journal's log whose head names [uri], with the
-         * size, time, and tag it recorded, and every record after the head as it was, and forces it to storage. Leaves the log as it
-         * was. Throws [JournalException] if the log does not start with a journal's first record, whole.
+         * size, time, and tag it recorded, and every record after the head as it was, and then a record of [stamp], if given (see
+         * [move]), and forces it to storage. Leaves the log as it was. Throws [JournalException] if the log does not start with a
+         * journal's first record, whole.
+         *
+         * With [unstamp], as when a move that recorded a stamp is put back, a record of a stamp that ends the log is left out, so that
+         * the journal under its old key never takes the stamp of the file it was to move to.
          */
-        fun writeMoved(directory: Path, uri: String) {
+        fun writeMoved(directory: Path, uri: String, stamp: FileStamp? = null, unstamp: Boolean = false) {
             val identity = peek(directory)
             val bytes = Files.readAllBytes(directory.resolve(LOG))
             // The head's length, its type and identity, and its checksum, after the magic number, as [peek] has checked.
             val rest = 8 + 4 + ByteBuffer.wrap(bytes).getInt(8) + 4
             val head = encodeRecord(IDENTITY) { writeIdentity(identity.copy(uri = uri)) }
-            val moved = ByteBuffer.allocate(8 + head.size + bytes.size - rest)
-            moved.putLong(MAGIC).put(head).put(bytes, rest, bytes.size - rest)
+            // With a stamp, only the records replaying reads, so that it never follows a record cut short, where replaying stops.
+            var end =
+                if (stamp == null && !unstamp) {
+                    bytes.size
+                } else {
+                    val add = directory.resolve(ADD)
+                    readLog(directory.resolve(LOG), if (Files.exists(add)) Files.size(add) else 0).second.toInt()
+                }
+            if (unstamp) end = lastRecordStart(bytes, rest, end).takeIf { it < end && bytes[it + 4].toInt() == RESTAMPED } ?: end
+            // A file made in place of one deleted is empty, and Graph gives every file's size.
+            val restamp = stamp?.let { encodeRecord(RESTAMPED) { writeIdentity(OriginalIdentity(uri, it.size ?: 0, it.lastModified, it.tag)) } } ?: ByteArray(0)
+            val moved = ByteBuffer.allocate(8 + head.size + end - rest + restamp.size)
+            moved.putLong(MAGIC).put(head).put(bytes, rest, end - rest).put(restamp)
             val target = directory.resolve(MOVED_LOG)
             FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use {
                 writeFully(it, moved.array(), moved.capacity(), 0)
@@ -785,6 +814,17 @@ class Journal private constructor(
         private fun isJournals(file: Path): Boolean {
             val name = file.fileName.toString()
             return name == LOG || name == MOVED_LOG || name == ADD || name == ARCHIVE || name.startsWith(ORIGINAL_PREFIX)
+        }
+
+        /** Where the last of the whole records in [bytes] from [from] until [end] starts, or [end] if there are none. */
+        private fun lastRecordStart(bytes: ByteArray, from: Int, end: Int): Int {
+            var position = from
+            var last = end
+            while (position < end) {
+                last = position
+                position += ByteBuffer.wrap(bytes).getInt(position) + 8
+            }
+            return last
         }
 
         /** The identity in the last ONTO record of [records], if there is one, which a journal's later edits were made against. */

@@ -122,6 +122,8 @@ fun RuneScreens(
                                 picker.renamer.rename(file.ref, document.name, folderName, listing = null, name, Cancellation(), done)
                             }
                         },
+                        onSaveIn = if (document.file is OneDriveFile) ({ name, done -> picker.recreator.saveIn(document, name, done) }) else null,
+                        saveInFolder = { picker.recreator.folderOf(document)?.name },
                     )
                 }
             }

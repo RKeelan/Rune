@@ -136,10 +136,11 @@ class RuneApplication : Application() {
 
     /**
      * The file in OneDrive that [ref] names, with its IDs as Graph gave them, which goes by [name] until it is opened, and is in the
-     * folder [location] gives the way to. It is reached through whichever Graph the sign-in goes to when it is opened (see [useGraph]).
+     * folder [location] gives the way to, which is [parent], if its ID is known. It is reached through whichever Graph the sign-in
+     * goes to when it is opened (see [useGraph]).
      */
-    fun oneDriveFile(ref: ItemRef, name: String?, location: String): OneDriveFile =
-        OneDriveFile(ref, name, location, graph = { oneDrive.graph }, directoryFor = host::journalDirectory)
+    fun oneDriveFile(ref: ItemRef, name: String?, location: String, parent: ItemRef? = null): OneDriveFile =
+        OneDriveFile(ref, name, location, graph = { oneDrive.graph }, directoryFor = host::journalDirectory, lastParent = parent)
 
     /**
      * The file in OneDrive that [key] names, as [recent] remembers it if it was opened before: by the IDs Graph gave, its name, and

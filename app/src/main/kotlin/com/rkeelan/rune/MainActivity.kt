@@ -68,7 +68,10 @@ class MainActivity : ComponentActivity() {
         followMoves = navigation::rekey
         documents.onKeyMoved = followMoves
         closing = app.closing
-        val opener = Picker.FileOpener(documents) { item, chain -> app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain)) }
+        val opener =
+            Picker.FileOpener(documents) { item, chain ->
+                app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), chain.lastOrNull()?.ref)
+            }
         picker = Picker(navigation, opener) { app.oneDrive }
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
         updates = if (fakesUpdate(intent)) AppUpdates.faked(this) else AppUpdates(this)

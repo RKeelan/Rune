@@ -144,6 +144,16 @@ class KeptListings(private val dir: File, private val files: Executor, private v
     /** A listing that has been read and holds the item [key] names, if one has, which is that of the folder the item is in. */
     fun holding(key: String): Listing? = listings.values.firstOrNull { listing -> listing.items.any { it.key == key } }
 
+    /**
+     * The folder whose listing, among those read, holds the item [key] names, if one does and its IDs as Graph gave them are known:
+     * the root, or a folder that another listing read holds.
+     */
+    fun folderHolding(key: String): FolderStep? {
+        val folder = listings.entries.firstOrNull { (_, listing) -> listing.items.any { it.key == key } }?.key ?: return null
+        if (folder == FolderStep.ROOT_KEY) return FolderStep.ROOT
+        return listings.values.firstNotNullOfOrNull { listing -> listing.items.firstOrNull { it.isFolder && it.key == folder } }?.step
+    }
+
     /** Reads the listings kept for [folders] that have not been read, and then runs [then], at once if there are none to read. */
     fun load(folders: List<FolderStep>, then: () -> Unit = {}) {
         val unread = folders.map { it.key }.distinct().filter { it !in listings && it !in absent }

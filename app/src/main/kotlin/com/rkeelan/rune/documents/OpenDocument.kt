@@ -68,6 +68,16 @@ sealed interface SaveState {
 
     /** Saving failed or was cancelled, and [message] says what became of the file. */
     data class Failed(val message: String) : SaveState
+
+    /** Saving found the file deleted from OneDrive; it waits for the file to be made again in its folder, or for Cancel. */
+    data object Deleted : SaveState
+
+    /**
+     * Making the file deleted from OneDrive again in its folder, since [since], in [SystemClock.elapsedRealtime] milliseconds, for
+     * the document to move to and save to (see [OpenDocument.beginRecreate]). Cancel stops it while it is [cancellable], until the
+     * file is made.
+     */
+    data class Recreating(val since: Long, val cancellable: Boolean = true) : SaveState
 }
 
 /** What the editor view showing a document needs to hear about it. Called on the main thread. */
@@ -440,7 +450,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var saveState: SaveState by mutableStateOf(SaveState.Idle)
         private set
 
-    override val isSaving: Boolean get() = saveState is SaveState.Saving
+    override val isSaving: Boolean get() = saveState is SaveState.Saving || saveState is SaveState.Recreating
 
     /**
      * When a reload of the file began ([Documents.reload]), in [SystemClock.elapsedRealtime] milliseconds, until the new version
@@ -489,6 +499,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /** The save in progress, if one is. */
     private var saving: SaveAttempt? = null
+
+    /** The making of the file again, while [SaveState.Recreating], if it is being made. Main thread only. */
+    private var recreating: Remaking? = null
 
     /**
      * The last save, if whether the file holds it is unknown (see [leftUnconfirmed]), until a later save begins or the file is
@@ -639,10 +652,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     // Whether the notice is one [announce] gave, which the next change to the text clears.
     private var announced = false
 
-    /** Says [message] in the line under the name, as when Copy refuses a selection. */
-    fun refuse(message: String) {
+    /**
+     * Says [message] in the line under the name, as when Copy refuses a selection, until [clearNotice]; [wholeLine] leaves out the
+     * line count.
+     */
+    fun refuse(message: String, wholeLine: Boolean = false) {
         notice = message
-        noticeTakesLine = false
+        noticeTakesLine = wholeLine
         announced = false
     }
 
@@ -820,10 +836,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /**
      * Asks for the file's name and stamp on the document's file thread, for a document that opened without its file, as one whose
      * journal records a copy or a save does. Until then it goes by the name the recent files remember, or a stand-in from its key; a
-     * name that differs is shown from then on, and [onRenamed] hears of it. A change to the file is found as on returning to the
-     * foreground ([checkForChanges]). A provider that fails to answer, or answers nothing, changes nothing.
+     * name that differs is shown from then on, and [onDescribed] hears of it, as it does of the folder a file in OneDrive is in. A
+     * change to the file is found as on returning to the foreground ([checkForChanges]). A provider that fails to answer, or
+     * answers nothing, changes nothing.
      */
-    internal fun describeFile(onRenamed: () -> Unit) {
+    internal fun describeFile(onDescribed: () -> Unit) {
         fileThread.execute {
             try {
                 file.describe()
@@ -834,9 +851,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             }
             val described = file.name
             host.main.post {
-                if (released || described == name) return@post
+                if (released || (described == name && file !is OneDriveFile)) return@post
                 name = described
-                onRenamed()
+                onDescribed()
             }
         }
         checkForChanges()
@@ -1183,7 +1200,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * Keep theirs, which sets the edits aside, or Cancel, but not Keep mine ([canKeepMine]).
      */
     fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
-        if (saving != null || released || isReloading) return
+        if (saving != null || recreating != null || released || isReloading) return
         // A file in OneDrive that stopped arriving is not whole, which the line under the name says.
         if (arrivalStopped != null) return
         if (changedOnDisk) {
@@ -1252,9 +1269,19 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * finishes.
      */
     fun cancelSave() {
+        recreating?.let { making ->
+            if (making.committed) return
+            recreating = null
+            making.cancel()
+            val waited = formatWait(SystemClock.elapsedRealtime() - making.since)
+            runeLog("cancelled making $name again after $waited")
+            saveState = SaveState.Failed("Save cancelled after $waited. Edits kept.")
+            return
+        }
         val attempt = saving
         if (attempt == null) {
-            if (saveState is SaveState.Conflict || saveState is SaveState.Unchecked || saveState is SaveState.Failed) saveState = SaveState.Idle
+            val asking = saveState is SaveState.Conflict || saveState is SaveState.Unchecked || saveState is SaveState.Deleted
+            if (asking || saveState is SaveState.Failed) saveState = SaveState.Idle
             return
         }
         val reached = attempt.cancel()
@@ -1397,6 +1424,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 saveState = SaveState.Conflict
             }
 
+            // Saving in the file's folder makes it again ([beginRecreate]).
+            e is FileDeletedException -> {
+                saving = null
+                saveState = SaveState.Deleted
+            }
+
             e is CannotSaveException -> {
                 saving = null
                 saveState = SaveState.Failed(e.message.orEmpty())
@@ -1411,6 +1444,43 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
             else -> leftIncomplete("Could not write ${file.name}, which may be incomplete: ${e.message}")
         }
+    }
+
+    /**
+     * Begins making the file again, once saving found it deleted from OneDrive ([SaveState.Deleted]), and returns whether it began,
+     * as it does unless the document is saving, making the file already, reloading, or closed. Until [commitRecreate] or
+     * [endRecreate], [saveState] is [SaveState.Recreating], the document takes edits but no save, and cannot be closed, and Cancel
+     * calls [cancel] and says the save was cancelled.
+     */
+    internal fun beginRecreate(cancel: () -> Unit): Boolean {
+        if (saving != null || recreating != null || released || isReloading) return false
+        val making = Remaking(SystemClock.elapsedRealtime(), cancel)
+        recreating = making
+        clearNotice()
+        saveState = SaveState.Recreating(making.since)
+        return true
+    }
+
+    /**
+     * Returns whether the file [beginRecreate] began to make is still wanted, as it is unless Cancel stopped it, and if it is, keeps
+     * Cancel from stopping it, as once it is made and the document moves to it.
+     */
+    internal fun commitRecreate(): Boolean {
+        val making = recreating ?: return false
+        making.committed = true
+        saveState = SaveState.Recreating(making.since, cancellable = false)
+        return true
+    }
+
+    /**
+     * Ends the making of the file without the document moving to it, and says [message], if any: in [saveState], as a failed save
+     * does, or with [wholeLine], in the line under the name in place of the line count, until the text is next edited.
+     */
+    internal fun endRecreate(message: String?, wholeLine: Boolean = false) {
+        recreating = null
+        if (saveState !is SaveState.Recreating) return
+        saveState = if (message != null && !wholeLine) SaveState.Failed(message) else SaveState.Idle
+        if (message != null && wholeLine) announce(message, wholeLine = true)
     }
 
     /** Records that the file holds the version [save] saved, with its [stamp] if that is known. */
@@ -1693,12 +1763,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Whether [Documents.move] can move the document to another key. Not while it saves or reloads, since either may already have
-     * closed or replaced it; nor while it holds only part of a file in OneDrive, or still reads a download, since a download is
+     * closed or replaced it, though it can while the file it is to move to is made ([beginRecreate]); nor while it holds only part of a file in OneDrive, or still reads a download, since a download is
      * written into the journal's directory; nor once it has stopped reading its file; nor for text recovered from a kept journal,
      * whose key is a file of Rune's own.
      */
     val canMove: Boolean
-        get() = !released && !isSaving && !isReloading && !isPartial && !changedOnDisk && !(readsFile && download != null) && !host.isPrivate(key)
+        get() = !released && saving == null && !isReloading && !isPartial && !changedOnDisk && !(readsFile && download != null) && !host.isPrivate(key)
 
     /**
      * Stops the document taking edits, saves, and journal records while [Documents.move] moves it, as a reload does once it can no
@@ -1721,11 +1791,14 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Takes on what [moved], the document this one replaces under another key, knew of its file that its journal does not record:
-     * the stamp, which a rename can change, and whether the file has changed since. [at] is where its editor was.
+     * the stamp, which a rename can change, and whether the file has changed since, unless the journal was [restamped] as it moved,
+     * for a file other than the one [moved] knew. [at] is where its editor was.
      */
-    internal fun takeOver(moved: OpenDocument, at: EditorPosition) {
-        stamp = moved.stamp
-        if (moved.fileChanged) fileChanged = true
+    internal fun takeOver(moved: OpenDocument, at: EditorPosition, restamped: Boolean = false) {
+        if (!restamped) {
+            stamp = moved.stamp
+            if (moved.fileChanged) fileChanged = true
+        }
         position = at
     }
 
@@ -1916,6 +1989,14 @@ private class SaveAttempt(
         signal.cancel()
         return synchronized(this) { stage }
     }
+}
+
+/**
+ * The making again of a file deleted from OneDrive ([OpenDocument.beginRecreate]), from [since], in [SystemClock.elapsedRealtime]
+ * milliseconds, which [cancel] stops until it is [committed].
+ */
+private class Remaking(val since: Long, val cancel: () -> Unit) {
+    var committed = false
 }
 
 /**

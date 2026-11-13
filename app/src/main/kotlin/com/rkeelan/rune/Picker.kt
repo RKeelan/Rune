@@ -88,6 +88,9 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     /** Renames files in OneDrive, here and in the editor. */
     val renamer = Renamer(opener.documents, account)
 
+    /** Saves a document whose file has been deleted from OneDrive in the folder the file was in, for the editor. */
+    val recreator = Recreator(opener.documents, account)
+
     /** What the line under [screen]'s title says in place of its usual line, if anything. */
     fun messageFor(screen: Screen): String? = message?.takeIf { it.first == screen }?.second
 

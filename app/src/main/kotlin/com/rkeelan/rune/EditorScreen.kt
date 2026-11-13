@@ -53,6 +53,11 @@ import java.text.NumberFormat
  * Rename in the bar's menu, given [onRename], as it is for a file in OneDrive, puts a field filled with the file's name in place of
  * the bar, with Rename, which calls [onRename] with the name wanted and what to do once it is renamed or refused. A refusal is said
  * in the line under the name, and the field stays. Back closes the field.
+ *
+ * A save that finds the file deleted from OneDrive puts "Deleted from OneDrive" in place of the bar, with Cancel and, given
+ * [onSaveIn], Save in and the folder the file was in, which [saveInFolder] names if it is known, which calls [onSaveIn] with the
+ * file's name. A folder that holds that name
+ * already opens the same field, with Save, which calls [onSaveIn] with the name wanted.
  */
 @Composable
 fun EditorScreen(
@@ -67,6 +72,8 @@ fun EditorScreen(
     onReloadSettingAside: (Long?) -> Unit = {},
     onCancelReload: () -> Unit = {},
     onRename: ((String, (Renamer.Outcome) -> Unit) -> Unit)? = null,
+    onSaveIn: ((String, (Recreator.Outcome) -> Unit) -> Unit)? = null,
+    saveInFolder: () -> String? = { null },
 ) {
     val interactions = LocalInteractions.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
@@ -83,10 +90,42 @@ fun EditorScreen(
     var renaming by remember(document) { mutableStateOf(false) }
     var renameBusy by remember(document) { mutableStateOf(false) }
     var renameRefused by remember(document) { mutableStateOf(false) }
+
+    // Whether the field names the file to save in place of one deleted from OneDrive, rather than renaming the file.
+    var savingAs by remember(document) { mutableStateOf(false) }
     fun stopRenaming() {
         renaming = false
+        savingAs = false
         if (renameRefused) document.clearNotice()
         renameRefused = false
+    }
+
+    /** Opens the field for the name to save in place of the file deleted from OneDrive, saying in the line under the name why. */
+    fun askForName(why: String) {
+        document.refuse(why, wholeLine = true)
+        renameRefused = true
+        renaming = true
+        savingAs = true
+    }
+
+    /** Hears what saving in the folder came to, from the bar or the field. */
+    fun savedIn(outcome: Recreator.Outcome) {
+        renameBusy = false
+        when (outcome) {
+            // The document has moved, and the screen shows the moved one, whose field starts closed.
+            Recreator.Outcome.Saving -> stopRenaming()
+
+            is Recreator.Outcome.NameTaken -> askForName(outcome.message)
+
+            is Recreator.Outcome.Refused -> askForName(outcome.message)
+
+            // The line under the name says why, which closing the field leaves.
+            Recreator.Outcome.NotSaved -> {
+                renaming = false
+                savingAs = false
+                renameRefused = false
+            }
+        }
     }
     BackHandler(enabled = renaming, onBack = ::stopRenaming)
     val colours = MaterialTheme.colorScheme
@@ -135,6 +174,7 @@ fun EditorScreen(
         val save = document.saveState
         // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home, and so does a reload.
         val waited = waitedFor((save as? SaveState.Saving)?.since)
+        val remakeWaited = waitedFor((save as? SaveState.Recreating)?.since)
         val reloadWaited = waitedFor(document.reloadingSince)
         val reloading = document.isReloading
         ClothBar(EDITOR_BAR_HEIGHT) {
@@ -159,7 +199,20 @@ fun EditorScreen(
                     onCancel = document::cancelSave,
                 )
 
-                renaming && onRename != null -> Row(
+                // Once the file is made, the document moves to it, which nothing stops.
+                save is SaveState.Recreating && remakeWaited != null && remakeWaited >= OFFER_CANCEL_MILLIS -> SavingBar(
+                    0f,
+                    remakeWaited,
+                    onCancel = if (save.cancellable) document::cancelSave else null,
+                )
+
+                save == SaveState.Deleted -> DeletedBar(
+                    saveInFolder(),
+                    onCancel = document::cancelSave,
+                    onSaveIn = onSaveIn?.let { saveIn -> { saveIn(document.name, ::savedIn) } },
+                )
+
+                renaming && (if (savingAs) onSaveIn != null else onRename != null) -> Row(
                     Modifier.fillMaxSize().padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -168,16 +221,20 @@ fun EditorScreen(
                         initial = document.name,
                         key = document,
                         refused = renameRefused,
-                        action = "Rename",
-                        actionTag = "rename",
-                        enabled = !renameBusy && document.canRename,
+                        action = if (savingAs) "Save" else "Rename",
+                        actionTag = if (savingAs) "save-as" else "rename",
+                        enabled = !renameBusy && if (savingAs) !document.isSaving else document.canRename,
                         onEdited = {
                             if (renameRefused) document.clearNotice()
                             renameRefused = false
                         },
-                        onDone = { name ->
+                        onDone = onDone@{ name ->
                             renameBusy = true
-                            onRename(name) { outcome ->
+                            if (savingAs) {
+                                onSaveIn?.invoke(name, ::savedIn)
+                                return@onDone
+                            }
+                            onRename?.invoke(name) { outcome ->
                                 renameBusy = false
                                 when (outcome) {
                                     Renamer.Outcome.Renamed -> stopRenaming()
@@ -283,7 +340,7 @@ internal fun editorStatus(document: OpenDocument): String {
     val state =
         notice ?: when {
             document.changedOnDisk -> "Changed ${document.file.changedWhere}; Rune has stopped reading it"
-            save is SaveState.Saving -> "Saving…"
+            save is SaveState.Saving || save is SaveState.Recreating -> "Saving…"
             save is SaveState.Failed -> save.message
             document.suspect -> "Edits put back on a changed file"
             document.fileChanged -> changedMessage(document)
@@ -315,7 +372,7 @@ internal fun conflictMessage(document: OpenDocument): String = if (document.arri
  */
 internal fun canSave(document: OpenDocument): Boolean {
     val save = document.saveState
-    return save !is SaveState.Saving && (document.dirty || save is SaveState.Failed) && document.arrivalStopped == null
+    return !document.isSaving && (document.dirty || save is SaveState.Failed) && document.arrivalStopped == null
 }
 
 /**
@@ -505,6 +562,27 @@ internal fun ConflictBar(message: String, onCancel: () -> Unit, onKeepMine: (() 
     }
 }
 
+/**
+ * In place of the bar when saving found the file deleted from OneDrive: Cancel, and Save in [folderName], the folder the file was
+ * in, unless [onSaveIn] is null, or the folder is not known, which the bar then says. A long folder name is cut short, so that the
+ * buttons keep their room.
+ */
+@Composable
+internal fun DeletedBar(folderName: String?, onCancel: () -> Unit, onSaveIn: (() -> Unit)?) {
+    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val message = if (folderName == null) "Deleted from OneDrive; its folder is unknown" else "Deleted from OneDrive"
+        BarText(message, Modifier.weight(1f).testTag("deleted"), lines = 2)
+        BarTextButton("Cancel", onCancel, Modifier.focusProperties { canFocus = false }.testTag("cancel-deleted"))
+        if (onSaveIn != null && folderName != null) {
+            val shown = if (folderName.length <= FOLDER_NAME_SHOWN) folderName else folderName.take(FOLDER_NAME_SHOWN - 1) + "…"
+            BarTextButton("Save in $shown", onSaveIn, Modifier.focusProperties { canFocus = false }.testTag("save-in"))
+        }
+    }
+}
+
+/** The most characters of a folder's name that Save in shows. */
+private const val FOLDER_NAME_SHOWN = 14
+
 /** In place of the bar while a reload has waited on the file's provider for more than a second: how long, and Cancel. */
 @Composable
 internal fun ReloadingBar(waited: Long, onCancel: () -> Unit) {
@@ -515,16 +593,18 @@ internal fun ReloadingBar(waited: Long, onCancel: () -> Unit) {
 }
 
 /**
- * In place of the bar while a save is slow: how long it has [waited], how far it has got, and Cancel, which never takes focus, so
- * that tapping it never closes the keyboard.
+ * In place of the bar while a save is slow: how long it has [waited], how far it has got, and Cancel, unless [onCancel] is null,
+ * which never takes focus, so that tapping it never closes the keyboard.
  */
 @Composable
-internal fun SavingBar(fraction: Float, waited: Long, onCancel: () -> Unit) {
+internal fun SavingBar(fraction: Float, waited: Long, onCancel: (() -> Unit)?) {
     Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             BarText("Saving… ${formatWait(waited)}", Modifier.testTag("saving"))
             SaveProgress(fraction, Modifier.padding(top = 8.dp))
         }
-        BarTextButton("Cancel", onCancel, Modifier.padding(start = 8.dp).focusProperties { canFocus = false }.testTag("cancel-save"))
+        if (onCancel != null) {
+            BarTextButton("Cancel", onCancel, Modifier.padding(start = 8.dp).focusProperties { canFocus = false }.testTag("cancel-save"))
+        }
     }
 }

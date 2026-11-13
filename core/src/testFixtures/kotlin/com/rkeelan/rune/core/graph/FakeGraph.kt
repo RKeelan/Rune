@@ -51,11 +51,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * personal OneDrive does, it refuses a session whose item gives `fileSize`, with 400 `invalidRequest` and no inner code, though
  * Graph's documentation offers `fileSize` for personal accounts alone, and it answers an `If-Match` that no longer matches with
  * 412 `notAllowed`. A `PATCH` of an item that gives its `name` renames it, which changes its `eTag`, and its `cTag` only
- * if [renameChangesCTag].
+ * if [renameChangesCTag]. A `PUT` of a file's content by its folder's ID and its name creates it, or with `conflictBehavior=fail`
+ * answers 409 `nameAlreadyExists` for a name the folder holds, whatever its case, and 404 `itemNotFound` for a folder deleted
+ * ([delete]), as Graph's documentation says.
  *
  * So that a fake the emulator reaches can be changed from the PC, as another device might change the drive, a `POST` to
  * `/fake/write?path=<path>` replaces the content of the file at that path from the root, such as `Notes/Log.md`, with the
- * request's body, `/fake/delete?path=<path>` deletes it, and `/fake/answer-delay?millis=<n>` sets [answerDelayMillis].
+ * request's body, `/fake/delete?path=<path>` deletes it, or a folder with what it holds, and `/fake/answer-delay?millis=<n>` sets
+ * [answerDelayMillis].
  *
  * A test can make the next requests that match fail, stall, or lose their answer (see [Fault] and [fail]), and reads what was
  * asked of it in [requests]. Its tokens are labels such as `access-1`, not credentials.
@@ -197,7 +200,7 @@ class FakeGraph(
     class Item(
         val id: String,
         var name: String,
-        val parentId: String?,
+        var parentId: String?,
         val isFolder: Boolean,
         var content: ByteArray,
         var version: Int,
@@ -279,8 +282,30 @@ class FakeGraph(
         }
     }
 
+    /** Moves the item into the folder [to], as another device might, which keeps its ID and its `cTag`. */
+    fun move(id: String, to: String) {
+        synchronized(lock) {
+            items.getValue(id).apply {
+                parentId = to
+                modified = tick()
+            }
+        }
+    }
+
+    /**
+     * Deletes the item, and for a folder everything in it, as deleting it in OneDrive moves it to the recycle bin, after which
+     * Graph answers 404 `itemNotFound` to any request that names it or anything in it by ID: a fetch, a listing, an upload
+     * session, or a file created in it.
+     */
     fun delete(id: String) {
-        synchronized(lock) { items.remove(id) }
+        synchronized(lock) {
+            val doomed = ArrayDeque(listOf(id))
+            while (doomed.isNotEmpty()) {
+                val next = doomed.removeFirst()
+                items.remove(next)
+                items.values.filter { it.parentId == next }.mapTo(doomed) { it.id }
+            }
+        }
     }
 
     /** The item at [path], its names from the root separated by `/`, such as `Notes/Log.md`, or the root for an empty path. */
@@ -475,9 +500,14 @@ class FakeGraph(
 
             "/fake/answer-delay" -> answerDelayMillis = request.query["millis"]?.toLongOrNull()?.takeIf { it >= 0 } ?: return bad
 
-            "/fake/write", "/fake/delete" -> {
+            "/fake/write" -> {
                 val item = request.query["path"]?.let(::itemAt)?.takeIf { !it.isFolder } ?: return Answer(404, graphError("itemNotFound"))
-                if (request.path == "/fake/write") write(item.id, request.body) else delete(item.id)
+                write(item.id, request.body)
+            }
+
+            "/fake/delete" -> {
+                val item = request.query["path"]?.let(::itemAt)?.takeIf { it.id != rootId } ?: return Answer(404, graphError("itemNotFound"))
+                delete(item.id)
             }
 
             else -> return Answer(404, graphError("itemNotFound"))

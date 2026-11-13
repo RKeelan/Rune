@@ -357,6 +357,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             restored.removeAll { it.key == file.key }
             // Text recovered from a kept journal is reached through the journal, not among the recent files.
             if (!host.isPrivate(file.key)) recents.opened(file)
+            followFolder(file)
             keptFor(file.key)?.document = document
             document.keptDirectory?.let { kept.add(0, KeptJournal(it, file.name)) }
             document.startIndex()
@@ -920,8 +921,18 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      *
      * A move that fails in step 3 leaves the journal under the key it had, and the document replayed from it there. The app being
      * killed at any point leaves one journal, under one key or the other (see [DocumentHost.findJournals]).
+     *
+     * [stamp], if given, is the stamp of [to]'s file, which is not the file the document recorded, as for a file made in place of
+     * one deleted. The journal records it as it moves ([Journal.move]), and the moved document takes it, rather than the stamp the
+     * document had, so that its next save matches the new file's tag, whenever the app is killed.
      */
-    fun move(document: OpenDocument, to: DocumentFile, onFailed: (String) -> Unit = {}, onMoved: (OpenDocument) -> Unit = {}): Boolean {
+    fun move(
+        document: OpenDocument,
+        to: DocumentFile,
+        stamp: FileStamp? = null,
+        onFailed: (String) -> Unit = {},
+        onMoved: (OpenDocument) -> Unit = {},
+    ): Boolean {
         val from = document.key
         val key = to.key
         val inUse =
@@ -931,7 +942,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             runeLog("${document.name} was not moved to $key, since it cannot be moved now or the key is in use")
             return false
         }
-        val attempt = Moving(document, to, onMoved, onFailed)
+        val attempt = Moving(document, to, stamp, onMoved, onFailed)
         moves[from] = attempt
         moves[key] = attempt
         document.beginMove()
@@ -998,16 +1009,17 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 if (Journal.exists(to.toPath())) throw IOException("${attempt.to.name} already has a journal")
                 // A directory without a journal holds nothing a later open would keep.
                 if (to.exists() && !to.deleteRecursively()) throw IOException("could not clear $to")
-                Journal.move(from.toPath(), to.toPath(), attempt.to.key)
+                Journal.move(from.toPath(), to.toPath(), attempt.to.key, attempt.stamp)
                 null
             } catch (e: Exception) {
                 e
             }
-        val moved = failure == null || settleMove(from, to, attempt.to.key, document.key)
+        val moved = failure == null || settleMove(from, to, attempt.to.key, document.key, unstamp = attempt.stamp != null)
         val reopened = if (moved) attempt.to else document.file
+        val restamped = moved && attempt.stamp != null
         val fresh =
             try {
-                OpenDocument(reopened, host, file, document.recordedStamp)
+                OpenDocument(reopened, host, file, if (restamped) attempt.stamp else document.recordedStamp)
             } catch (e: IOException) {
                 // Anything else ends the move as [releaseForMove] ends it.
                 runeLog("could not open ${reopened.key} again after moving its journal: $e")
@@ -1025,7 +1037,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             host.main.post { relocateFailed(attempt, reopened.key, e) }
             return
         }
-        host.main.post { relocated(attempt, fresh, at, failure.takeUnless { moved }) }
+        host.main.post { relocated(attempt, fresh, at, failure.takeUnless { moved }, restamped) }
     }
 
     /** The key whose directory holds [attempt]'s journal now: the one it moves to once the journal is there, or else the one it had. */
@@ -1036,9 +1048,10 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     /**
      * After [Journal.move] from [from] to [to] failed: deletes what it left, puts the journal back under [old], the key it had, if
-     * its log already names [key], and returns whether the journal is under [key] after all, as when only the last force failed.
+     * its log already names [key], without the stamp the move recorded if [unstamp], and returns whether the journal is under [key]
+     * after all, as when only the last force failed.
      */
-    private fun settleMove(from: File, to: File, key: String, old: String): Boolean {
+    private fun settleMove(from: File, to: File, key: String, old: String, unstamp: Boolean): Boolean {
         if (!Journal.exists(from.toPath())) return Journal.exists(to.toPath()) && runCatching { Journal.peek(to.toPath()).uri }.getOrNull() == key
         try {
             Files.deleteIfExists(from.toPath().resolve(Journal.MOVED_LOG))
@@ -1055,7 +1068,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             runeLog("could not finish moving the journal in $from to $to: $e")
         }
         try {
-            Journal.writeMoved(from.toPath(), old)
+            Journal.writeMoved(from.toPath(), old, unstamp = unstamp)
             Journal.replaceWithMoved(from.toPath())
         } catch (e: Exception) {
             runeLog("could not put the journal in $from back under $old: $e")
@@ -1064,7 +1077,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     }
 
     /** Step 4 of [move], on the main thread: puts [fresh] in the document's place, under its new key unless [failure] kept it from it. */
-    private fun relocated(attempt: Moving, fresh: OpenDocument, at: EditorPosition, failure: Exception?) {
+    private fun relocated(attempt: Moving, fresh: OpenDocument, at: EditorPosition, failure: Exception?, restamped: Boolean) {
         val document = attempt.document
         val from = document.key
         moves.remove(from)
@@ -1076,9 +1089,10 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             host.opens.execute { fresh.abandon() }
             return
         }
-        fresh.takeOver(document, at)
+        fresh.takeOver(document, at, restamped)
         open[index] = fresh
         if (fresh.key != from) rekeyed(from, attempt.to)
+        followFolder(fresh.file)
         fresh.keptDirectory?.let { kept.add(0, KeptJournal(it, fresh.name)) }
         fresh.recoveryFailure?.let { error = it }
         fresh.startIndex()
@@ -1092,6 +1106,11 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
         runeLog("moved ${document.name} from $from to ${fresh.key}")
         attempt.onMoved(fresh)
+    }
+
+    /** Has the recent files follow the folder Graph gives for [file], if it is in OneDrive, so that they keep the one saving needs. */
+    private fun followFolder(file: DocumentFile) {
+        (file as? OneDriveFile)?.onParentChanged = { changed -> host.main.post { recents.renamed(changed) } }
     }
 
     /** Has the recent files and the screens follow the file [from] named to [to], whose key its journal now has. */
@@ -1220,8 +1239,14 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         var committed = false
     }
 
-    /** A move of [document] to [to] ([move]), with whom to tell how it ended. */
-    private class Moving(val document: OpenDocument, val to: DocumentFile, val onMoved: (OpenDocument) -> Unit, val onFailed: (String) -> Unit)
+    /** A move of [document] to [to] ([move]), with the stamp of [to]'s file if it is to be recorded, and whom to tell how it ended. */
+    private class Moving(
+        val document: OpenDocument,
+        val to: DocumentFile,
+        val stamp: FileStamp?,
+        val onMoved: (OpenDocument) -> Unit,
+        val onFailed: (String) -> Unit,
+    )
 
     /** The journals earlier processes left, and those they kept. */
     private class Found(val journals: List<FoundJournal>, val kept: List<FoundJournal>)

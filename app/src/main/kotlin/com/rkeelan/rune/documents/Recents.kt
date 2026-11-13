@@ -18,12 +18,35 @@ import java.util.concurrent.Executor
 /**
  * A file opened before: its [key] (see [DocumentFile.key]), [name], and [location], and when it was last opened. A file in OneDrive
  * also has its drive's ID and its own, [driveId] and [itemId], as Graph gave them, which Graph's requests use, since its key holds
- * them only in lower case.
+ * them only in lower case, and those of the folder it was last known to be in, [parentDriveId] and [parentId], if that is known,
+ * where saving makes the file again once it has been deleted.
  */
 @Serializable
-data class RecentFile(val key: String, val name: String, val location: String, val openedAt: Long, val driveId: String? = null, val itemId: String? = null) {
+data class RecentFile(
+    val key: String,
+    val name: String,
+    val location: String,
+    val openedAt: Long,
+    val driveId: String? = null,
+    val itemId: String? = null,
+    val parentDriveId: String? = null,
+    val parentId: String? = null,
+) {
     /** The file in OneDrive this names, by its IDs as Graph gave them, if it is one. */
     val ref: ItemRef? get() = if (driveId != null && itemId != null) ItemRef(driveId, itemId) else null
+
+    /** The folder in OneDrive the file was last known to be in, by its IDs as Graph gave them, if that is known. */
+    val parent: ItemRef? get() = if (parentDriveId != null && parentId != null) ItemRef(parentDriveId, parentId) else null
+
+    companion object {
+        /** [document] as a recent file, opened at [openedAt]. */
+        fun of(document: DocumentFile, openedAt: Long): RecentFile {
+            val onedrive = document as? OneDriveFile
+            val ref = onedrive?.ref
+            val parent = onedrive?.parent
+            return RecentFile(document.key, document.name, document.location, openedAt, ref?.driveId, ref?.itemId, parent?.driveId, parent?.itemId)
+        }
+    }
 }
 
 /**
@@ -37,13 +60,14 @@ class Recents(private val file: File, private val writer: Executor, private val 
 
     /** Records that [document] was opened at [now], moving it to the top. */
     fun opened(document: DocumentFile, now: Long = System.currentTimeMillis()) {
-        val ref = (document as? OneDriveFile)?.ref
-        val entry = RecentFile(document.key, document.name, document.location, now, ref?.driveId, ref?.itemId)
-        update(listOf(entry) + files.filter { it.key != document.key })
+        update(listOf(RecentFile.of(document, now)) + files.filter { it.key != document.key })
     }
 
-    /** Records [document]'s name as it now is, as when its provider has been asked for it, without moving it. */
-    fun renamed(document: DocumentFile) = renamed(document.key, document.name)
+    /**
+     * Records [document]'s name as it now is, and for a file in OneDrive the folder it is in, as when its provider has been asked
+     * for them, without moving it.
+     */
+    fun renamed(document: DocumentFile) = update(files.map { if (it.key == document.key) RecentFile.of(document, it.openedAt).withParentOf(it) else it })
 
     /** Records that the file [key] names is now called [name], without moving it. */
     fun renamed(key: String, name: String) = update(files.map { if (it.key == key) it.copy(name = name) else it })
@@ -53,12 +77,7 @@ class Recents(private val file: File, private val writer: Executor, private val 
      * document has been moved to it. An entry already under [document]'s key is dropped.
      */
     fun moved(from: String, document: DocumentFile) {
-        val ref = (document as? OneDriveFile)?.ref
-        update(
-            files.filter { it.key != document.key }.map {
-                if (it.key == from) RecentFile(document.key, document.name, document.location, it.openedAt, ref?.driveId, ref?.itemId) else it
-            },
-        )
+        update(files.filter { it.key != document.key }.map { if (it.key == from) RecentFile.of(document, it.openedAt) else it })
     }
 
     /** Forgets [key], as for a file that can no longer be opened. */
@@ -71,6 +90,10 @@ class Recents(private val file: File, private val writer: Executor, private val 
     }
 
     private companion object {
+        /** This, with [before]'s folder if this knows none. */
+        fun RecentFile.withParentOf(before: RecentFile): RecentFile =
+            if (parent == null && before.parent != null) copy(parentDriveId = before.parentDriveId, parentId = before.parentId) else this
+
         val json = Json { ignoreUnknownKeys = true }
 
         fun read(file: File): List<RecentFile> = try {

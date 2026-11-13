@@ -110,6 +110,64 @@ class JournalMoveTest {
     }
 
     @Test
+    fun aMoveWithAStampRecordsItAfterTheLastWholeRecordAndChangesNothingElse() {
+        val document = open("hello world\n")
+        adoptCopy(document)
+        edit(document, 5, 0, " big")
+        close(document)
+        // A record cut short, as a crash part way through a flush leaves, which the stamp must not follow.
+        Files.write(directory.resolve("log"), byteArrayOf(0, 0, 0, 40, 2, 1), java.nio.file.StandardOpenOption.APPEND)
+
+        Journal.move(directory, moved, "onedrive:drive/made", FileStamp(0, 1_000, "made-tag"))
+        assertEquals("the head keeps the stamp the document was opened with", identity(file).copy(uri = "onedrive:drive/made"), Journal.peek(moved))
+        assertTrue(Journal.isModified(moved))
+        assertFalse(Journal.readsFile(moved))
+        val recovered = recoverWithoutFile(moved)
+        assertEquals(OriginalIdentity("onedrive:drive/made", 0, 1_000, "made-tag"), recovered.journal!!.identity)
+        assertFalse(recovered.suspect)
+        // The file made holds none of the versions, not even the one the old file held.
+        checkUndo(recovered, listOf("hello big world\n" to true, "hello world\n" to true))
+    }
+
+    @Test
+    fun aJournalWithAStampCountsAsModifiedEvenAtTheVersionLastSaved() {
+        val document = open("hello world\n")
+        adoptCopy(document)
+        edit(document, 5, 0, " big")
+        val save = document.beginSave()
+        assertTrue(save.write())
+        document.finishSave(save)
+        document.journal!!.flush()
+        document.markSaved(save, identity(file).copy(size = 16, tag = "tag-2"))
+        edit(document, 0, 0, "Oh, ")
+        assertTrue(document.undo(0) != null)
+        assertFalse(document.isModified)
+        close(document)
+
+        Journal.move(directory, moved, "onedrive:drive/made", FileStamp(0, 1_000, "made-tag"))
+        assertTrue(Journal.isModified(moved))
+        val recovered = recoverWithoutFile(moved)
+        assertEquals("hello big world\n", text(recovered))
+        assertTrue(recovered.isModified)
+    }
+
+    @Test
+    fun aMovePutBackWithoutItsStampLeavesTheStampTheJournalHad() {
+        val document = open("hello world\n")
+        adoptCopy(document)
+        edit(document, 5, 0, " big")
+        close(document)
+        Journal.writeMoved(directory, "onedrive:drive/made", FileStamp(0, 1_000, "made-tag"))
+        Journal.replaceWithMoved(directory)
+
+        Journal.writeMoved(directory, "content://old/user.txt", unstamp = true)
+        Journal.replaceWithMoved(directory)
+        val recovered = recoverWithoutFile(directory)
+        assertEquals(identity(file), recovered.journal!!.identity)
+        checkUndo(recovered, listOf("hello big world\n" to true, "hello world\n" to false))
+    }
+
+    @Test
     fun aMovedJournalThatReadsItsFileReplaysOntoItAndKeepsRecordingUnderTheNewKey() {
         val document = open("hello world\n")
         edit(document, 5, 0, " big")

@@ -31,14 +31,16 @@ import kotlin.concurrent.thread
  * A file in OneDrive, which [ref] names with its IDs as Graph gave them, reached through Microsoft Graph with the client [graph]
  * gives when it is asked, which follows the dev flavour's debug receiver when it points the sign-in elsewhere. Its key is
  * `onedrive:<driveId>/<itemId>` (see [OneDriveKey]). It goes by [lastName], the name it was listed or last known by, until opening
- * it or [describe] gives the name it has now. [location] is the way to its folder, such as "OneDrive › Notes".
+ * it or [describe] gives the name it has now. [location] is the way to its folder, such as "OneDrive › Notes", and [parent] is that
+ * folder, as the picker or the recent files know it, until Graph gives the folder it is in now.
  *
  * Opening it downloads it, on a thread of its own, into its journal's directory, which [directoryFor] gives for its key, and
  * returns a [OneDriveDownload], which reads the download as it arrives. Once the download is whole, the document makes it its
  * original, as it does a copy made on opening. The download needs room for the whole file, which [freeSpace] says whether there is.
  *
  * Saving uploads the file whole, with `If-Match` on the `cTag` the document recorded, so that OneDrive itself refuses to replace a
- * file changed since (see [write]). Only Keep mine uploads without it.
+ * file changed since (see [write]). Only Keep mine uploads without it. A file deleted from OneDrive refuses the save with
+ * [FileDeletedException].
  */
 class OneDriveFile(
     val ref: ItemRef,
@@ -46,6 +48,9 @@ class OneDriveFile(
     override val location: String,
     private val graph: () -> GraphClient,
     private val directoryFor: (String) -> File,
+    private val lastParent: ItemRef? = null,
+    /** Whether [location] is known, rather than a stand-in, as for a file reached by its key alone. */
+    private val knownLocation: Boolean = true,
     private val freeSpace: (File) -> Long = File::getUsableSpace,
 ) : DocumentFile {
     override val key: String = ref.key
@@ -53,6 +58,52 @@ class OneDriveFile(
     // The name Graph last gave, once an open or [describe] has asked.
     @Volatile
     private var currentName: String? = null
+
+    // The folder Graph last gave, once a call has given one.
+    @Volatile
+    private var currentParent: ItemRef? = null
+
+    // The folder [location] is the way to, if known: the one last known, or else the first Graph gives.
+    @Volatile
+    private var locationParent: ItemRef? = lastParent
+
+    /** The folder the file is in, as Graph last gave it, or as it was last known, if it is known. */
+    val parent: ItemRef? get() = currentParent ?: lastParent
+
+    /**
+     * Whether [location] is the way to the folder the file is in, as far as Rune knows: it is no stand-in, and Graph has given no
+     * folder other than the one it was the way to, as it would for a file moved on another device.
+     */
+    val locationIsCurrent: Boolean
+        get() {
+            if (!knownLocation) return false
+            val now = parent ?: return true
+            return locationParent.let { it == null || it.key == now.key }
+        }
+
+    /**
+     * The name of the folder the file was in, as Graph gave it once a save found the file deleted ("OneDrive" for the root), or
+     * null if that was not learned.
+     */
+    @Volatile
+    var deletedFrom: String? = null
+        private set
+
+    /** Hears, on any thread, that Graph gave a folder other than the one known, so that the recent files can follow it. */
+    @Volatile
+    var onParentChanged: ((OneDriveFile) -> Unit)? = null
+
+    /** Records that Graph gave [found] as the folder the file is in. */
+    private fun foundIn(found: ItemRef?) {
+        found ?: return
+        if (locationParent == null && knownLocation) locationParent = found
+        if (parent?.key == found.key) {
+            currentParent = found
+            return
+        }
+        currentParent = found
+        onParentChanged?.invoke(this)
+    }
 
     override val name: String get() = currentName ?: lastName ?: STAND_IN_NAME
 
@@ -78,8 +129,13 @@ class OneDriveFile(
     override fun describe(cancel: CancellationSignal?) {
         if (currentName != null) return
         when (val result = call(cancel) { graph().item(ref, it) }) {
-            is GraphResult.Success -> currentName = result.value.name
+            is GraphResult.Success -> {
+                currentName = result.value.name
+                foundIn(result.value.parent)
+            }
+
             GraphResult.Cancelled -> throw OperationCanceledException()
+
             else -> Unit
         }
     }
@@ -90,10 +146,22 @@ class OneDriveFile(
     }
 
     override fun stamp(cancel: CancellationSignal?): FileStamp? = when (val result = call(cancel) { graph().item(ref, it) }) {
-        is GraphResult.Success -> result.value.stamp
+        is GraphResult.Success -> {
+            foundIn(result.value.parent)
+            result.value.stamp
+        }
+
         GraphResult.Cancelled -> throw OperationCanceledException()
+
         else -> null
     }
+
+    /**
+     * The file [item], which Rune made in place of this one once it was deleted from OneDrive, in the folder [folderLocation] gives
+     * the way to: reached through the same Graph, with its journal kept the same way.
+     */
+    fun madeAs(item: GraphItem, folderLocation: String = location): OneDriveFile =
+        OneDriveFile(item.ref, item.name, folderLocation, graph, directoryFor, item.parent ?: parent, freeSpace = freeSpace)
 
     /**
      * Starts downloading the file, and returns once Graph has given its size, before any of its bytes arrive. Cancelling [cancel]
@@ -156,6 +224,7 @@ class OneDriveFile(
                 throw e.cause ?: e
             }
         currentName = source.name
+        foundIn(source.parent)
         return OneDriveDownload(source, into, cancellation, finished)
     }
 
@@ -223,6 +292,7 @@ class OneDriveFile(
         cancel.setOnCancelListener(cancellation::cancel)
         // This write's own, once it has gone on to send what completes the file.
         var gone: Sent? = null
+        deletedFrom = null
         try {
             val graph = graph()
             val ifMatch = if (overwrite) null else tagToMatch(graph, recorded, cancellation)
@@ -254,10 +324,14 @@ class OneDriveFile(
             if (mine != null && result !is GraphResult.Unconfirmed && sent === mine) sent = null
             if (result is GraphResult.Success) {
                 currentName = result.value.name
+                foundIn(result.value.parent)
                 return result.value.stamp
             }
             throw saveFailure(result)
         } catch (e: OperationCanceledException) {
+            throw e
+        } catch (e: FileDeletedException) {
+            deletedFrom = folderName(cancellation)
             throw e
         } catch (e: FileUnchangedException) {
             throw e
@@ -269,6 +343,24 @@ class OneDriveFile(
             throw if (gone != null) WriteUnconfirmedException(SAVE_UNCONFIRMED) else CannotSaveException(SAVE_FAILED)
         } finally {
             cancel.setOnCancelListener(null)
+        }
+    }
+
+    /**
+     * The name of the folder the file was last in, as Graph gives it now, "OneDrive" for the root, or null if that folder is not
+     * known, is gone too, or cannot be asked for. Throws nothing.
+     */
+    private fun folderName(cancel: Cancellation): String? {
+        val folder = parent ?: return null
+        return try {
+            when (val result = graph().item(folder, cancel)) {
+                is GraphResult.Success -> if (result.value.parent == null) FolderStep.ROOT.name else result.value.name
+                else -> null
+            }
+        } catch (e: Exception) {
+            // Only the class: a message could quote a URL.
+            runeLog("could not ask for the folder of $name: ${e.javaClass.simpleName}")
+            null
         }
     }
 
@@ -322,7 +414,7 @@ class OneDriveFile(
     private fun saveFailure(result: GraphResult<*>): Exception = when (result) {
         GraphResult.Cancelled -> OperationCanceledException()
         GraphResult.PreconditionFailed -> FileChangedException()
-        GraphResult.NotFound -> CannotSaveException(SAVE_GONE)
+        GraphResult.NotFound -> FileDeletedException()
         GraphResult.SignInNeeded -> CannotSaveException(SAVE_SIGN_IN)
         GraphResult.Unconfirmed -> WriteUnconfirmedException(SAVE_UNCONFIRMED)
         is GraphResult.Failed -> CannotSaveException(if (result.offline) SAVE_OFFLINE else SAVE_FAILED)
@@ -372,7 +464,6 @@ class OneDriveFile(
         const val SAVE_SIGN_IN = "Sign in again to save. Edits kept."
         const val SAVE_FAILED = "Couldn't save to OneDrive. Edits kept."
         const val SAVE_UNCONFIRMED = "OneDrive didn't confirm the save. Edits kept."
-        const val SAVE_GONE = "No longer in OneDrive, so not saved. Edits kept."
 
         // Numbers the downloads made in this process, so that each has a file of its own.
         private val downloads = AtomicLong()
@@ -391,7 +482,15 @@ class OneDriveFile(
          */
         fun of(key: String, recent: RecentFile?, graph: () -> GraphClient, directoryFor: (String) -> File): OneDriveFile {
             val ref = recent?.ref ?: requireNotNull(OneDriveKey.refOf(key)) { "$key is not a OneDrive file's key" }
-            return OneDriveFile(ref, recent?.name, recent?.location ?: FolderStep.ROOT.name, graph, directoryFor)
+            return OneDriveFile(
+                ref,
+                recent?.name,
+                recent?.location ?: FolderStep.ROOT.name,
+                graph,
+                directoryFor,
+                recent?.parent,
+                knownLocation = recent != null,
+            )
         }
 
         private fun gone(name: String) = "$name is no longer in OneDrive"
