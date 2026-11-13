@@ -222,13 +222,16 @@ class ScreensTest {
     @Test
     fun `swiping an open document away closes it, and Undo brings it back as it was`() {
         val log = openFile(documents, dir, "Log.md")
-        compose.runOnUiThread { log.document.replace(0, 0, "edit ".toByteArray(), 0) }
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "edit ".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+        }
         show()
 
         compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onAllNodesWithTag("document").assertCountEquals(0)
-        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md and discarded its edits")
         assertTrue("closed, it is a recent file again", documents.recents.files.any { it.key == log.key })
 
         compose.onNodeWithTag("undo").performClick()
