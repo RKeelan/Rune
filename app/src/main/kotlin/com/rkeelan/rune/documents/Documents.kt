@@ -698,7 +698,11 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         host.main.post {
             when {
                 attempt.cancelled -> host.opens.execute { runCatching { raw.close() } }
-                outcome is MergeOutcome.Merged -> host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = outcome) }
+
+                // Edits that overlap the file's changes are asked about, as edits that cannot be put back are.
+                outcome is MergeOutcome.Merged && outcome.overlaps.isEmpty() ->
+                    host.opens.execute { setAside(attempt, raw, stamp, edited = true, merged = outcome) }
+
                 else -> notMerged(attempt, raw, stamp)
             }
         }

@@ -58,8 +58,8 @@ open class JournalException(message: String) : IOException(message)
 /** A journal whose edits do not fit the file they are replayed onto, as when another device has made the file shorter. */
 class EditsDoNotFitException(message: String) : JournalException(message)
 
-/** What a journal's log says of its document (see [Journal.status]). */
-class JournalStatus(val modified: Boolean, val suspect: Boolean)
+/** What a journal's log says of its document (see [Journal.status]): whether it has unsaved edits, is suspect, or has overlaps to settle. */
+class JournalStatus(val modified: Boolean, val suspect: Boolean, val overlaps: Boolean = false)
 
 /**
  * A document's unsaved work, kept in a directory of its own in the app's private storage so that it survives the app being
@@ -163,6 +163,32 @@ class Journal private constructor(
     }
 
     internal fun recordReviewed() = record(REVIEWED) {}
+
+    /** Records the overlaps a merge opened, which the version takes once the [edits] recorded next are made. */
+    internal fun recordOverlaps(edits: Int, table: Overlaps) = record(OVERLAPS) {
+        writeInt(edits)
+        writeInt(table.open.size)
+        for (o in table.open) {
+            writeInt(o.number)
+            writeLong(o.start)
+            writeLong(o.end)
+            writeLong(o.theirsStart)
+            writeLong(o.theirsLength)
+        }
+        writeInt(table.marks.size)
+        for (m in table.marks) {
+            writeByte(m.kind.ordinal)
+            writeLong(m.start)
+            writeLong(m.end)
+        }
+    }
+
+    /** Records the settling of the overlap numbered [number], or of every one ([Overlaps.ALL]), after the edits it made. */
+    internal fun recordSettle(number: Int, choice: Choice, cursorBefore: Long) = record(SETTLE) {
+        writeInt(number)
+        writeByte(choice.ordinal)
+        writeLong(cursorBefore)
+    }
 
     internal fun recordCopy(file: Path, identity: OriginalIdentity) = record(COPY) {
         writeUTF(file.fileName.toString())
@@ -298,6 +324,9 @@ class Journal private constructor(
     /** A record read back from the log. */
     private class Record(val type: Int, val data: DataInputStream)
 
+    /** The overlaps an OVERLAPS record opened, and the number of edits recorded after it that make the version that takes them. */
+    private class Opened(val edits: Int, val table: Overlaps)
+
     companion object {
         private const val MAGIC = 0x52756e654a6e6c31L // "RuneJnl1"
         private const val MAX_RECORD = 1 shl 20
@@ -336,6 +365,13 @@ class Journal private constructor(
         // The file the document is saved to has this identity, and holds none of its versions, as a file made in place of one
         // deleted has once a move ([move]) has brought the journal to its key.
         private const val RESTAMPED = 12
+
+        // A merge opened overlaps, which the version takes once the edits that follow, as many as the record says, are made. A log
+        // that ends before they all are ends before this record.
+        private const val OVERLAPS = 13
+
+        // An overlap, or every one, was settled, after the edits that settled it.
+        private const val SETTLE = 14
 
         /** Whether [directory] holds a journal, which [recover] replays. A journal never flushed holds nothing, and does not count. */
         fun exists(directory: Path): Boolean {
@@ -378,7 +414,8 @@ class Journal private constructor(
                     REVIEWED, SAVED -> suspect = false
                 }
             }
-            return JournalStatus(isModified(records), suspect)
+            val versions = versions(records)
+            return JournalStatus(versions.modified, suspect, versions.overlaps)
         }
 
         /**
@@ -389,7 +426,7 @@ class Journal private constructor(
         fun readsFile(directory: Path): Boolean = readRecords(directory).none { it.type == SAVE_END || it.type == COPY }
 
         /** Whether the version the journal in [directory] ends at differs from the one last saved (see [status]). */
-        fun isModified(directory: Path): Boolean = isModified(readRecords(directory))
+        fun isModified(directory: Path): Boolean = versions(readRecords(directory)).modified
 
         private fun readRecords(directory: Path): List<Record> {
             val logPath = directory.resolve(LOG)
@@ -399,37 +436,67 @@ class Journal private constructor(
             return records
         }
 
+        /** Whether the version a log ends at differs from the one last saved, and whether it has overlaps still to settle. */
+        private class Versions(val modified: Boolean, val overlaps: Boolean)
+
         /**
-         * Whether the version [records] end at differs from the one last saved, worked out by numbering versions as [Document] does:
-         * each edit makes a new one, and undo and redo step to the one on top of their stack. Reads each record's data, so the
-         * records are good for one reading.
+         * Whether the version [records] end at differs from the one last saved, and how many overlaps it has open, worked out by
+         * numbering versions as [Document] does: each edit, and settling with Yours, makes a new one, and undo and redo step to the
+         * one on top of their stack. Reads each record's data, so the records are good for one reading.
          */
-        private fun isModified(records: List<Record>): Boolean {
+        private fun versions(records: List<Record>): Versions {
             var version = 0L
             var nextVersion = 1L
             var savedVersion = 0L
-            val undo = ArrayList<Long>()
-            val redo = ArrayList<Long>()
+            // Each version on the stacks, with the number of overlaps it has open.
+            val undo = ArrayList<Pair<Long, Int>>()
+            val redo = ArrayList<Pair<Long, Int>>()
             val saveVersions = HashMap<Long, Long>()
+            var open = 0
+            var pendingOpen = 0
+            var pendingEdits = 0
             for (record in records.drop(1)) {
                 val d = record.data
                 when (record.type) {
                     EDIT -> {
                         // The offset, the length deleted, the add buffer's range, and the cursor, before whether it starts a step.
                         d.skipBytes(40)
-                        if (d.readBoolean()) undo.add(version)
+                        if (d.readBoolean()) undo.add(version to open)
                         redo.clear()
                         version = nextVersion++
+                        if (pendingEdits > 0 && --pendingEdits == 0) open = pendingOpen
                     }
 
                     UNDO -> undo.removeLastOrNull()?.let {
-                        redo.add(version)
-                        version = it
+                        redo.add(version to open)
+                        version = it.first
+                        open = it.second
                     }
 
                     REDO -> redo.removeLastOrNull()?.let {
-                        undo.add(version)
-                        version = it
+                        undo.add(version to open)
+                        version = it.first
+                        open = it.second
+                    }
+
+                    OVERLAPS -> {
+                        val opened = readOverlaps(d)
+                        if (opened.edits == 0) {
+                            open = opened.table.open.size
+                        } else {
+                            pendingOpen = opened.table.open.size
+                            pendingEdits = opened.edits
+                        }
+                    }
+
+                    SETTLE -> {
+                        val number = d.readInt()
+                        if (Choice.entries[d.readByte().toInt()] == Choice.YOURS) {
+                            undo.add(version to open)
+                            redo.clear()
+                            version = nextVersion++
+                        }
+                        open = if (number == Overlaps.ALL) 0 else maxOf(0, open - 1)
                     }
 
                     SAVE_BEGIN -> saveVersions[d.readLong()] = version
@@ -443,7 +510,14 @@ class Journal private constructor(
                     UNSAVED, RESTAMPED -> savedVersion = -1
                 }
             }
-            return version != savedVersion
+            return Versions(version != savedVersion, open > 0)
+        }
+
+        private fun readOverlaps(d: DataInputStream): Opened {
+            val edits = d.readInt()
+            val open = List(d.readInt()) { Overlap(d.readInt(), d.readLong(), d.readLong(), d.readLong(), d.readLong()) }
+            val marks = List(d.readInt()) { Mark(Mark.Kind.entries[d.readByte().toInt()], d.readLong(), d.readLong()) }
+            return Opened(edits, Overlaps(open, marks))
         }
 
         /**
@@ -630,6 +704,10 @@ class Journal private constructor(
                             identity = readIdentity(d)
                             document.replayUnsaved()
                         }
+
+                        OVERLAPS -> readOverlaps(d).let { document.replayOverlaps(it.edits, it.table) }
+
+                        SETTLE -> document.replaySettle(d.readInt(), Choice.entries[d.readByte().toInt()], d.readLong())
                     }
                 }
                 if (onto != null) {
@@ -685,8 +763,15 @@ class Journal private constructor(
                 try {
                     when (record.type) {
                         EDIT -> document.replay(d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readLong(), d.readBoolean())
+
                         UNDO -> document.undo(d.readLong())
+
                         REDO -> document.redo(d.readLong())
+
+                        OVERLAPS -> readOverlaps(d).let { document.replayOverlaps(it.edits, it.table) }
+
+                        // Settling with Yours is an undo step of its own, which later undos and redos count.
+                        SETTLE -> document.replaySettle(d.readInt(), Choice.entries[d.readByte().toInt()], d.readLong())
                     }
                 } catch (_: IllegalArgumentException) {
                     // An edit beyond the end of the version before it.
@@ -870,7 +955,8 @@ class Journal private constructor(
 
         /**
          * The log's records, up to the first that is cut short, fails its checksum, or names add-buffer bytes beyond [addLength],
-         * and the position at which the valid records end.
+         * and the position at which the valid records end. A merge's step, an OVERLAPS record and the edits it names, is read whole
+         * or not at all, so a log that ends within one ends before it.
          */
         private fun readLog(path: Path, addLength: Long): Pair<List<Record>, Long> {
             if (!Files.exists(path)) throw JournalException("$path does not exist")
@@ -879,6 +965,10 @@ class Journal private constructor(
             val buffer = ByteBuffer.wrap(bytes)
             var position = 8
             val records = ArrayList<Record>()
+            // Where the merge's step being read starts, as a position and a count of records, and how many of its edits are to come.
+            var stepAt = -1
+            var stepRecords = 0
+            var stepEdits = 0
             while (bytes.size - position >= 4) {
                 val length = buffer.getInt(position)
                 if (length <= 0 || length > MAX_RECORD || bytes.size - position - 4 < length + 4) break
@@ -886,6 +976,7 @@ class Journal private constructor(
                 if (buffer.getInt(position + 4 + length) != crc.value.toInt()) break
                 val data = DataInputStream(bytes.inputStream(position + 5, length - 1))
                 val type = bytes[position + 4].toInt()
+                if (stepEdits > 0 && type != EDIT) break
                 if (type == EDIT) {
                     data.mark(length)
                     data.skipBytes(16)
@@ -893,8 +984,24 @@ class Journal private constructor(
                     data.reset()
                     if (addEnd > addLength) break
                 }
+                if (type == OVERLAPS) {
+                    data.mark(length)
+                    val opened = readOverlaps(data)
+                    data.reset()
+                    if (opened.table.open.any { it.theirsStart + it.theirsLength > addLength }) break
+                    stepAt = position
+                    stepRecords = records.size
+                    stepEdits = opened.edits
+                } else if (type == EDIT && stepEdits > 0) {
+                    stepEdits--
+                }
                 records.add(Record(type, data))
                 position += length + 8
+            }
+            if (stepEdits > 0) {
+                // The log ends within a merge's step, which is dropped whole.
+                while (records.size > stepRecords) records.removeAt(records.size - 1)
+                position = stepAt
             }
             return records to position.toLong()
         }

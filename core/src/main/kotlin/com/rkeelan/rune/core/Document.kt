@@ -19,6 +19,9 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         // The change from this version to the one beside it: on the undo stack, the version after it; on the redo stack, the
         // version before it. Null if not known, for a state made by a caller.
         internal var change: Change? = null
+
+        // The overlaps the version has still to settle, and its marks.
+        internal var overlaps: Overlaps = Overlaps.NONE
     }
 
     /**
@@ -60,6 +63,21 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
 
     var tree: PieceTree = PieceTree(buffers)
         private set
+
+    /**
+     * The overlaps the current version has still to settle, which a merge that put the user's edits back on a new version of the
+     * file opened ([replaceAll]), and its marks. Each version has its own, which edits move with the text, and Undo and Redo bring
+     * back. A version with overlaps open cannot be saved ([beginSave]).
+     */
+    var overlaps: Overlaps = Overlaps.NONE
+        private set
+
+    /** Whether the current version has overlaps still to settle. */
+    val hasOpenOverlaps: Boolean get() = overlaps.open.isNotEmpty()
+
+    // While replaying, the overlaps a record opened, which the version takes once the edits the record names have been replayed.
+    private var pendingOverlaps: Overlaps? = null
+    private var pendingEdits = 0
 
     /** Incremented by every change to [tree], so that views can tell when to redraw. */
     var revision = 0L
@@ -142,13 +160,28 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
      * Makes [replacements], which are in order and do not overlap, each in the offsets of the current version, as one undo step, as
      * putting edits back on a new version of the file does (see [Merge]). They are made from the last to the first, so that each
      * one's offset still holds when it is made, and the journal records them as edits, so that replaying it rebuilds the step.
+     *
+     * [opened] are the overlaps the merge left, and [fromTheirs] the lines it brought in from the new version, both in the offsets of
+     * the version the replacements make, which takes them as its [overlaps]. The other side's lines of each overlap are kept in the
+     * add buffer. The journal records them before the edits, so that replaying a log cut short within the step drops the whole of
+     * it, rather than leaving the user's lines with nothing to say they overlap.
      */
-    fun replaceAll(replacements: List<Replacement>, cursorBefore: Long) {
+    fun replaceAll(replacements: List<Replacement>, cursorBefore: Long, opened: List<MergedOverlap> = emptyList(), fromTheirs: List<Span> = emptyList()) {
         var previous = Long.MAX_VALUE
         for (replacement in replacements.asReversed()) {
             require(replacement.offset + replacement.length <= previous) { "Replacements overlap at ${replacement.offset}" }
             previous = replacement.offset
         }
+        val table =
+            if (opened.isEmpty() && fromTheirs.isEmpty()) {
+                null
+            } else {
+                Overlaps(
+                    opened.mapIndexed { i, it -> Overlap(i + 1, it.start, it.end, buffers.add.append(it.theirs), it.theirs.size.toLong()) },
+                    fromTheirs.map { Mark(Mark.Kind.MERGED, it.start, it.end) },
+                )
+            }
+        if (table != null && !replaying) journal?.recordOverlaps(replacements.size, table)
         var first = true
         for (replacement in replacements.asReversed()) {
             val offset = replacement.offset
@@ -164,6 +197,67 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         }
         group = NONE
         if (!first) lastChange = undoStack.last().change
+        if (table != null) overlaps = table
+    }
+
+    /**
+     * Settles the open overlap numbered [number] by [choice], as an undo step of its own: Yours keeps the text as it is, Theirs
+     * replaces the user's lines with the other side's, and Both puts the other side's after them. The overlap becomes a
+     * [Mark.Kind.RESOLVED] mark over the lines it settled on.
+     */
+    fun settle(number: Int, choice: Choice, cursorBefore: Long) {
+        val overlap = overlaps.open.firstOrNull { it.number == number } ?: return
+        settle(listOf(overlap), number, choice, cursorBefore)
+        if (!replaying) journal?.recordSettle(number, choice, cursorBefore)
+    }
+
+    /**
+     * Settles every open overlap by [choice], Yours or Theirs, as one undo step, as Keep mine and Keep theirs do, so that one Undo
+     * returns to settling them one at a time.
+     */
+    fun settleAll(choice: Choice, cursorBefore: Long) {
+        require(choice != Choice.BOTH) { "Every overlap is settled one way" }
+        if (!hasOpenOverlaps) return
+        settle(overlaps.open, Overlaps.ALL, choice, cursorBefore)
+        if (!replaying) journal?.recordSettle(Overlaps.ALL, choice, cursorBefore)
+    }
+
+    /** The other side's lines of [overlap], from the add buffer. */
+    fun theirs(overlap: Overlap): ByteArray = ByteArray(Math.toIntExact(overlap.theirsLength)).also {
+        buffers.add.read(overlap.theirsStart, it, 0, it.size)
+    }
+
+    private fun settle(settling: List<Overlap>, number: Int, choice: Choice, cursorBefore: Long) {
+        if (choice == Choice.YOURS) {
+            push(true, cursorBefore, Change.SAME)
+        } else {
+            // From the last to the first, so that each one's offsets still hold when it is settled.
+            var first = true
+            for (overlap in settling.asReversed()) {
+                val length = overlap.end - overlap.start
+                val addStart: Long
+                val addLength: Long
+                if (choice == Choice.THEIRS) {
+                    addStart = overlap.theirsStart
+                    addLength = overlap.theirsLength
+                } else {
+                    val yours = tree.bytes(overlap.start, Math.toIntExact(length))
+                    // The other side's lines start a line of their own.
+                    val joins = yours.isNotEmpty() && yours.last() != NEWLINE && overlap.theirsLength > 0
+                    val both = yours + (if (joins) byteArrayOf(NEWLINE) else ByteArray(0)) + theirs(overlap)
+                    addStart = buffers.add.append(both)
+                    addLength = both.size.toLong()
+                }
+                push(first, cursorBefore, Change(overlap.start, length, addLength))
+                tree = tree.replaceAdded(overlap.start, length, addStart, addLength)
+                if (!replaying) journal?.recordEdit(overlap.start, length, addStart, addLength, cursorBefore, first)
+                first = false
+            }
+            if (!first) lastChange = undoStack.last().change
+        }
+        // Each overlap's range has moved onto the lines it settled on.
+        overlaps = overlaps.resolved(number)
+        group = NONE
     }
 
     /** Ends the current undo step, so that the next edit starts another. Call it when the cursor moves other than by editing. */
@@ -221,12 +315,14 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
                 State(tree, cursorBefore).also {
                     it.version = version
                     it.change = change
+                    it.overlaps = overlaps
                 },
             )
         } else {
             // The edit extends the step, so the step's change grows to cover it.
             undoStack.lastOrNull()?.let { it.change = it.change?.then(change) }
         }
+        overlaps = overlaps.mapped(change)
         lastChange = change
         redoStack.clear()
         version = nextVersion++
@@ -247,9 +343,11 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
             State(tree, cursorNow).also {
                 it.version = version
                 it.change = change
+                it.overlaps = overlaps
             },
         )
         lastChange = change
+        overlaps = state.overlaps
         // Versions made before the line index was built lack line counts; filling them in is cheap once it exists.
         tree = state.tree.withLineCounts()
         version = state.version
@@ -275,6 +373,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     fun beginSave(): Save {
         val journal = checkNotNull(journal) { "Saving needs a journal" }
         check(save == null) { "A save is already in progress" }
+        check(!hasOpenOverlaps) { "A version with overlaps still to settle cannot be saved" }
         val id = journal.nextSaveId++
         saveVersions[id] = version
         journal.recordSaveBegin(id)
@@ -314,7 +413,15 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         check(save.isFinished) { "The save is not finished" }
         savedVersion = saveVersions.getValue(save.id)
         suspect = false
+        dropMarks()
         journal!!.recordSaved(save.id, identity)
+    }
+
+    /** Drops the marks of every version, as a save does, once what they showed is in the file. */
+    private fun dropMarks() {
+        overlaps = overlaps.withoutMarks()
+        for (state in undoStack) state.overlaps = state.overlaps.withoutMarks()
+        for (state in redoStack) state.overlaps = state.overlaps.withoutMarks()
     }
 
     /**
@@ -406,6 +513,28 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     internal fun replay(offset: Long, length: Long, addStart: Long, addLength: Long, cursorBefore: Long, newStep: Boolean) {
         push(newStep, cursorBefore, Change(offset, length, addLength))
         tree = tree.replaceAdded(offset, length, addStart, addLength)
+        val pending = pendingOverlaps
+        if (pending != null && --pendingEdits == 0) {
+            overlaps = pending
+            pendingOverlaps = null
+        }
+    }
+
+    /** Replays the overlaps a merge opened, which the version takes once the [edits] recorded after them have been replayed. */
+    internal fun replayOverlaps(edits: Int, table: Overlaps) {
+        if (edits == 0) {
+            overlaps = table
+        } else {
+            pendingOverlaps = table
+            pendingEdits = edits
+        }
+    }
+
+    /** Replays the settling of the overlap numbered [number], or of every one, whose edits, if it made any, were replayed before. */
+    internal fun replaySettle(number: Int, choice: Choice, cursorBefore: Long) {
+        if (choice == Choice.YOURS) push(true, cursorBefore, Change.SAME)
+        overlaps = overlaps.resolved(number)
+        group = NONE
     }
 
     internal fun replaySaveBegin(id: Long) {
@@ -415,6 +544,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     internal fun replaySaved(id: Long) {
         savedVersion = saveVersions[id] ?: throw JournalException("Save $id was marked saved without beginning")
         suspect = false
+        dropMarks()
     }
 
     internal fun replayUnsaved() {
@@ -430,6 +560,8 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
 
         /** Deletions longer than this are undo steps of their own. */
         const val WORD_LIMIT = 64L
+
+        private const val NEWLINE = '\n'.code.toByte()
 
         private const val NONE = 0
         private const val INSERT = 1

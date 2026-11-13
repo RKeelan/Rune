@@ -1203,6 +1203,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         if (saving != null || recreating != null || released || isReloading) return
         // A file in OneDrive that stopped arriving is not whole, which the line under the name says.
         if (arrivalStopped != null) return
+        // Overlaps still to settle are never saved.
+        if (document.hasOpenOverlaps) return
         if (changedOnDisk) {
             saveState = SaveState.Conflict
             return
@@ -1311,6 +1313,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /** Writes the private copy of the text that the file is to hold, if there is room for it, on [fileThread], and then finishes the save. */
     private fun write(attempt: SaveAttempt) {
+        // Undo can return to a version with overlaps still to settle while the file's stamp is checked.
+        if (document.hasOpenOverlaps) {
+            saving = null
+            saveState = SaveState.Idle
+            return
+        }
         val save = document.beginSave()
         // Whether the file holds an earlier save no longer matters to which version counts as saved, once this one is written.
         unconfirmed = null

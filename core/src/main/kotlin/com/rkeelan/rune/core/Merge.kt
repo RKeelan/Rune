@@ -5,6 +5,11 @@ class Replacement(val offset: Long, val length: Long, val bytes: ByteArray) {
     override fun toString() = "Replacement(at $offset, -$length, +${bytes.size})"
 }
 
+/** An overlap in a merged text: the user's lines at [start, end), and the other side's lines, [theirs], which the text leaves out. */
+class MergedOverlap(val start: Long, val end: Long, val theirs: ByteArray) {
+    override fun toString() = "MergedOverlap($start until $end, theirs ${theirs.size} bytes)"
+}
+
 /** How far [Merge.onto] goes before it gives up and leaves the edits to be set aside. */
 data class MergeLimits(
     /** The most lines either version may hold between the lines the two share at their start and at their end. */
@@ -18,15 +23,21 @@ data class MergeLimits(
 /** What [Merge.onto] came to. */
 sealed interface MergeOutcome {
     /**
-     * The edits fit the new version, as [replacements] of its bytes, in order. [map] gives where an offset of the edited version
-     * falls once they are made, and [fits] whether a version read again holds the bytes they were placed by.
+     * The edits were put on the new version, as [replacements] of its bytes, in order. Where an edit and the new version changed the
+     * same lines, the replacement puts the user's version of those lines in place of the new version's, and [overlaps] says where,
+     * once the replacements are made, with the new version's lines. [fromTheirs] are the lines the new version changed that the
+     * replacements leave, where they end up. [map] gives where an offset of the edited version falls once they are made, and [fits]
+     * whether a version read again holds the bytes they were placed by.
      */
     class Merged internal constructor(
         val replacements: List<Replacement>,
+        val overlaps: List<MergedOverlap>,
+        val fromTheirs: List<Span>,
         private val edits: List<Edit>,
         private val hunks: List<ByteHunk>,
         private val size: Long,
         private val checks: List<Check>,
+        private val spans: List<OverlapSpan>,
     ) : MergeOutcome {
         /**
          * Whether a version of [size] bytes, read by [read], holds what the new version held where the edits were placed by it, as a
@@ -37,6 +48,8 @@ sealed interface MergeOutcome {
 
         /** Where [offset], in the edited version, falls in the new version once [replacements] are made in it. */
         fun map(offset: Long): Long {
+            // An offset among the user's lines of an overlap keeps its place in them.
+            for (span in spans) if (span.edited <= offset && offset < span.edited + span.length) return span.merged + (offset - span.edited)
             // Back to the original, through the edits before it; an offset inside inserted text goes to where it was inserted.
             var base = offset
             var within = -1L
@@ -73,6 +86,9 @@ sealed interface MergeOutcome {
     data class NotMerged(val why: String) : MergeOutcome
 }
 
+/** An overlap's user's lines, [length] bytes, at [edited] in the edited version and at [merged] once the edits are put back. */
+internal class OverlapSpan(val edited: Long, val length: Long, val merged: Long)
+
 /** The CRC-32 of the [length] bytes at [offset] of a version that [Merge] placed an edit by, for [MergeOutcome.Merged.fits]. */
 internal class Check(val offset: Long, val length: Long, val crc: Long)
 
@@ -106,7 +122,10 @@ internal data class ByteHunk(val baseStart: Long, val baseEnd: Long, val theirSt
  * An edit fits where none of the changes touches a line it touches, and none inserts lines where it inserts them. A change to the
  * line before or after an edit is no obstacle. Two lines with the same hash count as the same, so a collision could place an edit on
  * a line that differs. Each edit's lines are therefore compared byte by byte with the lines of the new version they are placed on,
- * or for an edit that inserts whole lines, the lines either side of it that did not change, and any difference counts as overlap.
+ * or for an edit that inserts whole lines, the lines either side of it that did not change, and any difference stops the merge.
+ *
+ * Edits that do not fit overlap the changes they touch. Each overlap takes in the edits and changes that touch its lines, and those
+ * that touch them in turn, and is put in the new version as the user's version of all its lines, in place of the new version's.
  */
 object Merge {
     private const val CHUNK = 64 * 1024
@@ -187,8 +206,54 @@ object Merge {
         return try {
             val hunks = changes(base, their, cancelled, limits, hash)
             val checks = ArrayList<Check>()
-            val replacements = edits.map { place(it, version, base, their, hunks, checks) }
-            MergeOutcome.Merged(replacements, edits, hunks, their.size, checks)
+            val touches = edits.map { touch(it, version, base, hunks) }
+            val groups = group(touches, hunks)
+            val grouped = BooleanArray(touches.size)
+            val groupedHunks = BooleanArray(hunks.size)
+            for (g in groups) {
+                g.edits.forEach { grouped[it] = true }
+                g.hunks.forEach { groupedHunks[it] = true }
+            }
+            // How far the edits before each one move the original's bytes in the edited version.
+            val shifts = LongArray(edits.size + 1)
+            for ((i, e) in edits.withIndex()) shifts[i + 1] = shifts[i] + e.length - (e.baseEnd - e.baseStart)
+            // Each replacement, with the new version's lines in its place and where the user's lines start in the edited version, if
+            // it is an overlap's.
+            class Placed(val replacement: Replacement, val theirs: ByteArray?, val edited: Long)
+            val placed = ArrayList<Placed>()
+            for ((i, t) in touches.withIndex()) if (!grouped[i]) placed += Placed(place(t, base, their, hunks, checks), null, 0)
+            var inserted = placed.sumOf { it.replacement.bytes.size.toLong() }
+            for (g in groups) {
+                val (replacement, theirs) = overlap(g, touches, base, their, hunks, checks, limits.maxInserted - inserted)
+                inserted += replacement.bytes.size + theirs.size
+                placed += Placed(replacement, theirs, g.lo + shifts[g.edits.min()])
+            }
+            placed.sortWith(compareBy({ it.replacement.offset }, { it.replacement.length }))
+            val overlaps = ArrayList<MergedOverlap>()
+            val spans = ArrayList<OverlapSpan>()
+            var delta = 0L
+            for (p in placed) {
+                val r = p.replacement
+                if (p.theirs != null) {
+                    overlaps += MergedOverlap(r.offset + delta, r.offset + delta + r.bytes.size, p.theirs)
+                    spans += OverlapSpan(p.edited, r.bytes.size.toLong(), r.offset + delta)
+                }
+                delta += r.bytes.size - r.length
+            }
+            val replacements = placed.map { it.replacement }
+            // The changes and the replacements are each in order, so one pass finds what the replacements before each change add.
+            val fromTheirs = ArrayList<Span>()
+            var next = 0
+            var shift = 0L
+            for ((j, h) in hunks.withIndex()) {
+                if (groupedHunks[j] || h.theirEnd == h.theirStart) continue
+                while (next < replacements.size && replacements[next].let { it.offset + it.length <= h.theirStart }) {
+                    shift += replacements[next].bytes.size - replacements[next].length
+                    next++
+                }
+                fromTheirs += Span(h.theirStart + shift, h.theirEnd + shift)
+            }
+            MergeOutcome.Merged(replacements, overlaps, fromTheirs, edits, hunks, their.size, checks, spans)
         } catch (e: Refused) {
             MergeOutcome.NotMerged(e.why)
         }
@@ -319,28 +384,189 @@ object Merge {
     private const val INSERTION_BESIDE_DELETION_OVERLAPS = true
 
     /**
-     * [edit] as a replacement of [their] bytes, or [Refused] if a change touches its lines, or its lines differ. Adds what it placed
-     * the edit by to [checks].
+     * An edit, with its bytes, and the lines of the original it touches, [lo, hi), which for whole lines inserted between two is
+     * where they go. [conflicts] are the indices of the changes that touch its lines, or insert lines where it inserts them.
      */
-    private fun place(edit: Edit, version: PieceTree, base: Side, their: Side, hunks: List<ByteHunk>, checks: MutableList<Check>): Replacement {
+    private class Touch(val edit: Edit, val bytes: ByteArray, val wholeLines: Boolean, val lo: Long, val hi: Long, val conflicts: List<Int>)
+
+    /** What [edit] touches, and which of [hunks] it overlaps. */
+    private fun touch(edit: Edit, version: PieceTree, base: Side, hunks: List<ByteHunk>): Touch {
         val s = edit.baseStart
         val e = edit.baseEnd
         val bytes = ByteArray(Math.toIntExact(edit.length))
         version.readThrough(edit.offset, bytes, 0, bytes.size)
         val atLineStart = s == e && base.isLineStart(s)
-        val shift: Long
         if (atLineStart && (s == base.size || bytes.last() == NEWLINE)) {
             // Whole lines inserted between two lines, or at the start or end.
-            for (h in hunks) {
-                val overlaps =
+            val conflicts =
+                hunks.indices.filter { j ->
+                    val h = hunks[j]
                     when {
                         h.baseStart == h.baseEnd -> h.baseStart == s
                         h.baseStart < s && s < h.baseEnd -> true
                         INSERTION_BESIDE_DELETION_OVERLAPS && h.theirStart == h.theirEnd -> h.baseStart == s || h.baseEnd == s
                         else -> false
                     }
-                if (overlaps) throw Refused("an edit inserts lines where the file changed")
+                }
+            return Touch(edit, bytes, true, s, s, conflicts)
+        }
+        // An edit that takes away the newline ending the lines it touches, without putting one back, joins the line after them,
+        // which it then touches too.
+        val joins = e > s && base.byteAt(e - 1) == NEWLINE && (if (bytes.isEmpty()) !base.isLineStart(s) else bytes.last() != NEWLINE)
+        // The lines the edit touches: those its deletion spans, or the one its insertion goes in, which text without a newline at the
+        // start of a line joins.
+        val lo = base.lineStart(s)
+        val hi =
+            when {
+                joins -> base.lineEnd(e)
+                e > s -> base.lineEnd(e - 1)
+                atLineStart -> base.lineEnd(s)
+                else -> base.lineEnd(s - 1)
             }
+        val conflicts =
+            hunks.indices.filter { j ->
+                val h = hunks[j]
+                val spans = if (h.baseStart < h.baseEnd) lo < h.baseEnd && h.baseStart < hi else lo < h.baseStart && h.baseStart < hi
+                spans || (joins && h.baseStart == e)
+            }
+        return Touch(edit, bytes, false, lo, hi, conflicts)
+    }
+
+    /**
+     * Edits and changes that overlap, as indices of the edits and the changes, and the lines of the original they span, [lo, hi),
+     * which start and end lines.
+     */
+    private class Group(var lo: Long, var hi: Long, val edits: MutableSet<Int>, val hunks: MutableSet<Int>) {
+        fun extend(from: Long, to: Long) {
+            lo = minOf(lo, from)
+            hi = maxOf(hi, to)
+        }
+    }
+
+    /** Whether [a, b) and [c, d) share a byte, or one is empty and lies strictly inside the other. */
+    private fun intersects(a: Long, b: Long, c: Long, d: Long): Boolean = (a < d && c < b) || (a == b && c < a && a < d) || (c == d && a < c && c < b)
+
+    /**
+     * The overlaps, in order: each edit that overlaps a change, with the changes it overlaps, and every edit and change that touches
+     * the lines they span, until none is left that does. Sorts the edits and changes by where they start, and sweeps through them
+     * once, joining each to the run before it if it touches the lines the run spans; runs that hold no edit overlapping a change are
+     * dropped.
+     */
+    private fun group(touches: List<Touch>, hunks: List<ByteHunk>): List<Group> {
+        val edits = touches.size
+        val count = edits + hunks.size
+        // Each item's lines: an edit's, with those of the changes it overlaps, or a change's.
+        val lo = LongArray(count)
+        val hi = LongArray(count)
+        for ((i, t) in touches.withIndex()) {
+            lo[i] = t.lo
+            hi[i] = t.hi
+            for (j in t.conflicts) {
+                lo[i] = minOf(lo[i], hunks[j].baseStart)
+                hi[i] = maxOf(hi[i], hunks[j].baseEnd)
+            }
+        }
+        for ((j, h) in hunks.withIndex()) {
+            lo[edits + j] = h.baseStart
+            hi[edits + j] = h.baseEnd
+        }
+        val parent = IntArray(count) { it }
+        fun find(x: Int): Int {
+            var k = x
+            while (parent[k] != k) {
+                parent[k] = parent[parent[k]]
+                k = parent[k]
+            }
+            return k
+        }
+        fun union(a: Int, b: Int) {
+            parent[find(a)] = find(b)
+        }
+        // An edit and the changes it overlaps are one, even where both are empty at the same place, which touch no lines.
+        for ((i, t) in touches.withIndex()) for (j in t.conflicts) union(i, edits + j)
+        var run = -1
+        var runLo = 0L
+        var runHi = 0L
+        for (k in (0 until count).sortedWith(compareBy({ lo[it] }, { hi[it] }))) {
+            if (run >= 0 && intersects(runLo, runHi, lo[k], hi[k])) {
+                union(run, k)
+                runHi = maxOf(runHi, hi[k])
+            } else {
+                run = k
+                runLo = lo[k]
+                runHi = hi[k]
+            }
+        }
+        val seeded = HashSet<Int>()
+        for ((i, t) in touches.withIndex()) if (t.conflicts.isNotEmpty()) seeded += find(i)
+        val groups = LinkedHashMap<Int, Group>()
+        for (k in 0 until count) {
+            val root = find(k)
+            if (root !in seeded) continue
+            val g = groups.getOrPut(root) { Group(lo[k], hi[k], HashSet(), HashSet()) }
+            g.extend(lo[k], hi[k])
+            if (k < edits) g.edits += k else g.hunks += k - edits
+        }
+        return groups.values.sortedBy { it.lo }
+    }
+
+    /**
+     * [group] as a replacement of [their] lines by the user's version of them, and the lines it replaces, or [Refused] if the new
+     * version starts no line there or the two would insert more than [room] bytes. Adds what it placed the overlap by to [checks].
+     */
+    private fun overlap(
+        group: Group,
+        touches: List<Touch>,
+        base: Side,
+        their: Side,
+        hunks: List<ByteHunk>,
+        checks: MutableList<Check>,
+        room: Long,
+    ): Pair<Replacement, ByteArray> {
+        val lo = group.lo
+        val hi = group.hi
+        // Where the lines start in the new version, past the changes before them, and how long they are there.
+        val start = lo + hunks.withIndex().filter { (j, h) -> j !in group.hunks && h.baseEnd <= lo }.sumOf { (_, h) -> h.delta }
+        val end = start + (hi - lo) + group.hunks.sumOf { hunks[it].delta }
+        if (start < 0 || end < start || end > their.size) throw Refused("an overlap's place is not in the new version")
+        val edits = group.edits.sorted().map { touches[it] }
+        val yoursSize = (hi - lo) - edits.sumOf { it.edit.baseEnd - it.edit.baseStart } + edits.sumOf { it.bytes.size.toLong() }
+        if (yoursSize + (end - start) > room) throw Refused("it inserts too much text")
+        if (start > 0) {
+            if (their.byteAt(start - 1) != NEWLINE) throw Refused("an overlap is where the file starts no line")
+            checks += Check(start - 1, 1, crcOf(their.read, start - 1, 1))
+        }
+        // The user's version of the lines: the original's, with the edits made in them.
+        val yours = ByteArray(Math.toIntExact(yoursSize))
+        var at = 0
+        var cursor = lo
+        for (t in edits) {
+            val n = Math.toIntExact(t.edit.baseStart - cursor)
+            base.read(cursor, yours, at, n)
+            at += n
+            System.arraycopy(t.bytes, 0, yours, at, t.bytes.size)
+            at += t.bytes.size
+            cursor = t.edit.baseEnd
+        }
+        base.read(cursor, yours, at, Math.toIntExact(hi - cursor))
+        val theirs = ByteArray(Math.toIntExact(end - start))
+        their.read(start, theirs, 0, theirs.size)
+        if (theirs.isNotEmpty()) checks += Check(start, end - start, crcOf(their.read, start, end - start))
+        return Replacement(start, end - start, yours) to theirs
+    }
+
+    /** How far this change moves what follows it in the new version. */
+    private val ByteHunk.delta: Long get() = (theirEnd - theirStart) - (baseEnd - baseStart)
+
+    /**
+     * The edit [touch] describes, which no change touches, as a replacement of [their] bytes, or [Refused] if its lines differ in
+     * the new version. Adds what it placed the edit by to [checks].
+     */
+    private fun place(touch: Touch, base: Side, their: Side, hunks: List<ByteHunk>, checks: MutableList<Check>): Replacement {
+        val s = touch.edit.baseStart
+        val e = touch.edit.baseEnd
+        val shift: Long
+        if (touch.wholeLines) {
             shift = shiftBefore(hunks, s)
             // The new version starts a line where the lines go, which it may not if its last line lost its newline.
             val at = s + shift
@@ -353,29 +579,10 @@ object Merge {
             if (s > 0 && hunks.none { it.baseEnd == s && it.baseStart < it.baseEnd }) verify(base, their, base.lineStart(s - 1), s, shift, checks)
             if (s < base.size && hunks.none { it.baseStart == s && it.baseStart < it.baseEnd }) verify(base, their, s, base.lineEnd(s), shift, checks)
         } else {
-            // An edit that takes away the newline ending the lines it touches, without putting one back, joins the line after them,
-            // which it then touches too.
-            val joins =
-                e > s && base.byteAt(e - 1) == NEWLINE && (if (bytes.isEmpty()) !base.isLineStart(s) else bytes.last() != NEWLINE)
-            // The lines the edit touches: those its deletion spans, or the one its insertion goes in, which text without a newline at
-            // the start of a line joins.
-            val lo = base.lineStart(s)
-            val hi =
-                when {
-                    joins -> base.lineEnd(e)
-                    e > s -> base.lineEnd(e - 1)
-                    atLineStart -> base.lineEnd(s)
-                    else -> base.lineEnd(s - 1)
-                }
-            for (h in hunks) {
-                val spans = if (h.baseStart < h.baseEnd) lo < h.baseEnd && h.baseStart < hi else lo < h.baseStart && h.baseStart < hi
-                val overlaps = spans || (joins && h.baseStart == e)
-                if (overlaps) throw Refused("an edit touches a line that changed")
-            }
-            shift = shiftBefore(hunks, lo)
-            verify(base, their, lo, hi, shift, checks)
+            shift = shiftBefore(hunks, touch.lo)
+            verify(base, their, touch.lo, touch.hi, shift, checks)
         }
-        return Replacement(s + shift, e - s, bytes)
+        return Replacement(s + shift, e - s, touch.bytes)
     }
 
     /** How far the changes that end at or before [position] of the original move it in the new version. */
