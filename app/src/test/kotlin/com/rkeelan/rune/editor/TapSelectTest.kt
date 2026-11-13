@@ -21,6 +21,7 @@ import com.rkeelan.rune.testDocuments
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -276,6 +277,19 @@ class TapSelectTest {
         drag(view, handle, handle.first + 1 to handle.second)
         assertEquals(6L to 11L, selection(view))
         assertNotEquals(HapticFeedbackConstants.TEXT_HANDLE_MOVE, shadowOf(view).lastHapticFeedbackPerformed())
+    }
+
+    @Test
+    fun `dragging the start handle keeps it in view rather than the selection's end`() {
+        val text = (0 until 200).joinToString("") { "line ${it.toString().padStart(3, '0')}\n" }
+        val (view, _) = editor(text)
+        view.selectAll()
+        view.scrollByPixels(-1_000_000)
+        main.idle()
+        val handle = checkNotNull(view.startHandlePoint())
+        drag(view, handle, checkNotNull(view.pointAt(3)).first to handle.second)
+        assertEquals(3L to text.length.toLong(), selection(view))
+        assertNotNull("the start is still on screen", view.pointAt(3))
     }
 
     @Test

@@ -27,6 +27,7 @@ import android.text.style.TabStopSpan
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.ActionMode
+import android.view.ContextThemeWrapper
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -42,7 +43,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.Magnifier
 import android.widget.OverScroller
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.graphics.withTranslation
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.ImeWindow
@@ -86,6 +89,14 @@ private const val MAX_SCAN_BACK = 64 * 1024
 
 /** The fewest lines highlighted above and below those on screen. */
 private const val MIN_HIGHLIGHT_MARGIN = 32
+
+// The selection handles' magnifier, as the platform's `Widget.Magnifier` style sets `EditText`'s, which apps cannot read.
+private const val MAGNIFIER_WIDTH_DP = 100f
+private const val MAGNIFIER_HEIGHT_DP = 48f
+private const val MAGNIFIER_ZOOM = 1.25f
+private const val MAGNIFIER_ELEVATION_DP = 4f
+private const val MAGNIFIER_OFFSET_DP = -42f
+private const val MAGNIFIER_OVERLAY = 0x0effffff
 
 // What scanning back for a line start finds instead of one.
 private const val TOO_FAR = -1L
@@ -982,6 +993,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             y += block.height
         }
         drawScrollbar(canvas)
+        refreshMagnifier()
     }
 
     /** Two vertical lines between the line numbers and the text, the full height of the view, which stay as the text scrolls. */
@@ -1025,8 +1037,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     // Positions
 
-    /** Where the caret at [offset] is drawn, relative to the view, or null if it is not on screen. */
-    private class Caret(val x: Float, val top: Int, val baseline: Int, val bottom: Int)
+    /**
+     * Where the caret at [offset] is drawn, relative to the view, or null if it is not on screen. [left] and [right] are where the
+     * text of its row starts and ends.
+     */
+    private class Caret(val x: Float, val top: Int, val baseline: Int, val bottom: Int, val left: Float, val right: Float)
 
     private fun caretAt(offset: Long): Caret? {
         var y = -scrollPx
@@ -1040,6 +1055,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                     y + layout.getLineTop(line),
                     y + layout.getLineBaseline(line),
                     y + layout.getLineBottom(line),
+                    layout.getLineLeft(line) + textLeft,
+                    layout.getLineRight(line) + textLeft,
                 )
             }
             y += block.height
@@ -1061,15 +1078,16 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         return blocks.lastOrNull()?.let { it.start + it.textBytes }
     }
 
-    private fun ensureCursorVisible() {
+    /** Scrolls [offset], the cursor unless given, into view. */
+    private fun ensureCursorVisible(offset: Long = selectionEnd) {
         if (blocks.isEmpty()) return
-        val caret = caretAt(selectionEnd)
+        val caret = caretAt(offset)
         if (caret == null) {
-            val above = selectionEnd < blocks.first().start
-            jump = selectionEnd
+            val above = offset < blocks.first().start
+            jump = offset
             jumpShowsScreenAbove = !above
             rebuild()
-            caretAt(selectionEnd)?.let { scrollIntoView(it) }
+            caretAt(offset)?.let { scrollIntoView(it) }
             return
         }
         scrollIntoView(caret)
@@ -1880,7 +1898,93 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             selectionEnd = maxOf(offset, min)
         }
         if (selectionStart != min || selectionEnd != max) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
-        afterChange(setEditableSelection())
+        // The handle being dragged is kept in view, rather than the cursor, so that the text stays put under the finger.
+        afterChange(setEditableSelection(), reveal = false)
+        ensureCursorVisible(if (handle == Handle.START) selectionStart else selectionEnd)
+        magnifierTouchX = event.x
+        placeMagnifier()
+    }
+
+    /** The magnifier shown while a selection handle is dragged, made at the first drag. */
+    private var magnifier: Magnifier? = null
+    private var magnifierShown = false
+    private var magnifierTouchX = 0f
+    private var magnifierRefreshPosted = false
+
+    /**
+     * Built as `EditText`'s is, from the platform's `Widget.Magnifier` style and the device's dialog corner radius, except that
+     * its source stays within the view at the top and bottom as well as at the sides, so that it never magnifies the screen's
+     * other content.
+     */
+    private fun buildMagnifier(): Magnifier {
+        val corners = TypedValue()
+        ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault).theme.resolveAttribute(android.R.attr.dialogCornerRadius, corners, true)
+        return Magnifier.Builder(this)
+            .setSize(dp(MAGNIFIER_WIDTH_DP).roundToInt(), dp(MAGNIFIER_HEIGHT_DP).roundToInt())
+            .setInitialZoom(MAGNIFIER_ZOOM)
+            .setElevation(dp(MAGNIFIER_ELEVATION_DP))
+            .setCornerRadius(corners.getDimension(metrics))
+            .setDefaultSourceToMagnifierOffset(0, dp(MAGNIFIER_OFFSET_DP).roundToInt())
+            .setOverlay(MAGNIFIER_OVERLAY.toDrawable())
+            .setClippingEnabled(true)
+            .setSourceBounds(
+                Magnifier.SOURCE_BOUND_MAX_VISIBLE,
+                Magnifier.SOURCE_BOUND_MAX_VISIBLE,
+                Magnifier.SOURCE_BOUND_MAX_VISIBLE,
+                Magnifier.SOURCE_BOUND_MAX_VISIBLE,
+            ).build()
+    }
+
+    /**
+     * Shows the magnifier over the row of the handle being dragged, centred on the row and following the finger along it, as
+     * `EditText` does. A row too tall for it is zoomed less, so that it shows whole. It hides while the finger strays more than
+     * half the width it magnifies past either end of the row, or past the other handle on the same row, and while nothing is
+     * selected. A row not laid out leaves it where it was.
+     */
+    private fun placeMagnifier() {
+        val handle = draggingHandle
+        if (handle == null || selectionStart == selectionEnd) {
+            dismissMagnifier()
+            return
+        }
+        val min = minOf(selectionStart, selectionEnd)
+        val max = maxOf(selectionStart, selectionEnd)
+        val caret = caretAt(if (handle == Handle.START) min else max)
+        val magnifier = magnifier ?: buildMagnifier().also { magnifier = it }
+        if (caret == null) {
+            if (magnifierShown) magnifier.update()
+            return
+        }
+        val zoom = minOf(MAGNIFIER_ZOOM, magnifier.height.toFloat() / (caret.bottom - caret.top))
+        if (magnifier.zoom != zoom) magnifier.zoom = zoom
+        var left = caret.left
+        var right = caret.right
+        val other = caretAt(if (handle == Handle.START) max else min)
+        if (other != null && other.top == caret.top) {
+            if (handle == Handle.START) right = other.x else left = other.x
+        }
+        val reach = magnifier.width / zoom / 2
+        if (magnifierTouchX < left - reach || magnifierTouchX > right + reach) {
+            dismissMagnifier()
+            return
+        }
+        magnifier.show(magnifierTouchX.coerceIn(left, maxOf(left, right)), (caret.top + caret.bottom) / 2f)
+        magnifierShown = true
+    }
+
+    private fun dismissMagnifier() {
+        if (magnifierShown) magnifier?.dismiss()
+        magnifierShown = false
+    }
+
+    /** Places the magnifier again once the frame being drawn is on screen, so that it shows the text as it now is. */
+    private fun refreshMagnifier() {
+        if (draggingHandle == null || magnifierRefreshPosted) return
+        magnifierRefreshPosted = true
+        viewTreeObserver.registerFrameCommitCallback {
+            magnifierRefreshPosted = false
+            placeMagnifier()
+        }
     }
 
     override fun performClick(): Boolean = super.performClick()
@@ -1915,7 +2019,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             dragHandle(event)
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 draggingHandle = null
+                dismissMagnifier()
+                actionMode?.hide(0L)
                 actionMode?.invalidateContentRect() ?: startSelectionToolbar()
+            } else {
+                // The toolbar stays out of the way of the magnifier while the handle moves, as `EditText`'s does.
+                actionMode?.hide(ActionMode.DEFAULT_HIDE_DURATION.toLong())
             }
             return true
         }
@@ -1938,6 +2047,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     override fun onDetachedFromWindow() {
+        draggingHandle = null
+        dismissMagnifier()
         actionMode?.finish()
         logHeaderChip?.finish()
         open?.position = position()
@@ -1967,6 +2078,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     internal fun endHandlePoint(): Pair<Float, Float>? {
         if (selectionStart == selectionEnd) return null
         return caretAt(maxOf(selectionStart, selectionEnd))?.let { it.x to it.bottom + 2 * handleRadius }
+    }
+
+    /** Where the handle at the start of the selection that comes first is drawn, or null if it is not on screen, for tests. */
+    internal fun startHandlePoint(): Pair<Float, Float>? {
+        if (selectionStart == selectionEnd) return null
+        return caretAt(minOf(selectionStart, selectionEnd))?.let { it.x to it.bottom + 2 * handleRadius }
     }
 
     /** How high each row on screen is, top to bottom, for tests. */
