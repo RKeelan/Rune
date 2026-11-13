@@ -58,8 +58,28 @@ internal class Theirs(
     val captionHeight: Int,
     val gap: Int,
     val more: String? = null,
+    /** The text of [lines], with a newline after each that ends a line of the other side's rather than a segment of one. */
+    val text: String = "",
+    /** Where each of [lines] starts in [text]. */
+    val starts: IntArray = IntArray(0),
 ) : Piece(number) {
     override val height: Int = pad + captionHeight + lines.sumOf { it.height } + (if (more != null) captionHeight else 0) + pad + gap
+
+    /** How far below the piece's top the line [i] is drawn. */
+    fun lineTop(i: Int): Int = pad + captionHeight + (0 until i).sumOf { lines[it].height }
+
+    /** The line that holds [position] of [text]: the last that starts at or before it. */
+    fun lineOf(position: Int): Int {
+        var i = starts.size - 1
+        while (i > 0 && starts[i] > position) i--
+        return i
+    }
+
+    /** [position] of [text] as a character of its line's layout, which a line's ending newline is not part of. */
+    fun charOf(position: Int): Int {
+        val i = lineOf(position)
+        return (position - starts[i]).coerceIn(0, lines[i].text.length)
+    }
 }
 
 /**
@@ -76,6 +96,7 @@ internal class OverlapPainter(
 ) {
     var colours = OverlapColours.DEFAULT
     private val fill = Paint()
+    private val path = android.graphics.Path()
 
     /** The strip's actions from right to left, as each is labelled. */
     private val actions = listOf(Choice.BOTH to "BOTH", Choice.THEIRS to "THEIRS", Choice.YOURS to "YOURS")
@@ -117,7 +138,7 @@ internal class OverlapPainter(
     }
 
     /** Draws [theirs] across [width] at [top], with its caption and lines from [textLeft]. */
-    fun drawTheirs(canvas: Canvas, theirs: Theirs, top: Float, width: Int, textLeft: Float) {
+    fun drawTheirs(canvas: Canvas, theirs: Theirs, top: Float, width: Int, textLeft: Float, selection: IntRange? = null, selectionPaint: Paint? = null) {
         val bottom = top + theirs.height - theirs.gap
         fill.color = colours.theirs
         canvas.drawRect(0f, top, width.toFloat(), bottom, fill)
@@ -128,8 +149,22 @@ internal class OverlapPainter(
         canvas.drawText(theirs.caption, textLeft, centred(caption, captionTop, captionTop + theirs.captionHeight), caption)
         var y = captionTop + theirs.captionHeight
         val clip = canvas.clipBounds
-        for (line in theirs.lines) {
-            if (y < clip.bottom && y + line.height > clip.top) canvas.withTranslation(textLeft, y) { line.draw(this) }
+        for ((i, line) in theirs.lines.withIndex()) {
+            if (y < clip.bottom && y + line.height > clip.top) {
+                canvas.withTranslation(textLeft, y) {
+                    if (selection != null && selectionPaint != null) {
+                        val lineEnd = theirs.starts[i] + line.text.length
+                        val from = maxOf(selection.first, theirs.starts[i])
+                        val to = minOf(selection.last + 1, lineEnd)
+                        if (from < to) {
+                            path.reset()
+                            line.getSelectionPath(from - theirs.starts[i], to - theirs.starts[i], path)
+                            drawPath(path, selectionPaint)
+                        }
+                    }
+                    line.draw(this)
+                }
+            }
             y += line.height
         }
         theirs.more?.let {

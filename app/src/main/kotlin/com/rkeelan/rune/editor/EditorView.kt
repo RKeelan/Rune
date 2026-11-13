@@ -645,6 +645,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             if (newline >= 0) shown = newline + 1
         }
         val lines = ArrayList<StaticLayout>()
+        val text = StringBuilder()
+        val starts = ArrayList<Int>()
         var from = 0
         while (from < shown && lines.size < THEIRS_LINES) {
             val newline = (from until shown).firstOrNull { bytes[it] == NEWLINE } ?: shown
@@ -653,10 +655,14 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             var start = from
             do {
                 val cut = if (end - start > Blocks.MAX_BLOCK) Blocks.cut(bytes.copyOfRange(start, end), Blocks.MAX_BLOCK) else end - start
-                lines += buildLayout(String(bytes, start, cut, Charsets.UTF_8), null)
+                val segment = String(bytes, start, cut, Charsets.UTF_8)
+                starts += text.length
+                text.append(segment)
+                lines += buildLayout(segment, null)
                 theirsLayoutsBuilt++
                 start += cut
             } while (start < end)
+            if (newline < shown) text.append('\n')
             from = newline + 1
         }
         shown = minOf(shown, from)
@@ -672,7 +678,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val where = open?.file?.changedWhere ?: "on disk"
         val caption = (if (lines.isEmpty()) "Deleted $where" else where.replaceFirstChar { it.uppercase() }).uppercase(Locale.ROOT)
         val captionHeight = sp(21f).roundToInt()
-        return Theirs(overlap.number, caption, lines, dp(2f).roundToInt(), captionHeight, dp(6f).roundToInt(), more)
+        val pad = dp(2f).roundToInt()
+        return Theirs(overlap.number, caption, lines, pad, captionHeight, dp(6f).roundToInt(), more, text.toString(), starts.toIntArray())
             .also { theirsLaidOut[key] = it }
     }
 
@@ -756,6 +763,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun rebuild(): Boolean {
         blocks.clear()
         val doc = document
+        // A selection in the other side's lines goes with them, once their overlap is settled.
+        theirsSelection?.let { selection -> if (doc?.overlaps?.open?.none { it.number == selection.number } != false) theirsSelection = null }
         if (width == 0 || doc == null) {
             invalidate()
             return true
@@ -1132,7 +1141,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                     drawPath(selectionPath, selectionPaint)
                 }
                 block.layout.draw(this)
-                if (selMin == selMax && hasFocus() && contains(block, selectionEnd)) {
+                if (selMin == selMax && hasFocus() && theirsSelection == null && contains(block, selectionEnd)) {
                     val ch = block.decoded.charAt((selectionEnd - block.start).toInt())
                     val line = block.layout.getLineForOffset(ch)
                     val x = block.layout.getPrimaryHorizontal(ch)
@@ -1150,6 +1159,13 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
             top += block.height
         }
+        if (theirsSelection?.let { it.start != it.end } == true) {
+            for (handle in Handle.entries) {
+                val caret = handleCaret(handle) ?: continue
+                canvas.drawRect(caret.x - dp(1f), caret.bottom.toFloat(), caret.x + dp(1f), caret.bottom + handleRadius, handlePaint)
+                canvas.drawCircle(caret.x, caret.bottom + 2 * handleRadius, handleRadius, handlePaint)
+            }
+        }
         // Over the pieces, which run the width of the view, as the rule runs over the text's.
         drawMarginRule(canvas)
         drawScrollbar(canvas)
@@ -1159,7 +1175,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun drawPiece(canvas: Canvas, piece: Piece, top: Int) {
         when (piece) {
             is Strip -> overlapPainter.drawStrip(canvas, piece, top.toFloat(), width, textLeft.toFloat(), stripEnd, piece.number == currentOverlap)
-            is Theirs -> overlapPainter.drawTheirs(canvas, piece, top.toFloat(), width, textLeft.toFloat())
+
+            is Theirs -> {
+                val selected = theirsSelection?.takeIf { it.number == piece.number && it.start != it.end }
+                val range = selected?.let { minOf(it.start, it.end) until maxOf(it.start, it.end) }
+                overlapPainter.drawTheirs(canvas, piece, top.toFloat(), width, textLeft.toFloat(), range, selectionPaint)
+            }
         }
     }
 
@@ -1370,6 +1391,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /** Brings the cursor into view, unless [reveal] is false, and moves the keyboard's window if it needs to move. */
     private fun afterChange(inWindow: Boolean, reveal: Boolean = true) {
+        theirsSelection = null
         actionMode?.let { if (selectionStart == selectionEnd) it.finish() else it.invalidateContentRect() }
         if (reveal) ensureCursorVisible()
         moveWindowIfNeeded(inWindow)
@@ -1412,6 +1434,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     private fun afterHistoryStep(cursor: Long) {
+        theirsSelection = null
         val tree = document!!.tree
         selectionEnd = cursor.coerceIn(0, tree.length)
         selectionStart = selectionEnd
@@ -1433,6 +1456,18 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
      */
     fun copy(): Boolean {
         val open = open ?: return false
+        // The other side's lines are in memory, and only those laid out, a few screens' worth, can be selected.
+        theirsSelection?.let { selection ->
+            val text = theirsSelected ?: return false
+            if (selection.min == selection.max) return false
+            try {
+                clipboard.setPrimaryClip(ClipData.newPlainText(open.name, text))
+            } catch (e: RuntimeException) {
+                runeLog("copy failed: $e")
+                open.refuse("Could not copy: ${e.message}")
+            }
+            return true
+        }
         val tree = document?.tree ?: return false
         val from = minOf(selectionStart, selectionEnd)
         val to = maxOf(selectionStart, selectionEnd)
@@ -1959,10 +1994,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 override fun onSingleTapUp(e: MotionEvent): Boolean {
                     performClick()
                     // A piece of an overlap takes no caret; its strip's actions settle it.
-                    if (tapPiece(e.x, e.y)) {
-                        taps.cancel()
-                        return true
-                    }
+                    if (tapPiece(e.x, e.y) { taps.tap(e.eventTime) }) return true
                     val count = taps.tap(e.eventTime)
                     val offset = tapOffset(count, e.x, e.y) ?: return true
                     open?.cancelLineSearch()
@@ -1989,7 +2021,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
                 override fun onLongPress(e: MotionEvent) {
                     taps.cancel()
-                    if (pieceAt(e.y) != null) return
+                    pieceHit(e.y)?.let { (piece, top) ->
+                        if (piece is Theirs) selectTheirsWord(piece, top, e.x, e.y)
+                        return
+                    }
                     val offset = offsetAt(e.x, e.y) ?: return
                     requestFocus()
                     selectWordAt(offset)
@@ -2002,30 +2037,151 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             setOnDoubleTapListener(null)
         }
 
-    /** The piece of an overlap at [y], if one is there. */
-    private fun pieceAt(y: Float): Piece? {
+    /** Calls [action] with each piece of an overlap on screen and its top, in order, until it returns true, and returns that piece. */
+    private inline fun findPiece(action: (Piece, Int) -> Boolean): Pair<Piece, Int>? {
         var top = -scrollPx
         for (block in blocks) {
-            if (y < top + block.height) {
-                var pieceTop = top
-                for (piece in block.above) {
-                    if (y < pieceTop + piece.height) return piece
-                    pieceTop += piece.height
-                }
-                if (y < top + block.textTop + block.layout.height) return null
-                return block.below.firstOrNull()
+            var pieceTop = top
+            for (piece in block.above) {
+                if (action(piece, pieceTop)) return piece to pieceTop
+                pieceTop += piece.height
+            }
+            pieceTop = top + block.textTop + block.layout.height
+            for (piece in block.below) {
+                if (action(piece, pieceTop)) return piece to pieceTop
+                pieceTop += piece.height
             }
             top += block.height
         }
         return null
     }
 
-    /** Settles the overlap whose strip's action is at [x], [y], if one is; returns whether the tap was on a piece of an overlap. */
-    private fun tapPiece(x: Float, y: Float): Boolean {
-        val piece = pieceAt(y) ?: return false
-        if (piece is Strip) overlapPainter.actionAt(x, width, stripEnd)?.let { settle(piece.number, it) }
+    /** The piece of an overlap at [y], and its top, if one is there. */
+    private fun pieceHit(y: Float): Pair<Piece, Int>? = findPiece { piece, top -> y >= top && y < top + piece.height }
+
+    private fun pieceAt(y: Float): Piece? = pieceHit(y)?.first
+
+    /**
+     * Handles a tap on a piece of an overlap at [x], [y], which takes no caret, as the [count]th of a run, and returns whether
+     * there was one: the strip's actions settle the overlap, and a double tap on the other side's lines selects the word there.
+     */
+    private fun tapPiece(x: Float, y: Float, count: () -> Int): Boolean {
+        val (piece, top) = pieceHit(y) ?: return false
+        when (piece) {
+            is Strip -> {
+                taps.cancel()
+                clearTheirsSelection()
+                overlapPainter.actionAt(x, width, stripEnd)?.let { settle(piece.number, it) }
+            }
+
+            is Theirs -> if (count() >= 2) selectTheirsWord(piece, top, x, y) else clearTheirsSelection()
+        }
         return true
     }
+
+    // Selecting the other side's lines
+
+    /**
+     * A selection of the other side's lines of the overlap numbered [number], from [start] to [end] of its piece's text, either
+     * way round. Only the lines laid out can be selected, and only within one overlap; the editor's own selection and this one
+     * never coexist, and while this one is shown, the editor shows no caret.
+     */
+    private data class TheirsSelection(val number: Int, val start: Int, val end: Int) {
+        val min: Int get() = minOf(start, end)
+        val max: Int get() = maxOf(start, end)
+    }
+
+    private var theirsSelection: TheirsSelection? = null
+
+    /** The other side's lines of the overlap numbered [number] on screen, with their top, or null if they are not on screen. */
+    private fun theirsOnScreen(number: Int): Pair<Theirs, Int>? =
+        findPiece { piece, _ -> piece is Theirs && piece.number == number }?.let { (piece, top) -> piece as Theirs to top }
+
+    /** The position in [theirs]'s text nearest [x], [y], for the piece drawn at [top], or null if it has no lines. */
+    private fun theirsPositionAt(theirs: Theirs, top: Int, x: Float, y: Float): Int? {
+        if (theirs.lines.isEmpty()) return null
+        var i = 0
+        var lineTop = top + theirs.lineTop(0)
+        while (i < theirs.lines.size - 1 && y >= lineTop + theirs.lines[i].height) {
+            lineTop += theirs.lines[i].height
+            i++
+        }
+        val layout = theirs.lines[i]
+        val row = layout.getLineForVertical((y - lineTop).toInt().coerceAtLeast(0))
+        return theirs.starts[i] + layout.getOffsetForHorizontal(row, x - textLeft)
+    }
+
+    /** Where the caret at [position] of the other side's lines of the overlap numbered [number] is drawn, or null off screen. */
+    private fun theirsCaret(number: Int, position: Int): Caret? {
+        val (theirs, top) = theirsOnScreen(number) ?: return null
+        if (theirs.lines.isEmpty()) return null
+        val i = theirs.lineOf(position)
+        val ch = theirs.charOf(position)
+        val layout = theirs.lines[i]
+        val y = top + theirs.lineTop(i)
+        val row = layout.getLineForOffset(ch)
+        return Caret(
+            layout.getPrimaryHorizontal(ch) + textLeft,
+            y + layout.getLineTop(row),
+            y + layout.getLineBaseline(row),
+            y + layout.getLineBottom(row),
+            layout.getLineLeft(row) + textLeft,
+            layout.getLineRight(row) + textLeft,
+        )
+    }
+
+    /** Selects the word of [theirs], drawn at [top], at [x], [y], by the platform's word boundaries within its line. */
+    private fun selectTheirsWord(theirs: Theirs, top: Int, x: Float, y: Float) {
+        val position = theirsPositionAt(theirs, top, x, y) ?: return
+        val i = theirs.lineOf(position)
+        val text = theirs.lines[i].text.toString()
+        val ch = theirs.charOf(position)
+        val words = BreakIterator.getWordInstance().apply { setText(text) }
+        val end = if (ch >= text.length) BreakIterator.DONE else words.following(ch)
+        val start = if (end == BreakIterator.DONE) BreakIterator.DONE else words.previous()
+        if (start == BreakIterator.DONE || end == BreakIterator.DONE || start == end) return
+        selectTheirs(TheirsSelection(theirs.number, theirs.starts[i] + start, theirs.starts[i] + end))
+    }
+
+    /** Shows [selection], in place of the editor's own selection, with the toolbar, which offers Copy alone. */
+    private fun selectTheirs(selection: TheirsSelection) {
+        requestFocus()
+        if (selectionStart != selectionEnd) {
+            selectionStart = selectionEnd
+            BaseInputConnection.removeComposingSpans(imeEditable)
+            afterChange(setEditableSelection(), reveal = false)
+        }
+        actionMode?.finish()
+        theirsSelection = selection
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        startSelectionToolbar()
+        invalidate()
+    }
+
+    private fun clearTheirsSelection() {
+        if (theirsSelection == null) return
+        theirsSelection = null
+        actionMode?.finish()
+        invalidate()
+    }
+
+    /** The text selected in the other side's lines, for tests. */
+    internal val theirsSelected: String?
+        get() {
+            val selection = theirsSelection ?: return null
+            val theirs = theirsOnScreen(selection.number)?.first ?: return null
+            return theirs.text.substring(selection.min, selection.max)
+        }
+
+    /** Where a touch lands on [position] of the other side's lines of the overlap numbered [number], for tests. */
+    internal fun theirsPointAt(number: Int, position: Int): Pair<Float, Float>? = theirsCaret(number, position)?.let { it.x to (it.top + it.bottom) / 2f }
+
+    /** Where the handle at the end of the selection in the other side's lines is drawn, for tests. */
+    internal fun theirsEndHandlePoint(): Pair<Float, Float>? =
+        theirsSelection?.let { s -> theirsCaret(s.number, s.max)?.let { it.x to it.bottom + 2 * handleRadius } }
+
+    /** Whether the editor's own selection is shown, rather than one in the other side's lines, for tests. */
+    internal val selectsText: Boolean get() = selectionStart != selectionEnd
 
     /**
      * Settles the open overlap numbered [number] by [choice], as an undo step of its own, keeping the text where it was on screen
@@ -2130,6 +2286,15 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
 
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                // The other side's lines can be copied, and nothing else.
+                if (theirsSelection != null) {
+                    menu.findItem(android.R.id.cut).isVisible = false
+                    menu.findItem(android.R.id.copy).isVisible = true
+                    menu.findItem(android.R.id.paste).isVisible = false
+                    menu.findItem(android.R.id.selectAll).isVisible = false
+                    return true
+                }
+                menu.findItem(android.R.id.selectAll).isVisible = true
                 val selected = selectionStart != selectionEnd
                 menu.findItem(android.R.id.cut).isVisible = selected && !readOnly
                 menu.findItem(android.R.id.copy).isVisible = selected
@@ -2148,8 +2313,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
 
             override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
-                val start = caretAt(minOf(selectionStart, selectionEnd))
-                val end = caretAt(maxOf(selectionStart, selectionEnd))
+                val start = handleCaret(Handle.START)
+                val end = handleCaret(Handle.END)
                 val top = start?.top ?: 0
                 val bottom = end?.bottom ?: height
                 if (start != null && end != null && start.top == end.top) {
@@ -2164,11 +2329,20 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (actionMode == null) actionMode = startActionMode(selectionToolbar, ActionMode.TYPE_FLOATING)
     }
 
+    /** Whether something is selected, in the text or in the other side's lines of an overlap. */
+    private val hasSelection: Boolean get() = theirsSelection?.let { it.start != it.end } ?: (selectionStart != selectionEnd)
+
+    /** Where [handle] of the selection, in the text or in the other side's lines, is drawn, or null if it is not on screen. */
+    private fun handleCaret(handle: Handle): Caret? {
+        theirsSelection?.let { return theirsCaret(it.number, if (handle == Handle.START) it.min else it.max) }
+        return caretAt(if (handle == Handle.START) minOf(selectionStart, selectionEnd) else maxOf(selectionStart, selectionEnd))
+    }
+
     /** The selection handle within reach of a touch at [x], [y], if any. */
     private fun handleAt(x: Float, y: Float): Handle? {
-        if (selectionStart == selectionEnd) return null
+        if (!hasSelection) return null
         for (handle in Handle.entries) {
-            val caret = caretAt(if (handle == Handle.START) minOf(selectionStart, selectionEnd) else maxOf(selectionStart, selectionEnd)) ?: continue
+            val caret = handleCaret(handle) ?: continue
             val dx = x - caret.x
             val dy = y - (caret.bottom + 2 * handleRadius)
             if (dx * dx + dy * dy <= handleTouchRadius * handleTouchRadius) return handle
@@ -2178,6 +2352,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     private fun dragHandle(event: MotionEvent) {
         val handle = draggingHandle ?: return
+        theirsSelection?.let { selection ->
+            dragTheirsHandle(selection, handle, event)
+            return
+        }
         // The finger is below the handle, which is below the row it marks.
         val offset = offsetAt(event.x, event.y - 2 * handleRadius - rowHeight / 2) ?: return
         val min = minOf(selectionStart, selectionEnd)
@@ -2193,6 +2371,23 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         // The handle being dragged is kept in view, rather than the cursor, so that the text stays put under the finger.
         afterChange(setEditableSelection(), reveal = false)
         ensureCursorVisible(if (handle == Handle.START) selectionStart else selectionEnd)
+        magnifierTouchX = event.x
+        placeMagnifier()
+    }
+
+    /** Drags [handle] of [selection] in the other side's lines, which stays within them. */
+    private fun dragTheirsHandle(selection: TheirsSelection, handle: Handle, event: MotionEvent) {
+        val (theirs, top) = theirsOnScreen(selection.number) ?: return
+        val position = theirsPositionAt(theirs, top, event.x, event.y - 2 * handleRadius - rowHeight / 2) ?: return
+        val moved =
+            if (handle == Handle.START) {
+                TheirsSelection(selection.number, minOf(position, selection.max), selection.max)
+            } else {
+                TheirsSelection(selection.number, selection.min, maxOf(position, selection.min))
+            }
+        if (moved.min != selection.min || moved.max != selection.max) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+        theirsSelection = moved
+        invalidate()
         magnifierTouchX = event.x
         placeMagnifier()
     }
@@ -2235,13 +2430,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
      */
     private fun placeMagnifier() {
         val handle = draggingHandle
-        if (handle == null || selectionStart == selectionEnd) {
+        if (handle == null || !hasSelection) {
             dismissMagnifier()
             return
         }
-        val min = minOf(selectionStart, selectionEnd)
-        val max = maxOf(selectionStart, selectionEnd)
-        val caret = caretAt(if (handle == Handle.START) min else max)
+        val caret = handleCaret(handle)
         val magnifier = magnifier ?: buildMagnifier().also { magnifier = it }
         if (caret == null) {
             if (magnifierShown) magnifier.update()
@@ -2251,7 +2444,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (magnifier.zoom != zoom) magnifier.zoom = zoom
         var left = caret.left
         var right = caret.right
-        val other = caretAt(if (handle == Handle.START) max else min)
+        val other = handleCaret(if (handle == Handle.START) Handle.END else Handle.START)
         if (other != null && other.top == caret.top) {
             if (handle == Handle.START) right = other.x else left = other.x
         }
