@@ -274,6 +274,26 @@ class OneDriveRecreateTest : OneDriveTesting() {
     }
 
     @Test
+    fun `a document moved to the file made, which then changes on OneDrive, cannot resolve, since the file holds none of its versions`() {
+        val document = deleted()
+        val made = fake.addFile(notesId, "Log.md", ByteArray(0))
+        val item = item(made)
+        var moved: OpenDocument? = null
+        document.beginRecreate {}
+        document.commitRecreate()
+        assertTrue(documents.move(document, (document.file as OneDriveFile).madeAs(item), item.stamp) { moved = it })
+        waitFor("the move to end") { moved != null }
+        val after = moved!!
+        assertFalse(after.canMerge)
+
+        fake.write(made, "written elsewhere\n".toByteArray())
+        after.save()
+        waitFor("the save to end") { after.saveState !is SaveState.Saving }
+        assertEquals(SaveState.Conflict, after.saveState)
+        assertFalse(after.canResolve)
+    }
+
+    @Test
     fun `killed as the upload begins, the moved document saves to the file made afterwards`() {
         val document = deleted()
         val release = release()

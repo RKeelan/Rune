@@ -1736,9 +1736,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Whether a reload can put the document's unsaved edits back on a new version of its file ([Merge]): its original is a file of
-     * Rune's own, which it still reads, and which holds the file as it was when opened or last saved, as a known stamp says it does.
+     * Rune's own, which it still reads, and one of its originals holds the file as it was when opened or last saved
+     * ([Document.fileOriginal]), as a known stamp says it does. A file made in place of one deleted holds none of them until a
+     * save to it is done.
      */
-    val canMerge: Boolean get() = !readsFile && !changedOnDisk && stamp != null
+    val canMerge: Boolean get() = !readsFile && !changedOnDisk && stamp != null && document.fileOriginal != null
 
     /**
      * Makes [replacements], the unsaved edits of the document this one replaces in a reload, as one undo step, with the [overlaps]

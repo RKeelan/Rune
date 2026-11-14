@@ -58,6 +58,88 @@ class OneDriveReloadTest : OneDriveTesting() {
         assertEquals("one download, the new version's, now its original", emptyList<String>(), downloads(document.key))
     }
 
+    /** [document] saved, and refused with 412 because the file changed on OneDrive to [theirs]. */
+    private fun refused(document: OpenDocument, theirs: String) {
+        fake.write(logId, theirs.toByteArray())
+        document.save()
+        waitFor("the save to end") { document.saveState !is SaveState.Saving }
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertTrue(document.dirty)
+        assertTrue(document.canResolve)
+    }
+
+    @Test
+    fun `Resolve after a save refused with 412 puts back the edits the refused save wrote`() {
+        val document = edited()
+        refused(document, text + "appended elsewhere\n")
+
+        documents.resolve(document)
+        val resolved = reloaded(document)
+        assertEquals("# Today\n" + text + "appended elsewhere\n", text(resolved))
+        assertTrue(resolved.dirty)
+        assertTrue(documents.kept.isEmpty())
+    }
+
+    @Test
+    fun `Resolve after a save refused with 412 keeps the user's line where OneDrive changed it too, as an overlap`() {
+        val document = openAndWait(documents, log())
+        waitFor("the download to become the original") { !document.readsFile }
+        val line = "a line of a log kept in OneDrive\n"
+        type(document, line.length + 1L, "!")
+        val user = line + "a! line of a log kept in OneDrive\n"
+        refused(document, line + "CHANGED ON ONEDRIVE\n" + text.substring(2 * line.length))
+
+        documents.resolve(document)
+        val resolved = reloaded(document)
+        assertEquals(1, resolved.openOverlaps)
+        val overlap = resolved.document.overlaps.open.single()
+        assertEquals(user.substring(line.length), text(resolved).substring(overlap.start.toInt(), overlap.end.toInt()))
+        assertEquals("CHANGED ON ONEDRIVE\n", String(resolved.document.theirs(overlap)))
+        assertTrue(documents.kept.isEmpty())
+    }
+
+    @Test
+    fun `a reload of a file that holds a save OneDrive never confirmed puts back only the edits made since, with nothing to settle`() {
+        val document = edited()
+        var blocked = true
+        fake.fail(FakeGraph.Fault.LoseAnswer, matches = { it.method == "PUT" && it.path.startsWith("/upload/") })
+        fake.fail(FakeGraph.Fault.Drop, times = 100, matches = { blocked && it.method == "GET" && it.path.startsWith("/v1.0/drives/") })
+        document.save()
+        waitFor("the save to end") { document.saveState !is SaveState.Saving }
+        assertEquals(SaveState.Failed("OneDrive didn't confirm the save. Edits kept."), document.saveState)
+        assertEquals("# Today\n$text", content())
+        blocked = false
+        type(document, document.document.length, "after\n")
+
+        documents.reload(document)
+        val reloaded = reloaded(document)
+        assertEquals("# Today\n${text}after\n", text(reloaded))
+        assertFalse(reloaded.overlapsOpen)
+        assertTrue(reloaded.dirty)
+        assertEquals("Reloaded Log.md with your edits", reloaded.notice)
+        assertTrue(documents.kept.isEmpty())
+    }
+
+    @Test
+    fun `a document restored after a save refused with 412 still puts the refused save's edits back`() {
+        val document = edited()
+        refused(document, text + "appended elsewhere\n")
+        document.flushJournal()
+        document.document.journal!!.flush()
+
+        val again = threaded(afterKill())
+        again.awaitRestored(5_000)
+        val restored = openAndWait(again, log())
+        assertEquals("# Today\n$text", text(restored))
+        assertTrue(restored.dirty)
+        again.reload(restored)
+        waitFor("the reload") { again.find(restored.key).let { it != null && it !== restored } }
+        val reloaded = again.find(restored.key)!!
+        assertEquals("# Today\n" + text + "appended elsewhere\n", text(reloaded))
+        assertTrue(reloaded.dirty)
+        assertTrue(again.kept.isEmpty())
+    }
+
     @Test
     fun `a reload of a file changed on OneDrive away from the edits downloads it again with the edits put back`() {
         val document = edited()

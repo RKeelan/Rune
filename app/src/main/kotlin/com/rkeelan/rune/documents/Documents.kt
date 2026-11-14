@@ -14,8 +14,8 @@ import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.JournalStatus
 import com.rkeelan.rune.core.Merge
+import com.rkeelan.rune.core.MergeBase
 import com.rkeelan.rune.core.MergeOutcome
-import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.editor.EditorPosition
@@ -692,30 +692,26 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
         // The document takes no edits while it reloads, so whether it has any is settled, and so is its version.
         val document = attempt.document
-        val original = document.document.buffers.original
+        // The original the file held when it was opened or last saved, which a save whose write failed does not change.
+        val base = if (document.canMerge) document.document.mergeBase() else null
         when {
             !document.dirty -> host.opens.execute { setAside(attempt, raw, stamp, edited = false, merged = null) }
-
-            document.canMerge && original != null -> {
-                val version = document.document.tree
-                host.opens.execute { merge(attempt, raw, stamp, version, original) }
-            }
-
+            base != null -> host.opens.execute { merge(attempt, raw, stamp, base) }
             else -> notMerged(attempt, raw, stamp)
         }
     }
 
     /**
-     * Step 3 of [reopen], on a thread of its own: fits the edits that make [version] from [original] to the new version, [raw], which
-     * may take as long as reading both does.
+     * Step 3 of [reopen], on a thread of its own: fits the edits that make the document's version from [base]'s original, the file as
+     * it was opened or last saved, to the new version, [raw], which may take as long as reading both does.
      */
-    private fun merge(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, version: PieceTree, original: OriginalBuffer) {
+    private fun merge(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, base: MergeBase) {
         val started = SystemClock.elapsedRealtime()
         // A read that failed, as a provider or the network can, which trying again may get past, unlike the merge giving up.
         var failure: Exception? = null
         val outcome =
             try {
-                Merge.onto(raw, version, original, cancelled = { attempt.signal.isCanceled }, limits = host.mergeLimits)
+                Merge.onto(raw, base, cancelled = { attempt.signal.isCanceled }, limits = host.mergeLimits)
             } catch (e: Exception) {
                 // A provider can throw anything across Binder, and Cancel stops the merge with an exception; either left uncaught on
                 // this thread would end the app.
@@ -730,6 +726,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         runeLog("merging the edits to ${attempt.document.name} ${if (why == null) "succeeded" else "failed: $why"} ms=$ms")
         val failed = failure
         host.main.post {
+            // The new version is a save never marked saved, so the file holds that save, and later merges start from it.
+            if (!attempt.cancelled) (outcome as? MergeOutcome.Merged)?.heldSave?.let(attempt.document.document::fileHoldsSave)
             when {
                 attempt.cancelled -> host.opens.execute { runCatching { raw.close() } }
 
@@ -869,10 +867,21 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             host.main.post { replaceFailed(attempt, kept, e.asException()) }
             return
         }
-        // The new version's journal holds the edits now, so the copy of them is no longer needed.
-        if (putBack) kept?.let(host::deleteKept)
-        host.main.post { replaced(attempt, fresh, if (putBack) null else kept, putBack) }
+        // The new version's journal holds the edits now, so the copy of them is no longer needed, unless the merge found none.
+        val keeping = !putBack || merged?.let(::keepsSetAside) == true
+        if (!keeping) kept?.let(host::deleteKept)
+        if (putBack && keeping) runeLog("${fresh.name} had unsaved edits, but none were found to put back, so they stay set aside")
+        host.main.post { replaced(attempt, fresh, if (keeping) kept else null, putBack) }
     }
+
+    /**
+     * Whether the copy of a document's edits set aside for a reload is kept, listed on Home, although [merged] put the edits back
+     * on the new version. A document with unsaved edits whose merge finds none to put back may have lost track of them, as it would
+     * by merging from an original the file never held, so the copy is kept rather than trusted to be empty. Text typed and then
+     * deleted again also leaves unsaved edits with none to find, and its copy is kept too. A new version that is a save never marked
+     * saved holds every edit up to it, so finding none after it is no sign of any lost.
+     */
+    private fun keepsSetAside(merged: MergeOutcome.Merged): Boolean = merged.editCount == 0 && merged.heldSave == null
 
     private fun Throwable.asException(): Exception = this as? Exception ?: IOException(toString(), this)
 

@@ -401,6 +401,46 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
         return PieceTree(build(out, 0, out.size), buffers)
     }
 
+    /**
+     * This version with each piece of a save's original read instead from the version that save wrote, so that it reads none of
+     * those originals: the inverse of [rebasedOnto], for each save in [saves], oldest first, given as the original the save made
+     * and the version it saved. The bytes are the same, at the same offsets. Reads no bytes; a piece cut from a longer one counts
+     * its newlines as unknown.
+     */
+    internal fun beforeSaves(saves: List<Pair<OriginalBuffer, PieceTree>>): PieceTree {
+        if (saves.isEmpty()) return this
+        var pieces = ArrayList<Piece>()
+        forEachPiece { piece, _ -> pieces.add(piece) }
+        for ((original, saved) in saves.asReversed()) {
+            val held = ArrayList<Piece>()
+            val offsets = ArrayList<Long>()
+            saved.forEachPiece { piece, offset ->
+                held.add(piece)
+                offsets.add(offset)
+            }
+            val out = ArrayList<Piece>(pieces.size)
+            for (piece in pieces) {
+                if (piece.buffer !== original) {
+                    out.add(piece)
+                    continue
+                }
+                // The original holds the saved version's bytes in order, so a piece of it is the saved version's run at its offsets.
+                var i = offsets.binarySearch(piece.start).let { if (it >= 0) it else -it - 2 }
+                var pos = piece.start
+                while (pos < piece.end) {
+                    val from = pos - offsets[i]
+                    val to = minOf(piece.end - offsets[i], held[i].length)
+                    val h = held[i]
+                    out.add(if (from == 0L && to == h.length) h else Piece(h.buffer, h.start + from, to - from, UNKNOWN))
+                    pos = offsets[i] + to
+                    i++
+                }
+            }
+            pieces = out
+        }
+        return PieceTree(build(pieces, 0, pieces.size), buffers)
+    }
+
     fun writeTo(out: OutputStream) {
         val chunk = ByteArray(SCAN_CHUNK * 16)
         forEachPiece(root, 0, 0, length) { piece, from, to ->

@@ -92,6 +92,21 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
 
     // The version each save began from, by save id.
     private val saveVersions = HashMap<Long, Long>()
+
+    /**
+     * The original that holds the bytes the file holds, as far as the document knows: the file as opened, or the original the last
+     * save marked saved made, or null once the file holds none of the document's versions, as a file made in place of one deleted
+     * does. A save that is never marked saved, because its write failed, leaves it as it was, though its own file is the newest
+     * original. Putting the edits back on a new version of the file starts from it ([mergeBase]).
+     */
+    var fileOriginal: OriginalBuffer? = buffers.original
+        private set
+
+    // The saves made since [fileOriginal], oldest first: each one's id, the original it made, and the version it saved.
+    private class Installed(val id: Long, val original: OriginalBuffer, val version: PieceTree)
+
+    private val sinceFileOriginal = ArrayList<Installed>()
+
     private var save: Save? = null
 
     // While replaying, edits are not recorded again.
@@ -387,7 +402,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     fun finishSave(save: Save) {
         check(save === this.save && save.isWritten) { "The save is not written, or not this document's" }
         val plan = save.plan
-        installSave(plan.version, plan, save.file, save.index)
+        installSave(save.id, plan.version, plan, save.file, save.index)
         journal!!.recordSaveEnd(save.id, plan.version.length, plan.archiveStart, plan.archived)
         save.isFinished = true
         this.save = null
@@ -414,7 +429,41 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         savedVersion = saveVersions.getValue(save.id)
         suspect = false
         dropMarks()
+        fileHolds(save.id)
         journal!!.recordSaved(save.id, identity)
+    }
+
+    // The file holds the version the save numbered [id] saved, whose original is now the one the file's bytes are in. A save not
+    // known leaves no original known to hold the file, so that nothing merges from the wrong one.
+    private fun fileHolds(id: Long) {
+        val at = sinceFileOriginal.indexOfFirst { it.id == id }
+        fileOriginal = sinceFileOriginal.getOrNull(at)?.original
+        sinceFileOriginal.subList(0, at + 1).clear()
+    }
+
+    /**
+     * Records that the file holds the version the save numbered [id] saved, as a new version of the file found byte for byte the
+     * same as it shows ([MergeOutcome.Merged.heldSave]), though the save was never marked saved, so that later merges start from
+     * that save's original. A save not made since [fileOriginal] changes nothing.
+     */
+    fun fileHoldsSave(id: Long) {
+        if (sinceFileOriginal.any { it.id == id }) fileHolds(id)
+    }
+
+    /**
+     * Where putting the edits back on a new version of the file starts: [fileOriginal], and the current version as read through it,
+     * whose edits from it ([PieceTree.editsFrom]) are every change since the file held it, those that saves never marked saved
+     * moved into their own originals included. Each of those saves is offered too, in case the new version is the one it wrote.
+     * Null when the file holds none of the document's versions.
+     */
+    fun mergeBase(): MergeBase? {
+        val original = fileOriginal ?: return null
+        val since = sinceFileOriginal.map { it.original to it.version }
+        val saves = sinceFileOriginal.indices.reversed().map { i ->
+            val save = sinceFileOriginal[i]
+            SaveBase(save.id, save.original, tree.beforeSaves(since.subList(i + 1, since.size)))
+        }
+        return MergeBase(original, tree.beforeSaves(since), saves)
     }
 
     /** Drops the marks of every version, as a save does, once what they showed is in the file. */
@@ -463,7 +512,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
      * later one followed passes no file, since the later save deleted it, and nothing reads it before replaying that save moves
      * its bytes.
      */
-    internal fun installSave(base: PieceTree, plan: SavePlan, file: Path?, index: LineIndex?) {
+    internal fun installSave(id: Long, base: PieceTree, plan: SavePlan, file: Path?, index: LineIndex?) {
         val journal = journal!!
         val source = if (file != null) journal.openSaved(file) else UnavailableSource(base.length)
         val saved = OriginalBuffer(PageCache(source, journal.pages))
@@ -480,6 +529,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
             old.file = null
         }
         buffers.addOriginal(saved)
+        sinceFileOriginal += Installed(id, saved, base)
         tree = tree.rebasedOnto(base, saved)
         lastChange = Change.SAME
         revision++
@@ -545,10 +595,18 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         savedVersion = saveVersions[id] ?: throw JournalException("Save $id was marked saved without beginning")
         suspect = false
         dropMarks()
+        fileHolds(id)
     }
 
     internal fun replayUnsaved() {
         savedVersion = NO_VERSION
+    }
+
+    /** Replays a move to a new file, which holds none of the document's versions. */
+    internal fun replayRestamped() {
+        savedVersion = NO_VERSION
+        fileOriginal = null
+        sinceFileOriginal.clear()
     }
 
     companion object {

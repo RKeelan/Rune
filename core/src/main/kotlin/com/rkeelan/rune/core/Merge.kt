@@ -1,5 +1,7 @@
 package com.rkeelan.rune.core
 
+import java.util.Arrays
+
 /** [length] bytes at [offset] replaced by [bytes]. */
 class Replacement(val offset: Long, val length: Long, val bytes: ByteArray) {
     override fun toString() = "Replacement(at $offset, -$length, +${bytes.size})"
@@ -20,6 +22,17 @@ data class MergeLimits(
     val maxInserted: Long = 16L shl 20,
 )
 
+/**
+ * Where [Merge.onto] starts from ([Document.mergeBase]): [original], which holds the bytes the file holds, and [version], the
+ * document's current version, read through [original] so that its edits from it are every change the file does not hold. [saves]
+ * are the saves made since [original] that the file is not known to hold, newest first, each with the current version read through
+ * its own original, for a new version that turns out to be one of them, as a save that reached the file unconfirmed leaves it.
+ */
+class MergeBase internal constructor(val original: OriginalBuffer, val version: PieceTree, internal val saves: List<SaveBase> = emptyList())
+
+/** A save made since the merge's base: its [id], the [original] it made, and the current [version] read through that original. */
+internal class SaveBase(val id: Long, val original: OriginalBuffer, val version: PieceTree)
+
 /** What [Merge.onto] came to. */
 sealed interface MergeOutcome {
     /**
@@ -38,7 +51,14 @@ sealed interface MergeOutcome {
         private val size: Long,
         private val checks: List<Check>,
         private val spans: List<OverlapSpan>,
+        /** The save whose version the new version is, byte for byte, which the merge started from, or null if it is none of them. */
+        val heldSave: Long? = null,
     ) : MergeOutcome {
+        /** How many edits the merge put back, as runs of inserted text or places where text was deleted. */
+        val editCount: Int get() = edits.size
+
+        internal fun heldBy(id: Long) = Merged(replacements, overlaps, fromTheirs, edits, hunks, size, checks, spans, id)
+
         /**
          * Whether a version of [size] bytes, read by [read], holds what the new version held where the edits were placed by it, as a
          * file read again after the merge must, in case it changed in between.
@@ -173,11 +193,41 @@ object Merge {
     }
 
     /**
-     * Puts the edits that make [version] from [original] on [theirs], the new version, and says how, or why it could not. Reads
-     * [original] around its page cache and [theirs] once each, in full, so call it off the main thread. Throws
+     * Puts the edits that make [base]'s version from its original on [theirs], the new version, and says how, or why it could not.
+     * Reads the original around its page cache and [theirs] once each, in full, so call it off the main thread. Throws
      * [MergeCancelledException] once [cancelled] says so, and anything a read throws.
      */
-    fun onto(
+    fun onto(theirs: ByteSource, base: MergeBase, cancelled: () -> Boolean = { false }, limits: MergeLimits = MergeLimits()): MergeOutcome {
+        // A new version that is one of the saves since the base holds that save's edits already, so the merge starts from it, and
+        // never asks the user to settle their own saved edits against themselves.
+        val held = base.saves.firstOrNull { it.original.size == theirs.size && same(it.original, theirs, cancelled) }
+        val outcome =
+            if (held == null) {
+                onto(theirs, base.version, base.original, cancelled, limits, ::mix)
+            } else {
+                onto(theirs, held.version, held.original, cancelled, limits, ::mix)
+            }
+        return if (held != null && outcome is MergeOutcome.Merged) outcome.heldBy(held.id) else outcome
+    }
+
+    /** Whether [original] and [theirs], of the same size, hold the same bytes. Reads both in full unless they differ sooner. */
+    private fun same(original: OriginalBuffer, theirs: ByteSource, cancelled: () -> Boolean): Boolean {
+        val ours = ByteArray(CHUNK)
+        val other = ByteArray(CHUNK)
+        var at = 0L
+        while (at < theirs.size) {
+            if (cancelled()) throw MergeCancelledException()
+            val n = minOf(CHUNK.toLong(), theirs.size - at).toInt()
+            original.readThrough(at, ours, 0, n)
+            readFully(theirs, at, other, 0, n)
+            if (!Arrays.equals(ours, 0, n, other, 0, n)) return false
+            at += n
+        }
+        return true
+    }
+
+    /** [onto], from [original] to [version] as given, for tests. */
+    internal fun onto(
         theirs: ByteSource,
         version: PieceTree,
         original: OriginalBuffer,

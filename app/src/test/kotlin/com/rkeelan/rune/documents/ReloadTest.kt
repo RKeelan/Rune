@@ -9,6 +9,7 @@ import com.rkeelan.rune.QueuedExecutor
 import com.rkeelan.rune.canSave
 import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.Choice
+import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.editorStatus
 import com.rkeelan.rune.shutDownWhenDone
@@ -29,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.io.IOException
+import java.nio.file.Path
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -718,5 +720,62 @@ class ReloadTest {
         documents.resolve(document)
         main.idle()
         assertTrue(documents.find(notes.path)!!.overlapsOpen)
+    }
+
+    /** [notes], whose writes are refused, before they change it, once [refusing], as a provider refuses a lapsed grant. */
+    private class RefusingWrites(file: File) : DocumentFile by PathFile(file) {
+        @Volatile
+        var refusing = false
+        private val path = PathFile(file)
+
+        override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? {
+            if (refusing) throw FileUnchangedException(SecurityException("no access"))
+            return path.write(from, cancel, progress, recorded, overwrite)
+        }
+    }
+
+    @Test
+    fun `a save whose write failed leaves its edits to be put back on a file changed afterwards`() {
+        notes.writeText("one\ntwo\nthree\n")
+        val file = RefusingWrites(notes)
+        val documents = testDocuments(dir)
+        val document = open(documents, file)
+        type(document, 0, "# Today\n")
+        file.refusing = true
+        document.save()
+        main.idle()
+        assertTrue(document.saveState is SaveState.Failed)
+        assertTrue(document.dirty)
+        assertEquals("one\ntwo\nthree\n", notes.readText())
+        type(document, document.document.length, "after\n")
+        notes.writeText("one\nTWO\nthree\n")
+
+        documents.reload(document)
+        main.idle()
+        val reloaded = documents.find(notes.path)!!
+        assertNotSame(document, reloaded)
+        assertEquals("# Today\none\nTWO\nthree\nafter\n", text(reloaded))
+        assertTrue(reloaded.dirty)
+        assertTrue(documents.kept.isEmpty())
+    }
+
+    @Test
+    fun `a document with unsaved edits whose merge finds none to put back keeps them set aside`() {
+        notes.writeText("one\ntwo\n")
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        type(document, 4, "x")
+        document.document.replace(4, 1, ByteArray(0), 5)
+        document.onEdited(hasSelection = false)
+        assertTrue(document.dirty)
+        notes.writeText("one\ntwo\nthree\n")
+
+        documents.reload(document)
+        main.idle()
+        val reloaded = documents.find(notes.path)!!
+        assertNotSame(document, reloaded)
+        assertEquals("one\ntwo\nthree\n", text(reloaded))
+        assertEquals("notes.md", documents.kept.single().name)
+        assertEquals(Documents.RELOADED_SETTING_ASIDE, reloaded.notice)
     }
 }

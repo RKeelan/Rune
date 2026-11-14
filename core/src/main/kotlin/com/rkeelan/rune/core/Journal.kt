@@ -676,7 +676,7 @@ class Journal private constructor(
                             if (base.length != length) throw JournalException("Save $id wrote $length bytes of a version of ${base.length}")
                             val plan = SavePlan(base, archiveStart)
                             if (plan.archived != archiveLength) throw JournalException("Save $id archived $archiveLength bytes, not ${plan.archived}")
-                            document.installSave(base, plan, file, null)
+                            document.installSave(id, base, plan, file, null)
                             archiveEnd = archiveStart + archiveLength
                             saveBase = null
                         }
@@ -702,7 +702,7 @@ class Journal private constructor(
                         // The file made holds none of the document's versions.
                         RESTAMPED -> {
                             identity = readIdentity(d)
-                            document.replayUnsaved()
+                            document.replayRestamped()
                         }
 
                         OVERLAPS -> readOverlaps(d).let { document.replayOverlaps(it.edits, it.table) }
