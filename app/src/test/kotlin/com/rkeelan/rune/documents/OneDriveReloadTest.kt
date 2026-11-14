@@ -12,7 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Reloading a file in OneDrive, against the fake Graph: a save refused with 412 offers Keep theirs, which downloads the file again and
+ * Reloading a file in OneDrive, against the fake Graph: a save refused with 412 asks, and the bar's Reload downloads the file again and
  * sets the edits aside; a reload while the file is still arriving checks the file's tag, and leaves the download be if it has not
  * changed; and a reload whose download stalls can be cancelled.
  */
@@ -38,7 +38,7 @@ class OneDriveReloadTest : OneDriveTesting() {
     }
 
     @Test
-    fun `a save refused because the file changed on OneDrive offers Keep theirs, which downloads it again and sets the edits aside`() {
+    fun `a save refused because the file changed on OneDrive asks, and the bar's Reload downloads it again and sets the edits aside`() {
         val document = edited()
         fake.write(logId, "changed elsewhere\n".toByteArray())
         document.save()

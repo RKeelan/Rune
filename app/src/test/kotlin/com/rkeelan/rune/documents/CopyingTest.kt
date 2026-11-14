@@ -310,7 +310,7 @@ class CopyingTest {
     }
 
     @Test
-    fun `a copied document whose file changes on disk says so, and goes on showing the copy until a save overwrites the change`() {
+    fun `a copied document whose file changes on disk says so, goes on showing the copy, and asks before a save`() {
         val documents = testDocuments(dir)
         val document = openFile(documents, dir, "notes.md", "hello\n")
         type(document, 5, " world")
@@ -324,10 +324,8 @@ class CopyingTest {
         document.save()
         main.idle()
         assertEquals(SaveState.Conflict, document.saveState)
-        document.save(overwrite = true)
-        main.idle()
-        assertEquals(SaveState.Idle, document.saveState)
-        assertEquals("hello world\n", notes.readText())
-        assertFalse(document.fileChanged)
+        assertTrue("the copy can be compared with the change", document.canResolve)
+        assertEquals("changed elsewhere\n", notes.readText())
+        assertEquals("hello world\n", text(document))
     }
 }

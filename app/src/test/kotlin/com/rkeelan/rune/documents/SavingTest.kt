@@ -165,9 +165,10 @@ class SavingTest {
         document.save()
         waitFor("the save to find the change") { document.saveState == SaveState.Conflict }
         assertTrue(document.changedOnDisk)
-        assertFalse(document.canKeepMine)
+        assertFalse(document.canResolve)
+        assertFalse(document.canSaveAs)
 
-        document.save(overwrite = true)
+        document.save()
         main.idle()
         assertEquals(SaveState.Conflict, document.saveState)
         assertEquals("HELLO\n", notes.readText())

@@ -99,6 +99,6 @@ class RecoveredFile(private val kept: KeptJournal) : DocumentFile {
 
     override fun stamp(cancel: CancellationSignal?): FileStamp? = file.stamp(cancel)
 
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? =
-        file.write(from, cancel, progress, recorded, overwrite)
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?): FileStamp? =
+        file.write(from, cancel, progress, recorded)
 }

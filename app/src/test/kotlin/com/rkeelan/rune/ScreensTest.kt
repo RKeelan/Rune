@@ -18,6 +18,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -519,7 +520,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `saving a file changed since it was opened asks in place of the bar, saying where it changed, and Keep mine keeps the edits`() {
+    fun `saving a file changed since it was opened asks in place of the bar, with Cancel, Save as, and Resolve, which opens the conflicts`() {
         val log = openFile(documents, dir, "Log.md")
         File(dir, "Log.md").writeText("changed elsewhere\n")
         compose.runOnUiThread {
@@ -531,15 +532,69 @@ class ScreensTest {
         compose.onNodeWithTag("save").performClick()
         compose.onNodeWithTag("subtitle").assertTextEquals("Changed on disk since opened")
         compose.onNodeWithTag("conflict").assertExists()
-        compose.onNodeWithTag("resolve").assertExists()
+        compose.onNodeWithTag("cancel").assertIsEnabled()
+        compose.onNodeWithTag("conflict-save-as").assertIsEnabled()
+        compose.onNodeWithTag("reload").assertDoesNotExist()
         compose.onNodeWithTag("bar").assertDoesNotExist()
 
-        // The edits overlap the change, so Keep mine settles the overlap with them, and the save goes on to write them.
-        compose.onNodeWithTag("keep-mine").performClick()
+        // The edit conflicts with the change, so Resolve opens the conflict to settle, and nothing is saved.
+        compose.onNodeWithTag("resolve").assertIsEnabled().performClick()
         shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
-        compose.onNodeWithTag("bar").assertExists()
-        assertEquals("x# Log.md\n\nSome text.\n", File(dir, "Log.md").readText())
+        compose.onNodeWithTag("conflicts-left").assertTextEquals("1 conflict left")
+        compose.onNodeWithTag("subtitle").assertTextEquals("Your edits conflict with the changes from disk")
+        assertEquals("changed elsewhere\n", File(dir, "Log.md").readText())
+    }
+
+    @Test
+    fun `a file read in place that changed has Resolve disabled, saying why, and Reload in place of Save as, which sets the edits aside`() {
+        // Not copied on opening, so that the document reads its file.
+        documents = testDocuments(dir, copyLimit = 0)
+        closing = Closing(documents)
+        val log = openFile(documents, dir, "Log.md")
+        // The same size, so that every read of the file still succeeds, and the save's own check finds the change.
+        File(dir, "Log.md").writeText("# Log.md\n\nSome TEXT.\n")
+        File(dir, "Log.md").setLastModified(File(dir, "Log.md").lastModified() + 2_000)
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("save").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("subtitle").assertTextEquals("Changed on disk while Rune was still reading it")
+        compose.onNodeWithTag("resolve").assertIsNotEnabled()
+        compose.onNodeWithTag("conflict-save-as").assertDoesNotExist()
+
+        compose.onNodeWithTag("reload").assertIsEnabled().performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("subtitle").assertTextEquals(Documents.RELOADED_SETTING_ASIDE)
+        assertEquals("# Log.md\n\nSome TEXT.\n", File(dir, "Log.md").readText())
+        back()
+        compose.onNodeWithText("Edits not put back").assertExists()
+    }
+
+    @Test
+    fun `Save as in the bar that asks about a changed file opens the picker titled Save as`() {
+        val log = openFile(documents, dir, "Log.md")
+        File(dir, "Log.md").writeText("changed elsewhere\n")
+        compose.runOnUiThread {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+            navigation.reset(listOf(Screen.Home, Screen.Editor(log.key)))
+        }
+        show()
+        compose.onNodeWithTag("save").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("conflict-save-as").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key), Screen.Picker), navigation.stack)
+        compose.onNodeWithTag("title").assertTextEquals("Save as")
+        compose.onNodeWithTag("back").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("conflict").assertExists()
     }
 
     @Test
@@ -560,7 +615,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `Keep theirs in the bar that asks about a changed file opens the new version in the same editor, without the edits that overlap`() {
+    fun `Resolve in the bar that Reload brings up opens the new version in the same editor, with the conflict to settle`() {
         val log = openFile(documents, dir, "Log.md")
         File(dir, "Log.md").writeText("changed elsewhere\n")
         compose.runOnUiThread {
@@ -572,25 +627,19 @@ class ScreensTest {
         compose.onNodeWithTag("menu").performClick()
         compose.onNodeWithTag("menu-reload").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("subtitle").assertTextEquals("Changed on disk since opened; 1 edit overlaps")
-        compose.onNodeWithTag("keep-mine").assertExists()
+        compose.onNodeWithTag("subtitle").assertTextEquals("Changed on disk since opened; 1 edit conflicts")
 
-        compose.onNodeWithTag("keep-theirs").performClick()
+        compose.onNodeWithTag("resolve").performClick()
         shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
-        compose.onNodeWithTag("bar").assertExists()
-        compose.onNodeWithTag("subtitle").assertTextContains("No overlaps left · ", substring = true)
         assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+        compose.onNodeWithTag("conflicts-left").assertTextEquals("1 conflict left")
         val reloaded = documents.find(log.key)!!
-        assertEquals("changed elsewhere\n", String(reloaded.document.tree.bytes(0, reloaded.document.length.toInt())))
-
-        // Undo returns to settling the overlap.
-        compose.onNodeWithTag("undo").performClick()
-        compose.onNodeWithTag("overlaps-left").assertTextEquals("1 overlap left")
+        assertEquals(1, reloaded.openOverlaps)
 
         back()
         compose.onAllNodesWithTag("document").assertCountEquals(1)
-        compose.onAllNodesWithTag("document")[0].assertTextContains("Overlaps to resolve", substring = true)
+        compose.onAllNodesWithTag("document")[0].assertTextContains("Conflicts to resolve", substring = true)
     }
 
     @Test
@@ -612,7 +661,7 @@ class ScreensTest {
         val reloaded = documents.find(log.key)!!
         assertEquals("ONE\ntwo\nthree!\n", String(reloaded.document.tree.bytes(0, reloaded.document.length.toInt())))
         compose.onNodeWithTag("subtitle").assertTextEquals("Merged 1 change from disk")
-        compose.onNodeWithTag("overlaps-left").assertTextEquals("1 overlap left")
+        compose.onNodeWithTag("conflicts-left").assertTextEquals("1 conflict left")
         compose.onNodeWithTag("save").assertIsNotEnabled()
         compose.onNodeWithTag("bar").assertDoesNotExist()
         compose.onNodeWithTag("menu").performClick()
@@ -626,7 +675,7 @@ class ScreensTest {
         compose.waitForIdle()
         assertEquals("ONE\ntwo\nTHREE\n", String(reloaded.document.tree.bytes(0, reloaded.document.length.toInt())))
         compose.onNodeWithTag("bar").assertExists()
-        compose.onNodeWithTag("subtitle").assertTextContains("No overlaps left · ", substring = true)
+        compose.onNodeWithTag("subtitle").assertTextContains("No conflicts left · ", substring = true)
         compose.onNodeWithTag("save").assertIsEnabled()
     }
 
@@ -774,6 +823,6 @@ class ScreensTest {
         compose.waitForIdle()
         assertEquals(listOf(Screen.Home), navigation.stack)
         assertTrue(documents.find(log.key)!!.overlapsOpen)
-        compose.onAllNodesWithTag("document")[0].assertTextContains("Overlaps to resolve", substring = true)
+        compose.onAllNodesWithTag("document")[0].assertTextContains("Conflicts to resolve", substring = true)
     }
 }

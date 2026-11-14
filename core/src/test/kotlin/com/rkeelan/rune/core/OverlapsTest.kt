@@ -151,21 +151,6 @@ class OverlapsTest {
     }
 
     @Test
-    fun `settling every overlap one way is one undo step`() {
-        val document = document(journaled = false)
-        document.resolve()
-        document.settleAll(Choice.THEIRS, 0)
-        assertEquals("a\nB\nc\nD\nE\n", document.text())
-        assertEquals(listOf("B\n", "D\nE\n"), document.resolvedMarks())
-        assertFalse(document.hasOpenOverlaps)
-        document.undo(0)
-        assertEquals(listOf("b!\n" to "B\n", "d!\n" to "D\nE\n"), document.open())
-        document.settleAll(Choice.YOURS, 0)
-        assertEquals("a\nb!\nc\nd!\n", document.text())
-        assertEquals(listOf("b!\n", "d!\n"), document.resolvedMarks())
-    }
-
-    @Test
     fun `an overlap whose lines are deleted stays open where they were, and Theirs fills it`() {
         val document = document(journaled = false)
         document.resolve()
@@ -181,14 +166,16 @@ class OverlapsTest {
         val document = document()
         document.resolve()
         assertThrows(IllegalStateException::class.java) { document.beginSave() }
-        document.settleAll(Choice.YOURS, 0)
+        document.settleEvery(Choice.YOURS)
         val save = document.beginSave()
         assertTrue(save.write())
         document.finishSave(save)
         document.journal!!.flush()
         document.markSaved(save, identity(file))
         assertTrue(document.overlaps.isEmpty)
-        // Undo returns to the version with overlaps open, which keeps them but not its marks.
+        // Undo returns to the versions with overlaps open, which keep them but not their marks.
+        document.undo(0)
+        assertEquals(1, document.overlaps.open.size)
         document.undo(0)
         assertEquals(2, document.overlaps.open.size)
         assertTrue(document.overlaps.marks.isEmpty())
@@ -197,6 +184,7 @@ class OverlapsTest {
         document.journal!!.flush()
         val replayed = recoverCopy()
         assertEquals(document.overlaps, replayed.overlaps)
+        replayed.redo(0)
         replayed.redo(0)
         assertTrue(replayed.overlaps.isEmpty)
     }
@@ -228,6 +216,34 @@ class OverlapsTest {
         document.journal!!.flush()
         assertFalse(Journal.status(directory).overlaps)
         assertTrue(Journal.status(directory).modified)
+    }
+
+    @Test
+    fun `a journal that records every overlap kept as it was replays with none left open`() {
+        val document = document()
+        document.resolve()
+        document.journal!!.recordSettle(Overlaps.ALL, Choice.YOURS, 0)
+        document.journal!!.flush()
+        assertFalse(Journal.status(directory).overlaps)
+        val replayed = recoverCopy()
+        assertEquals("a\nb!\nc\nd!\n", replayed.text())
+        assertFalse(replayed.hasOpenOverlaps)
+        assertEquals(listOf("b!\n", "d!\n"), replayed.resolvedMarks())
+    }
+
+    @Test
+    fun `a journal that records every overlap settled with the other side's lines replays with none left open`() {
+        val document = document()
+        document.resolve()
+        // The edits such a settling made, last first, and then its record.
+        document.replace(7, 3, bytes("D\nE\n"), 7)
+        document.replace(2, 3, bytes("B\n"), 2)
+        document.journal!!.recordSettle(Overlaps.ALL, Choice.THEIRS, 0)
+        document.journal!!.flush()
+        assertFalse(Journal.status(directory).overlaps)
+        val replayed = recoverCopy()
+        assertEquals("a\nB\nc\nD\nE\n", replayed.text())
+        assertFalse(replayed.hasOpenOverlaps)
     }
 
     @Test
@@ -281,4 +297,9 @@ class OverlapsTest {
     private companion object {
         const val THEIRS = "a\nb\nc\nd\n"
     }
+}
+
+/** Settles each open overlap by [choice], one at a time. */
+internal fun Document.settleEvery(choice: Choice) {
+    for (number in overlaps.open.map { it.number }) settle(number, choice, 0)
 }

@@ -42,7 +42,7 @@ internal sealed class Piece(val number: Int) {
     abstract val height: Int
 }
 
-/** The strip above an overlap's lines: "Overlap 2", and Yours, Theirs, and Both, which settle it. */
+/** The strip above an overlap's lines: "Conflict 2", and Yours, Theirs, and Both, which settle it. */
 internal class Strip(number: Int, override val height: Int) : Piece(number)
 
 /**
@@ -83,7 +83,7 @@ internal class Theirs(
 }
 
 /**
- * Draws the overlaps' pieces, in [colours], with [label] for "Overlap 2", [action] for the strip's actions, and [caption] for the
+ * Draws the overlaps' pieces, in [colours], with [label] for "Conflict 2", [action] for the strip's actions, and [caption] for the
  * other side's caption, and finds which of the strip's actions a touch lands on. Actions are spaced [actionPad] either side of
  * their labels, and the bars beside the user's lines and the other side's are [bar] wide.
  */
@@ -127,7 +127,7 @@ internal class OverlapPainter(
         canvas.drawRect(0f, top, width.toFloat(), top + 1, fill)
         canvas.drawRect(0f, bottom - 1, width.toFloat(), bottom, fill)
         label.color = colours.label
-        canvas.drawText("Overlap ${strip.number}", textLeft, centred(label, top, bottom), label)
+        canvas.drawText("Conflict ${strip.number}", textLeft, centred(label, top, bottom), label)
         action.color = colours.action
         var right = width - end
         for ((_, text) in actions) {

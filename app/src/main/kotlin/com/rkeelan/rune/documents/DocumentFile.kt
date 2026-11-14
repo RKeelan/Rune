@@ -92,9 +92,8 @@ interface DocumentFile {
      * stamp. Once [cancel] is cancelled, it makes no further call to the provider and no further write, and throws
      * [OperationCanceledException]; a provider that honours the signal can throw it sooner.
      *
-     * A file that [checksAsItWrites] writes only while it is as [recorded], its stamp when it was opened or last saved, says,
-     * unless [overwrite], and otherwise throws [FileChangedException]. Other files ignore both, since a save compares their stamps
-     * before it writes.
+     * A file that [checksAsItWrites] writes only while it is as [recorded], its stamp when it was opened or last saved, says, and
+     * otherwise throws [FileChangedException]. Other files ignore it, since a save compares their stamps before it writes.
      *
      * A file on the device is forced to storage before the write says it is written, unless its provider gives a descriptor that
      * cannot be forced, so that a power cut after the write cannot leave it empty or partial.
@@ -102,7 +101,7 @@ interface DocumentFile {
      * A write that throws [FileUnchangedException] has left the file as it was. One that throws [WriteUnconfirmedException] has left
      * it whole, as it was or as written. Any other that stops part way can leave it partial, unless the file [writesWhole].
      */
-    fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp?
+    fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?): FileStamp?
 
     /**
      * Whether the file now holds what its last write sent, for a write whose outcome was unknown: one that threw
@@ -222,7 +221,7 @@ class SafFile(context: Context, val uri: Uri, private val lastName: String? = nu
         null
     }
 
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? =
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?): FileStamp? =
         writeThrough(from, cancel, progress, ::openForWriting)
 
     /**
@@ -288,7 +287,7 @@ class PathFile(private val file: File) : DocumentFile {
 
     override fun stamp(cancel: CancellationSignal?): FileStamp? = if (file.exists()) FileStamp(file.length(), file.lastModified()) else null
 
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? =
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?): FileStamp? =
         writeThrough(from, cancel, progress) {
             // A file that cannot be opened is not truncated either.
             val out =

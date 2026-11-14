@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Reload: a file that has not changed is left as it is, edits and all; a changed file without edits opens again in place; and a
- * changed file with edits asks first, as a save does, with Keep theirs setting the edits aside as a kept journal, which a new process
+ * changed file with edits asks first, as a save does, with the bar's Reload setting the edits aside as a kept journal, which a new process
  * lists and never replays. A reload that fails, or is cancelled, while it waits on the provider leaves the document as it was.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -195,7 +195,7 @@ class ReloadTest {
     }
 
     @Test
-    fun `reloading a changed file with edits asks first, and Keep theirs sets the edits aside for Home to list, recoverable as text`() {
+    fun `reloading a changed file with edits asks first, and the bar's Reload sets the edits aside for Home to list, recoverable as text`() {
         val documents = testDocuments(dir)
         val document = open(documents, PathFile(notes))
         type(document, 5, " world")
@@ -204,7 +204,8 @@ class ReloadTest {
         documents.reload(document)
         main.idle()
         assertEquals("it asks, as a save does", SaveState.Conflict, document.saveState)
-        assertTrue(document.canKeepMine)
+        assertTrue(document.canResolve)
+        assertTrue(document.canSaveAs)
         assertSame(document, documents.find(notes.path))
 
         documents.reloadSettingAside(document)
@@ -279,7 +280,7 @@ class ReloadTest {
     }
 
     @Test
-    fun `Keep theirs after a save finds the change puts the edits back where they touch no line that changed`() {
+    fun `the bar's Reload after a save finds the change puts the edits back where they touch no line that changed`() {
         notes.writeText("one\ntwo\nthree\n")
         val documents = testDocuments(dir)
         val document = open(documents, PathFile(notes))
@@ -378,7 +379,7 @@ class ReloadTest {
     }
 
     @Test
-    fun `Keep mine in the bar that Reload brings up saves the edits over the change, and Cancel leaves everything as it was`() {
+    fun `Cancel in the bar that Reload brings up leaves everything as it was`() {
         val documents = testDocuments(dir)
         val document = open(documents, PathFile(notes))
         type(document, 5, " world")
@@ -393,19 +394,10 @@ class ReloadTest {
         assertEquals("changed elsewhere\n", notes.readText())
         assertTrue(document.dirty)
         assertTrue(documents.kept.isEmpty())
-
-        documents.reload(document)
-        main.idle()
-        document.save(overwrite = true)
-        main.idle()
-        assertEquals(SaveState.Idle, document.saveState)
-        assertEquals("hello world\n", notes.readText())
-        assertFalse(document.dirty)
-        assertTrue(documents.kept.isEmpty())
     }
 
     @Test
-    fun `a document that stopped reading its changed file cannot be saved, and asks with Keep theirs but not Keep mine`() {
+    fun `a document that stopped reading its changed file cannot be saved, and asks with Resolve disabled and Reload for Save as`() {
         // Not copied on opening, so that the document reads its file.
         val documents = testDocuments(dir, copyLimit = 0)
         val document = open(documents, PathFile(notes))
@@ -419,7 +411,10 @@ class ReloadTest {
         document.save()
         main.idle()
         assertEquals(SaveState.Conflict, document.saveState)
-        assertFalse(document.canKeepMine)
+        assertFalse(document.canResolve)
+        assertFalse(document.canSaveAs)
+        assertEquals(OpenDocument.CannotResolve.STILL_READING, document.cannotResolve)
+        assertEquals("Changed on disk while Rune was still reading it", editorStatus(document))
         assertEquals("changed elsewhere\n", notes.readText())
 
         // The menu's Reload asks without asking the file again.
@@ -451,12 +446,48 @@ class ReloadTest {
         assertTrue(document.changedOnDisk)
         assertEquals(SaveState.Conflict, document.saveState)
         assertFalse(document.canResolve)
-        assertFalse(document.canKeepMine)
+        assertFalse(document.canSaveAs)
 
-        document.save(overwrite = true)
+        document.save()
         main.idle()
         assertEquals(SaveState.Conflict, document.saveState)
         assertEquals("HELLO\n", notes.readText())
+    }
+
+    @Test
+    fun `a file read in place whose read failed, though unchanged, says Rune has stopped reading it`() {
+        // Not copied on opening, so that the document reads its file.
+        val documents = testDocuments(dir, copyLimit = 0)
+        val document = open(documents, PathFile(notes))
+        type(document, 5, " world")
+        document.onChangedOnDisk("read failed")
+        document.save()
+        main.idle()
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertEquals(OpenDocument.CannotResolve.STOPPED_READING, document.cannotResolve)
+        assertEquals("Changed on disk; Rune has stopped reading it", editorStatus(document))
+    }
+
+    @Test
+    fun `a changed file asked about without unsaved edits says so, and the bar's Reload opens it again, setting nothing aside`() {
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        notes.writeText("changed elsewhere\n")
+        document.save()
+        main.idle()
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertEquals(OpenDocument.CannotResolve.NO_EDITS, document.cannotResolve)
+        assertEquals("Changed on disk since opened; no unsaved edits", editorStatus(document))
+
+        documents.reloadSettingAside(document)
+        main.idle()
+        val reloaded = documents.find(notes.path)!!
+        assertEquals("changed elsewhere\n", text(reloaded))
+        assertFalse(reloaded.dirty)
+        assertEquals(SaveState.Idle, reloaded.saveState)
+        assertEquals("Reloaded notes.md", reloaded.notice)
+        assertTrue("nothing is set aside", documents.kept.isEmpty())
+        assertFalse(File(dir, "private").list().orEmpty().any { DocumentHost.KEPT in it })
     }
 
     @Test
@@ -591,7 +622,7 @@ class ReloadTest {
     }
 
     @Test
-    fun `a reload asks how many edits overlap the changes, and Resolve opens the overlaps, which survive the app being killed`() {
+    fun `a reload asks how many edits conflict with the changes, and Resolve opens the conflicts, which survive the app being killed`() {
         notes.writeText("one\ntwo\nthree\n")
         val documents = testDocuments(dir)
         val document = open(documents, PathFile(notes))
@@ -603,7 +634,7 @@ class ReloadTest {
         assertEquals(SaveState.Conflict, document.saveState)
         assertEquals(1, document.conflictOverlaps)
         assertTrue(document.canResolve)
-        assertEquals("Changed on disk since opened; 1 edit overlaps", editorStatus(document))
+        assertEquals("Changed on disk since opened; 1 edit conflicts", editorStatus(document))
 
         documents.resolve(document)
         main.idle()
@@ -630,38 +661,7 @@ class ReloadTest {
     }
 
     @Test
-    fun `Keep mine and Keep theirs after a reload settle every overlap, unsaved, and keep the changes that merged`() {
-        for (settle in listOf(Choice.YOURS, Choice.THEIRS)) {
-            notes.writeText("one\ntwo\nthree\nfour\n")
-            val documents = testDocuments(folder.newFolder())
-            val document = open(documents, PathFile(notes))
-            type(document, 7, "!") // two!
-            notes.writeText("one\nTWO\nthree\nFOUR\n")
-            documents.reload(document)
-            main.idle()
-            assertEquals(SaveState.Conflict, document.saveState)
-
-            documents.resolve(document, settle = settle)
-            main.idle()
-            val settled = documents.find(notes.path)!!
-            assertEquals(if (settle == Choice.YOURS) "one\ntwo!\nthree\nFOUR\n" else "one\nTWO\nthree\nFOUR\n", text(settled))
-            assertFalse(settled.overlapsOpen)
-            assertTrue(settled.overlapsResolved)
-            assertTrue(settled.dirty)
-            assertTrue(canSave(settled))
-            assertTrue(editorStatus(settled).startsWith("No overlaps left · "))
-            // Undo returns to settling the overlap one at a time.
-            settled.document.undo(0)
-            settled.onEdited(hasSelection = false)
-            assertEquals(1, settled.openOverlaps)
-            assertEquals("one\ntwo!\nthree\nFOUR\n", text(settled))
-            assertEquals("Merged 1 change from disk", editorStatus(settled))
-            documents.close(settled)
-        }
-    }
-
-    @Test
-    fun `edits that cannot be put back leave Resolve out, and say so`() {
+    fun `edits that cannot be put back disable Resolve, and say so, while Save as stays`() {
         notes.writeText("one\ntwo\nthree\n")
         val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
         host.mergeLimits = com.rkeelan.rune.core.MergeLimits(maxInserted = 1)
@@ -676,31 +676,8 @@ class ReloadTest {
         assertEquals(SaveState.Conflict, document.saveState)
         assertTrue(document.mergeRefused)
         assertFalse(document.canResolve)
+        assertTrue(document.canSaveAs)
         assertEquals("Too many changes to merge", editorStatus(document))
-    }
-
-    @Test
-    fun `Keep mine and Keep theirs after a save finds the change settle every overlap and finish the save`() {
-        for (settle in listOf(Choice.YOURS, Choice.THEIRS)) {
-            notes.writeText("one\ntwo\nthree\nfour\n")
-            val documents = testDocuments(folder.newFolder())
-            val document = open(documents, PathFile(notes))
-            type(document, 7, "!") // two!
-            notes.writeText("one\nTWO\nthree\nFOUR\n")
-            document.save()
-            main.idle()
-            assertEquals(SaveState.Conflict, document.saveState)
-            assertNull("a save does not know how many overlap", document.conflictOverlaps)
-
-            documents.resolve(document, settle = settle)
-            main.idle()
-            val saved = documents.find(notes.path)!!
-            val want = if (settle == Choice.YOURS) "one\ntwo!\nthree\nFOUR\n" else "one\nTWO\nthree\nFOUR\n"
-            assertEquals(want, notes.readText())
-            assertFalse(saved.dirty)
-            assertFalse(saved.overlapsResolved)
-            documents.close(saved)
-        }
     }
 
     @Test
@@ -721,7 +698,7 @@ class ReloadTest {
     }
 
     @Test
-    fun `a read that fails while the edits are fitted keeps Resolve, says why, and leaves Keep mine as it was`() {
+    fun `a read that fails while the edits are fitted keeps Resolve, and says why`() {
         notes.writeText("one\ntwo\nthree\n")
         val file = GatedFile(notes)
         val documents = testDocuments(dir)
@@ -751,9 +728,9 @@ class ReloadTest {
         var refusing = false
         private val path = PathFile(file)
 
-        override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? {
+        override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?): FileStamp? {
             if (refusing) throw FileUnchangedException(SecurityException("no access"))
-            return path.write(from, cancel, progress, recorded, overwrite)
+            return path.write(from, cancel, progress, recorded)
         }
     }
 

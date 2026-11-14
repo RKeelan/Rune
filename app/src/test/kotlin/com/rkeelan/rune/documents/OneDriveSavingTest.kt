@@ -14,7 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Saving a file in OneDrive, against the fake Graph: an upload with `If-Match` on the tag recorded, and only Keep mine without it;
+ * Saving a file in OneDrive, against the fake Graph: an upload always with `If-Match` on the tag recorded;
  * a file changed, deleted, offline, or needing a sign-in, each saying so with the edits kept; a save whose outcome is unknown, after
  * a lost answer or a Cancel once everything was sent, counting as unsaved until the file's hash shows it took effect; a save asked
  * for while the file arrives waiting for it; and a file that stopped arriving not saved at all.
@@ -48,9 +48,9 @@ class OneDriveSavingTest : OneDriveTesting() {
         return document
     }
 
-    /** Saves [document], as Save or [overwrite] does, and waits for the save to end. */
-    private fun save(document: OpenDocument, overwrite: Boolean = false) {
-        document.save(overwrite)
+    /** Saves [document], as Save does, and waits for the save to end. */
+    private fun save(document: OpenDocument) {
+        document.save()
         waitFor("the save to end") { document.saveState !is SaveState.Saving }
     }
 
@@ -73,7 +73,7 @@ class OneDriveSavingTest : OneDriveTesting() {
     }
 
     @Test
-    fun `a file changed on OneDrive since it was opened asks before overwriting the change, and Keep mine does`() {
+    fun `a file changed on OneDrive since it was opened asks before overwriting the change`() {
         val document = edited()
         fake.write(logId, "changed elsewhere\n".toByteArray())
         save(document)
@@ -81,12 +81,8 @@ class OneDriveSavingTest : OneDriveTesting() {
         assertEquals("Changed on OneDrive since opened", changedMessage(document))
         assertEquals("changed elsewhere\n", content())
         assertTrue(document.dirty)
-
-        save(document, overwrite = true)
-        assertEquals(SaveState.Idle, document.saveState)
-        assertEquals(tagged + text, content())
-        assertEquals(null, sessionTags().last())
-        assertFalse(document.dirty)
+        assertTrue(document.canResolve)
+        assertTrue(document.canSaveAs)
     }
 
     @Test

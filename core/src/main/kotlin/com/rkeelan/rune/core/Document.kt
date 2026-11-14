@@ -226,17 +226,6 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         if (!replaying) journal?.recordSettle(number, choice, cursorBefore)
     }
 
-    /**
-     * Settles every open overlap by [choice], Yours or Theirs, as one undo step, as Keep mine and Keep theirs do, so that one Undo
-     * returns to settling them one at a time.
-     */
-    fun settleAll(choice: Choice, cursorBefore: Long) {
-        require(choice != Choice.BOTH) { "Every overlap is settled one way" }
-        if (!hasOpenOverlaps) return
-        settle(overlaps.open, Overlaps.ALL, choice, cursorBefore)
-        if (!replaying) journal?.recordSettle(Overlaps.ALL, choice, cursorBefore)
-    }
-
     /** The other side's lines of [overlap], from the add buffer. */
     fun theirs(overlap: Overlap): ByteArray = ByteArray(Math.toIntExact(overlap.theirsLength)).also {
         buffers.add.read(overlap.theirsStart, it, 0, it.size)

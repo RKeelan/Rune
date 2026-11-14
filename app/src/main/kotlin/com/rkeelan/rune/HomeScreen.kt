@@ -236,7 +236,7 @@ fun HomeScreen(
                         when {
                             document.isSaving -> "Saving…"
                             document.isReloading -> "Opening…"
-                            document.overlapsOpen -> "Overlaps to resolve"
+                            document.overlapsOpen -> "Conflicts to resolve"
                             document.suspect -> "Edits to check"
                             document.dirty -> "Unsaved edits"
                             else -> null

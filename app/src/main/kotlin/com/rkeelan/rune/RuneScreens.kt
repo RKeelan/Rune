@@ -118,7 +118,7 @@ fun RuneScreens(
                         onSaveAs = { picker.saveAs(screen, document) },
                         onReload = { at -> documents.reload(document, at) },
                         onReloadSettingAside = { at -> documents.reloadSettingAside(document, at) },
-                        onResolve = { at, settle -> documents.resolve(document, at, settle) },
+                        onResolve = { at -> documents.resolve(document, at) },
                         onCancelReload = { documents.cancelReload(document) },
                         onRename = (document.file as? OneDriveFile)?.let { file ->
                             { name, done ->

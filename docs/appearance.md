@@ -53,7 +53,7 @@ These are Rune's own.
 * `currentMatch` and `onCurrentMatch`: the match the search is on. Light gilt at 70% under ink, 8.7:1; dark solid gilt under text in the paper's colour, 8.1:1.
 * `shade`: the ground of a row that is pressed, or that is being opened or listed. `onSurface` at 8%, on which muted ink is 4.6:1 in light and 5.0:1 in dark.
 * `shadow`: the colour shadows are drawn in. Light #28140A at 24%, dark black at 50%.
-* `yours`: the ground of the user's lines in an overlap still to settle. Light `primary` at 7%, dark at 9%.
+* `yours`: the ground of the user's lines in a conflict still to settle. Light `primary` at 7%, dark at 9%.
 * `theirs`: the ground of the other side's lines beside them. Light `tertiary` at 12%, dark at 10%.
 
 #### Highlighting and the editor
@@ -161,7 +161,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 * A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Create, New file here, the picker's Sign in, the Cancel beside a slow open, and Home's Update are tooled buttons.
 * A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in and Sign out are cloth buttons.
-* A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. The editor's Cancel, Overwrite, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`.
+* A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. The editor's Cancel, Save as, Reload, Resolve, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`. A text button that cannot be used now, as Resolve can be, keeps its place, its label stamped in `burnished`.
 * Pressed, a button sinks. Disabled, its label and border are stamped in `burnished`, and it keeps its place.
 
 ### Stamped icon buttons
@@ -233,11 +233,11 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * The scrollbar's thumb is `outline`.
 * The floating toolbar that offers Cut, Copy, and Paste over a selection is the system's, drawn in the system's colours.
 
-### Overlaps
+### Conflicts
 
-* An overlap's strip runs the width of the view, 48 dp high, on `surfaceContainer` between hairlines of `outlineVariant`. "Overlap 2" is in `onSurfaceVariant`, Source Serif 4 italic at 14 sp, where the text starts; Yours, Theirs, and Both end it, in `primary`, Crimson Pro 600 at 14 sp in capitals spaced 0.12 em, 9 dp either side of each. The strip the previous and next arrows last showed is shaded with `shade`, with a 3 dp bar of `primary` at its start.
+* A conflict's strip runs the width of the view, 48 dp high, on `surfaceContainer` between hairlines of `outlineVariant`. "Conflict 2" is in `onSurfaceVariant`, Source Serif 4 italic at 14 sp, where the text starts; Yours, Theirs, and Both end it, in `primary`, Crimson Pro 600 at 14 sp in capitals spaced 0.12 em, 9 dp either side of each. The strip the previous and next arrows last showed is shaded with `shade`, with a 3 dp bar of `primary` at its start.
 * The user's lines are on `yours`, with a 3 dp bar of `primary` at the view's left edge. The other side's lines are on `theirs`, with a 3 dp bar of `tertiary`, under their caption, "On OneDrive", in `tertiary`, Crimson Pro 600 at 12 sp in capitals spaced 0.16 em, and set as the text is, in `onSurface`, without line numbers. 6 dp of paper follow them.
-* A line a merge brought in has a 3 dp bar 2 dp from the view's left edge, in `tertiary`, and a line of a settled overlap one in `primary`, each 3 dp short of its row's top and bottom.
+* A line a merge brought in has a 3 dp bar 2 dp from the view's left edge, in `tertiary`, and a line of a settled conflict one in `primary`, each 3 dp short of its row's top and bottom.
 * The margin rule is drawn over the strip and the grounds.
 
 ## Accessibility

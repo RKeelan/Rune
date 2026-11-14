@@ -62,7 +62,10 @@ class Overlaps(val open: List<Overlap>, val marks: List<Mark>) {
     companion object {
         val NONE = Overlaps(emptyList(), emptyList())
 
-        /** The number that [resolved] takes for every open overlap. */
+        /**
+         * The number that [resolved] takes for every open overlap. Nothing in Rune settles every overlap at once, but journals written
+         * by Rune 0.1.2 or earlier may record it, and replaying a journal reads it.
+         */
         const val ALL = -1
 
         /** [ranges], in order and apart, in the version [change] makes (see [mapped]). */

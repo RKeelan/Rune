@@ -266,7 +266,7 @@ class MergeBaseTest {
             }
 
             val merged = merged(current, replaced.joinToString(""))
-            merged.settleAll(Choice.YOURS, 0)
+            merged.settleEvery(Choice.YOURS)
 
             // Every edit is in the text, and where the file changed none of the user's lines, the text is both sides' changes exactly.
             for (i in lines.indices) if (owner[i] >= 2) assertTrue(edited[i] in merged.text())

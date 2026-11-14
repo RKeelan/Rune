@@ -334,8 +334,8 @@ internal fun ClothButton(label: String, onClick: () -> Unit, modifier: Modifier 
 }
 
 /**
- * A text button, as the editor's Cancel and Keep mine are on its bar: its label stamped in gilt, with no border, 48 dp high. On the
- * snackbar, which is not cloth, it is in [colour] and not [stamped].
+ * A text button, as the editor's Cancel and Resolve are on its bar: its label stamped in gilt, or in burnished while disabled, with
+ * no border, 48 dp high. On the snackbar, which is not cloth, it is in [colour] and not [stamped].
  */
 @Composable
 internal fun BarTextButton(
@@ -344,17 +344,19 @@ internal fun BarTextButton(
     modifier: Modifier = Modifier,
     colour: Color = LocalRuneColours.current.gilt,
     stamped: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val shape = MaterialTheme.shapes.extraSmall
+    val shown = if (enabled) colour else LocalRuneColours.current.burnished
     Box(
         modifier
             .heightIn(min = 48.dp)
-            .clickable(interactionSource = null, indication = sinkPress(shape), role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = null, indication = sinkPress(shape), enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         val style = MaterialTheme.typography.labelMedium
-        Capitals(label, style = if (stamped) style.stamped() else style, colour = colour)
+        Capitals(label, style = if (stamped) style.stamped() else style, colour = shown)
     }
 }
 

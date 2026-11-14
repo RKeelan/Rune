@@ -39,7 +39,7 @@ import kotlin.concurrent.thread
  * original, as it does a copy made on opening. The download needs room for the whole file, which [freeSpace] says whether there is.
  *
  * Saving uploads the file whole, with `If-Match` on the `cTag` the document recorded, so that OneDrive itself refuses to replace a
- * file changed since (see [write]). Only Keep mine uploads without it. A file deleted from OneDrive refuses the save with
+ * file changed since (see [write]). A file deleted from OneDrive refuses the save with
  * [FileDeletedException].
  */
 class OneDriveFile(
@@ -279,7 +279,7 @@ class OneDriveFile(
 
     /**
      * Uploads [from] over the file, replacing it whole or not at all (see [GraphClient.upload]), with `If-Match` on the tag
-     * [recorded] holds, unless [overwrite]. A stamp with no tag, and a file whose last write is unconfirmed, have the item fetched
+     * [recorded] holds. A stamp with no tag, and a file whose last write is unconfirmed, have the item fetched
      * first ([tagToMatch]). It never says it is [WriteProgress.written], since the file's stamp comes with the commit; instead it
      * asks [WriteProgress.committing] before sending what completes the file.
      *
@@ -287,7 +287,7 @@ class OneDriveFile(
      * file changed since [recorded], [CannotSaveException] for one left as it was, and [WriteUnconfirmedException] where whether
      * the file took the upload is unknown, which the file's hash may tell later ([holdsUnconfirmedWrite]).
      */
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? {
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?): FileStamp? {
         val cancellation = Cancellation()
         cancel.setOnCancelListener(cancellation::cancel)
         // This write's own, once it has gone on to send what completes the file.
@@ -295,7 +295,7 @@ class OneDriveFile(
         deletedFrom = null
         try {
             val graph = graph()
-            val ifMatch = if (overwrite) null else tagToMatch(graph, recorded, cancellation)
+            val ifMatch = tagToMatch(graph, recorded, cancellation)
             val size = Files.size(from)
             val started = SystemClock.elapsedRealtime()
             val result =
@@ -369,7 +369,7 @@ class OneDriveFile(
      * the item is fetched first. A last write that the file's hash shows took effect gives the file's own tag, since the file then
      * holds Rune's own text; a stamp with no tag gives the file's, if its size and last-modified time are still those recorded.
      * Otherwise a file that has changed throws [FileChangedException], and one Graph gives no tag throws [CannotSaveException],
-     * since a save sends no `If-Match` only to overwrite.
+     * since a save always sends `If-Match`.
      */
     private fun tagToMatch(graph: GraphClient, recorded: FileStamp?, cancel: Cancellation): String {
         val earlier = sent

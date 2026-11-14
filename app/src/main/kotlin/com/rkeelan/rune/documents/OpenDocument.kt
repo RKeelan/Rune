@@ -14,7 +14,6 @@ import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import com.rkeelan.rune.core.Buffers
 import com.rkeelan.rune.core.ByteSource
-import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.ClosesWhenIdle
 import com.rkeelan.rune.core.Difference
 import com.rkeelan.rune.core.Document
@@ -63,7 +62,7 @@ import kotlin.concurrent.thread
 sealed interface SaveState {
     data object Idle : SaveState
 
-    /** The file has changed on disk since it was opened; saving waits for Keep mine, Keep theirs, or Cancel. */
+    /** The file has changed on disk since it was opened; the bar asks what to do, with Cancel, Resolve, and Save as or Reload. */
     data object Conflict : SaveState
 
     /** The document's edits were put back on a changed file and have not been checked; saving waits for Save anyway or Cancel. */
@@ -487,9 +486,6 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     var canCancelReload by mutableStateOf(false)
         private set
 
-    /** Whether the bar may offer Keep mine for a change to the file: not once reading it has stopped, as [save] says. */
-    val canKeepMine: Boolean get() = !changedOnDisk
-
     /** How many overlaps the current version has still to settle (see [Document.overlaps]). */
     var openOverlaps by mutableIntStateOf(document.overlaps.open.size)
         private set
@@ -505,32 +501,62 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         private set
 
     /**
-     * How many of the edits overlap the file's changes, as a reload found before it stopped to ask about the change, or null if
-     * that is not known, as when a save found the change. Cleared once the bar stops asking.
+     * How many of the edits conflict with the file's changes, as a reload found before it stopped to ask about the change, or null
+     * if that is not known, as when a save found the change. Cleared once the bar stops asking.
      */
     var conflictOverlaps: Int? by mutableStateOf(null)
         private set
 
     /**
      * Whether putting the edits back on the file's new version gave up, as it does beyond its limits ([Merge]), so that the bar
-     * asks about the change without Resolve, and Keep mine and Keep theirs keep one version whole. Cleared once the bar stops asking.
+     * asks about the change with Resolve disabled. Cleared once the bar stops asking.
      */
     var mergeRefused by mutableStateOf(false)
         private set
 
-    /**
-     * Whether the bar asks about a change to the file because Save found it, rather than Reload, so that Keep mine and Keep theirs
-     * go on to save, as was asked for.
-     */
-    var askedBySave = false
-        private set
+    /** Why the bar that asks about a change to the file has Resolve disabled ([cannotResolve]). */
+    enum class CannotResolve {
+        /** The file stopped arriving from OneDrive before it was whole, which the line under the name says already. */
+        ARRIVAL_STOPPED,
+
+        /** The text still reads the file, which its stamp shows has changed under it, as a file too large to copy can. */
+        STILL_READING,
+
+        /** The text stopped reading the file, as when a read of it failed. */
+        STOPPED_READING,
+
+        /** The stamp of the version opened or last saved is not known, as after a write to the file that stopped part way. */
+        VERSION_UNKNOWN,
+
+        /** The document moved to a file made in place of one deleted from OneDrive, which holds none of it until a save is done. */
+        NOT_YET_SAVED,
+
+        /** Putting the edits back gave up ([mergeRefused]). */
+        TOO_MANY_CHANGES,
+
+        /** There are no unsaved edits to put back. */
+        NO_EDITS,
+    }
 
     /**
-     * Whether the bar that asks about a change to the file may offer Resolve, and Keep mine and Keep theirs settle the overlaps
-     * rather than keep one version whole: the document has unsaved edits that a reload can put back on the new version, and putting
-     * them back has not given up.
+     * Why the bar that asks about a change to the file cannot offer Resolve, or null if it can, as it can while the document has
+     * unsaved edits that a reload can put back on the new version, and putting them back has not given up.
      */
-    val canResolve: Boolean get() = dirty && canMerge && !mergeRefused && arrivalStopped == null
+    val cannotResolve: CannotResolve?
+        get() = when {
+            arrivalStopped != null -> CannotResolve.ARRIVAL_STOPPED
+            changedOnDisk && !stampChanged -> CannotResolve.STOPPED_READING
+            readsFile -> CannotResolve.STILL_READING
+            changedOnDisk -> CannotResolve.STOPPED_READING
+            stamp == null -> CannotResolve.VERSION_UNKNOWN
+            document.fileOriginal == null -> CannotResolve.NOT_YET_SAVED
+            mergeRefused -> CannotResolve.TOO_MANY_CHANGES
+            !dirty -> CannotResolve.NO_EDITS
+            else -> null
+        }
+
+    /** Whether the bar that asks about a change to the file may offer Resolve ([cannotResolve]). */
+    val canResolve: Boolean get() = cannotResolve == null
 
     /** What a download that ended during a reload was to do, which a reload that fails or is cancelled then does. */
     private var deferredDownload: (() -> Unit)? = null
@@ -896,9 +922,20 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         document.journal?.flushInBackground { e -> runeLog("journal flush failed: $name: $e") }
     }
 
-    /** The file has changed on disk, or a read of it failed: reading stops, and the editor keeps drawing what it has. */
-    fun onChangedOnDisk(why: String) {
+    /**
+     * Whether reading the file stopped because its stamp was found changed while the text still read it ([onChangedOnDisk]), rather
+     * than because a read of it failed.
+     */
+    var stampChanged = false
+        private set
+
+    /**
+     * The file has changed on disk, as its stamp shows if [stampChanged], or a read of it failed: reading stops, and the editor keeps
+     * drawing what it has.
+     */
+    fun onChangedOnDisk(why: String, stampChanged: Boolean = false) {
         if (changedOnDisk) return
+        this.stampChanged = stampChanged
         runeLog("file changed on disk: $name: $why")
         document.buffers.original?.cache?.stop()
         indexCancelled = true
@@ -934,8 +971,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Whether the file can be renamed from its editor: a file in OneDrive, while the document is neither saving nor reloading, and
-     * once the whole file has arrived ([isPartial]), since a rename could change the tag that a download resumed checks, even one
-     * resumed after it stopped. Renaming a file on the phone is not built.
+     * once the whole file has arrived ([isPartial]). Renaming a file on the phone is not built.
      */
     val canRename: Boolean get() = file is OneDriveFile && !isSaving && !isReloading && !isPartial
 
@@ -992,7 +1028,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             host.main.post {
                 if (stamp != before || released) return@post
                 if (readsFile) {
-                    onChangedOnDisk("stamp $before is now $now")
+                    onChangedOnDisk("stamp $before is now $now", stampChanged = true)
                 } else if (!fileChanged) {
                     runeLog("file changed on disk: $name, which shows its own copy: stamp $before is now $now")
                     fileChanged = true
@@ -1110,7 +1146,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val changed = before != null && now != null && before.differsFrom(now)
         if (changed || changedOnDisk) {
             discardCopy(attempt)
-            if (changed) onChangedOnDisk("stamp $before is now $now, after copying")
+            if (changed) onChangedOnDisk("stamp $before is now $now, after copying", stampChanged = true)
             return
         }
         try {
@@ -1260,10 +1296,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Saves the text as it is now to the file. Unless [overwrite], a file changed on disk since it was opened or last saved is
-     * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Unless [checked], a [suspect]
-     * document is not saved either, and [saveState] becomes [SaveState.Unchecked]; overwriting a conflict, which only a save
-     * already asked about reaches, counts as checked. Editing carries on while it saves, and [cancelSave] stops it. Given
+     * Saves the text as it is now to the file. A file changed on disk since it was opened or last saved is left alone, and
+     * [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Unless [checked], a [suspect] document is not saved
+     * either, and [saveState] becomes [SaveState.Unchecked]. Editing carries on while it saves, and [cancelSave] stops it. Given
      * [savedAs], the name of the file the document was saved as a new file from, the line under the name says so once it is saved.
      *
      * A file in OneDrive is saved once it has arrived, since its download is what the save reads, and is not saved at all once it
@@ -1272,14 +1307,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * A document that has stopped reading its file ([changedOnDisk]) cannot be saved at all, since a save reads the pieces of the
      * file the text still holds, which the file no longer has. A change that the save's own check finds while the text still reads
      * the file stops reading it, as one found on returning to the foreground does. [saveState] becomes [SaveState.Conflict], for
-     * the editor to offer Keep theirs, which sets the edits aside, or Cancel, but not Keep mine ([canKeepMine]).
+     * the editor to offer Reload, which sets the edits aside, or Cancel.
      */
-    fun save(overwrite: Boolean = false, checked: Boolean = overwrite, savedAs: String? = null) {
+    fun save(checked: Boolean = false, savedAs: String? = null) {
         if (saving != null || recreating != null || released || isReloading) return
         this.savedAs = savedAs
         conflictOverlaps = null
         mergeRefused = false
-        askedBySave = true
         // A file in OneDrive that stopped arriving is not whole, which the line under the name says.
         if (arrivalStopped != null) return
         // Overlaps still to settle are never saved.
@@ -1294,7 +1328,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
         // The save's own file becomes the original, which the copy would have been.
         cancelCopy()
-        val attempt = SaveAttempt(SystemClock.elapsedRealtime(), overwrite)
+        val attempt = SaveAttempt(SystemClock.elapsedRealtime())
         saving = attempt
         saveState = SaveState.Saving(0f, attempt.started)
         // A file in OneDrive still arriving is the document's only source, which the save reads, so the save waits for its
@@ -1314,7 +1348,6 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             write(attempt)
             return
         }
-        val overwrite = attempt.overwrite
         fileThread.execute {
             val now =
                 try {
@@ -1329,13 +1362,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                     failed(attempt, "Could not save ${file.name}, which is unchanged: ${e.message ?: e::class.java.simpleName}")
                     return@execute
                 }
-            val changed = !overwrite && before != null && now != null && before.differsFrom(now)
+            val changed = before != null && now != null && before.differsFrom(now)
             host.main.post {
                 if (saving !== attempt) return@post
                 if (changed) {
                     saving = null
                     // The text reads pieces of the file, which no longer holds them.
-                    if (readsChangingFile) onChangedOnDisk("stamp $before is now $now, found by a save")
+                    if (readsChangingFile) onChangedOnDisk("stamp $before is now $now, found by a save", stampChanged = true)
                     saveState = SaveState.Conflict
                 } else {
                     write(attempt)
@@ -1483,7 +1516,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val progress = Progress(attempt, 0.5f)
         val stamp =
             try {
-                file.write(save.file, attempt.signal, progress, attempt.recorded, attempt.overwrite)
+                file.write(save.file, attempt.signal, progress, attempt.recorded)
             } catch (e: Exception) {
                 // Besides an IOException, the OperationCanceledException of a write stopped by Cancel, which has already said what
                 // became of the file.
@@ -1509,7 +1542,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
             e is WriteUnconfirmedException -> leftUnconfirmed(save, e.message.orEmpty())
 
-            // As when the stamp was found changed before writing: Keep mine saves again, without the check.
+            // As when the stamp was found changed before writing.
             e is FileChangedException -> {
                 saving = null
                 saveState = SaveState.Conflict
@@ -1763,20 +1796,13 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Makes [replacements], the unsaved edits of the document this one replaces in a reload, as one undo step, with the [overlaps]
-     * they leave open and the lines [fromTheirs] the new version brought in, and forces them to the journal. Given [settle], every
-     * overlap is then settled that way, as a second undo step, as Keep mine and Keep theirs do. Called off the main thread, before
-     * the document is listed.
+     * they leave open and the lines [fromTheirs] the new version brought in, and forces them to the journal. Called off the main
+     * thread, before the document is listed.
      */
-    internal fun putBack(
-        replacements: List<Replacement>,
-        overlaps: List<MergedOverlap> = emptyList(),
-        fromTheirs: List<Span> = emptyList(),
-        settle: Choice? = null,
-    ) {
+    internal fun putBack(replacements: List<Replacement>, overlaps: List<MergedOverlap> = emptyList(), fromTheirs: List<Span> = emptyList()) {
         if (replacements.isEmpty() && fromTheirs.isEmpty()) return
         val cursor = position.jump ?: 0
         document.replaceAll(replacements, cursor, overlaps, fromTheirs)
-        if (settle != null) document.settleAll(settle, cursor)
         document.journal?.flush()
         // Read on the main thread once the document is listed; nothing shows it before.
         refreshOverlaps()
@@ -1809,7 +1835,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 val recorded = stamp
                 val changed = if (now == null) null else recorded == null || recorded.differsFrom(now)
                 // The text reads pieces of the file, which no longer holds them.
-                if (changed == true && recorded != null && readsChangingFile) onChangedOnDisk("stamp $recorded is now $now, found by a reload")
+                if (changed == true && recorded != null &&
+                    readsChangingFile
+                ) {
+                    onChangedOnDisk("stamp $recorded is now $now, found by a reload", stampChanged = true)
+                }
                 onChecked(changed)
             }
         }
@@ -1822,7 +1852,6 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     internal fun askAboutChange(overlap: Int? = null, refused: Boolean = false) {
         if (saving != null) return
         saveState = SaveState.Conflict
-        askedBySave = false
         conflictOverlaps = overlap
         mergeRefused = refused
     }
@@ -2083,8 +2112,6 @@ private enum class Stage {
 private class SaveAttempt(
     /** When the save was asked for, in [SystemClock.elapsedRealtime] milliseconds. */
     val started: Long,
-    /** Whether the save overwrites a change made to the file since it was opened or last saved, as Keep mine does. */
-    val overwrite: Boolean,
 ) {
     /**
      * The file's stamp as recorded when the save began to check it, which [DocumentFile.write] is given. Set on the main thread

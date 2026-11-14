@@ -487,7 +487,7 @@ class MergeTest {
                 }
                 document.checkOverlaps()
             }
-            document.settleAll(Choice.THEIRS, 0)
+            document.settleEvery(Choice.THEIRS)
             document.checkOverlaps()
             assertFalse(document.hasOpenOverlaps)
         }

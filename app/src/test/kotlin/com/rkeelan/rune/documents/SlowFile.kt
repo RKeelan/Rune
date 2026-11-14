@@ -112,7 +112,7 @@ class SlowFile(
         return FileStamp(file.length(), file.lastModified())
     }
 
-    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?, overwrite: Boolean): FileStamp? =
+    override fun write(from: Path, cancel: CancellationSignal, progress: WriteProgress, recorded: FileStamp?): FileStamp? =
         writeThrough(from, cancel, progress, ::openForWriting)
 
     private fun openForWriting(cancel: CancellationSignal?): Writing {
