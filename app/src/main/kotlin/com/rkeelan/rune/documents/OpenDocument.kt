@@ -1263,7 +1263,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * Saves the text as it is now to the file. Unless [overwrite], a file changed on disk since it was opened or last saved is
      * left alone, and [saveState] becomes [SaveState.Conflict] for the editor to ask what to do. Unless [checked], a [suspect]
      * document is not saved either, and [saveState] becomes [SaveState.Unchecked]; overwriting a conflict, which only a save
-     * already asked about reaches, counts as checked. Editing carries on while it saves, and [cancelSave] stops it.
+     * already asked about reaches, counts as checked. Editing carries on while it saves, and [cancelSave] stops it. Given
+     * [savedAs], the name of the file the document was saved as a new file from, the line under the name says so once it is saved.
      *
      * A file in OneDrive is saved once it has arrived, since its download is what the save reads, and is not saved at all once it
      * has stopped arriving, as the line under the name says ([arrivalStopped]).
@@ -1273,8 +1274,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * the file stops reading it, as one found on returning to the foreground does. [saveState] becomes [SaveState.Conflict], for
      * the editor to offer Keep theirs, which sets the edits aside, or Cancel, but not Keep mine ([canKeepMine]).
      */
-    fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
+    fun save(overwrite: Boolean = false, checked: Boolean = overwrite, savedAs: String? = null) {
         if (saving != null || recreating != null || released || isReloading) return
+        this.savedAs = savedAs
         conflictOverlaps = null
         mergeRefused = false
         askedBySave = true
@@ -1572,9 +1574,17 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         if (message != null && wholeLine) announce(message, wholeLine = true)
     }
 
+    /**
+     * The name of the file the document was moved from, while the save that makes its new file is under way ([save]), so that the
+     * line under the name says the new file was saved and the old one left as it was.
+     */
+    private var savedAs: String? = null
+
     /** Records that the file holds the version [save] saved, with its [stamp] if that is known. */
     private fun saved(save: Save, stamp: FileStamp?) {
         saving = null
+        savedAs?.let { announce(savedAsMessage(it)) }
+        savedAs = null
         document.markSaved(save, OriginalIdentity(key, stamp?.size ?: save.version.length, stamp?.lastModified, stamp?.tag))
         this.stamp = stamp
         fileChanged = false
@@ -1885,6 +1895,17 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         get() = !released && saving == null && !isReloading && !isPartial && !changedOnDisk && !(readsFile && download != null) && !host.isPrivate(key)
 
     /**
+     * Whether the text can be saved as a new file, which [Documents.move] then moves the document to: as for [canMove], though text
+     * recovered from a kept journal can be, and not while it has overlaps to settle, which are never saved, nor while it is being
+     * made again in place of a file deleted from OneDrive. Nor while the text still reads the file it was opened from, as a file
+     * too large to copy does, or its download ([readsFile]), since the moved journal would then read the new file, which holds none
+     * of it, should the app be killed before the save.
+     */
+    val canSaveAs: Boolean
+        get() = !released && saving == null && recreating == null && !isReloading && !isPartial && !changedOnDisk && !readsFile &&
+            !document.hasOpenOverlaps
+
+    /**
      * Stops the document taking edits, saves, and journal records while [Documents.move] moves it, as a reload does once it can no
      * longer be cancelled. [endReload] lets it take them again if the move goes no further.
      */
@@ -1984,6 +2005,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
         /** What a save cancelled once it had sent what completes the file says, since the file may then have taken it. */
         const val CANCELLED_AT_END = "Cancelled at the end; may have saved. Edits kept."
+
+        /** What the line under the name says once the document has been saved as a new file, leaving [original] as it was. */
+        fun savedAsMessage(original: String): String = "Saved as a new file; $original unchanged"
 
         /**
          * What a save refused for want of access to the file says, as when the grant from another app's "Open in another app" has

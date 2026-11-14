@@ -77,7 +77,7 @@ internal const val SIGN_IN_NOTE = "Sign in to OneDrive to see your folders and f
 /**
  * The picker's top level, which Open shows when no folder has been entered: OneDrive, with whether Rune is signed in, which
  * [onOneDrive] enters, and This phone, which [onPhone] hands off to the system's picker. Shown by New, it is titled New file,
- * and [onPhone] starts the system's create-document picker instead.
+ * and [onPhone] starts the system's create-document picker instead, as it does shown by Save as, when it is titled Save as.
  */
 @Composable
 fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Unit, onPhone: () -> Unit, onBack: () -> Unit) {
@@ -89,7 +89,11 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
         else -> "Not signed in"
     }
     PickerLayout(
-        title = if (picker.forNew) "New file" else "Open",
+        title = when {
+            picker.savingAs != null -> "Save as"
+            picker.forNew -> "New file"
+            else -> "Open"
+        },
         subtitle = subtitle(picker, Screen.Picker, usual = "", waited),
         onBack = onBack,
         picker = picker,
@@ -111,6 +115,9 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
  * With a sign-in, the bar holds New file here, which puts a field that names a new file in the bar, with Create (see
  * [Picker.create]). It is disabled while the folder cannot be listed for want of a network. A long press on a file opens a menu
  * with Rename, which puts the same field in the bar, filled with the file's name, with Rename (see [Picker.rename]).
+ *
+ * While the picker saves a document as a new file ([Picker.savingAs]), the bar holds Save here in place of New file here, and the
+ * field it opens holds the name Save as offers, with Save (see [Picker.saveHere]); tapping a file fills the field with its name.
  */
 @Composable
 fun FolderScreen(
@@ -131,6 +138,7 @@ fun FolderScreen(
     val refresh = picker.refreshOf(folder)
     val naming = picker.naming == screen && oneDrive.signedIn
     val renaming = picker.renaming.takeIf { naming }
+    val savingAs = picker.savingAs
     val usual = when {
         oneDrive.signingIn -> "Signing in…"
 
@@ -151,6 +159,8 @@ fun FolderScreen(
         refresh == Picker.Refresh.FAILED -> "Couldn't refresh · as listed ${formatListedAt(listing.listedAt, now)}"
 
         renaming != null -> "Rename ${renaming.name}"
+
+        naming && savingAs != null -> "Save as a new file in ${Picker.pathOf(screen.chain)}"
 
         naming -> "New file in ${Picker.pathOf(screen.chain)}"
 
@@ -179,6 +189,17 @@ fun FolderScreen(
                     onDone = { picker.rename(screen, it) },
                 )
 
+                naming && savingAs != null -> NameField(
+                    initial = picker.field.first,
+                    key = screen to picker.field.second,
+                    refused = picker.messageFor(screen) != null,
+                    action = "Save",
+                    actionTag = "save-as",
+                    enabled = picker.waiting == null,
+                    onEdited = { picker.clearMessage(screen) },
+                    onDone = { picker.saveHere(screen, it) },
+                )
+
                 naming -> NameField(
                     initial = Picker.UNTITLED,
                     key = screen,
@@ -191,9 +212,9 @@ fun FolderScreen(
                 )
 
                 else -> ToolButton(
-                    "New file here",
+                    if (savingAs != null) "Save here" else "New file here",
                     onClick = { picker.startNaming(screen) },
-                    modifier = Modifier.weight(1f).testTag("new-file"),
+                    modifier = Modifier.weight(1f).testTag(if (savingAs != null) "save-here" else "new-file"),
                     enabled = refresh != Picker.Refresh.OFFLINE,
                 )
             }

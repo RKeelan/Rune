@@ -46,7 +46,8 @@ import java.text.NumberFormat
  * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
  * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
  * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving or reloading. New in the
- * bar's menu calls [onNew], which leaves the document open with its edits, as Back does.
+ * bar's menu calls [onNew], which leaves the document open with its edits, as Back does. Save as in the bar's menu calls
+ * [onSaveAs], while the document can be saved as a new file ([OpenDocument.canSaveAs]).
  *
  * Reload in the bar's menu calls [onReload], and in the bar that asks about a change to the file, Resolve calls [onResolve], as do
  * Keep mine and Keep theirs, with the way to settle every overlap, for a document that can put its edits back on the new version
@@ -76,6 +77,7 @@ fun EditorScreen(
     onBack: () -> Unit,
     onClose: () -> Unit = {},
     onNew: () -> Unit = {},
+    onSaveAs: () -> Unit = {},
     onReload: (Long?) -> Unit = {},
     onReloadSettingAside: (Long?) -> Unit = {},
     onResolve: (Long?, Choice?) -> Unit = { _, _ -> },
@@ -338,6 +340,8 @@ fun EditorScreen(
                             onNew = onNew,
                             canRename = if (onRename != null) false else null,
                             onRename = {},
+                            canSaveAs = false,
+                            onSaveAs = {},
                             canReload = false,
                             onReload = {},
                             canClose = true,
@@ -386,6 +390,8 @@ fun EditorScreen(
                         renaming = true
                     },
                     onNew = onNew,
+                    canSaveAs = document.canSaveAs,
+                    onSaveAs = onSaveAs,
                     canReload = !document.isSaving && !reloading && !document.overlapsOpen,
                     onReload = { onReload(top()) },
                     canClose = !document.isSaving && !reloading,
@@ -486,8 +492,8 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
  * closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always
  * disabled. Tab types a tab, which Gboard has no key for; it and Paste are enabled while [canInsert] is.
  * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file,
- * New, Rename unless [canRename] is null, as it is for a file not in OneDrive, Reload, and Close, last; Rename, Reload, and Close
- * are disabled while the document is saving or reloading.
+ * New, Rename unless [canRename] is null, as it is for a file not in OneDrive, Save as, Reload, and Close, last; Rename, Save as,
+ * Reload, and Close are disabled while the document is saving or reloading.
  */
 @Composable
 fun EditorBar(
@@ -509,6 +515,8 @@ fun EditorBar(
     onNew: () -> Unit = {},
     canRename: Boolean? = null,
     onRename: () -> Unit = {},
+    canSaveAs: Boolean = false,
+    onSaveAs: () -> Unit = {},
     canReload: Boolean = true,
     onReload: () -> Unit = {},
     canClose: Boolean = true,
@@ -527,7 +535,22 @@ fun EditorBar(
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
         BarButton(Icons.Tab, "Tab", "tab", enabled = canInsert, onClick = onTab)
-        BarMenu(onSelectAll, onGoToStart, onGoToEnd, canCheckEdits, onCheckEdits, onNew, canRename, onRename, canReload, onReload, canClose, onClose)
+        BarMenu(
+            onSelectAll,
+            onGoToStart,
+            onGoToEnd,
+            canCheckEdits,
+            onCheckEdits,
+            onNew,
+            canRename,
+            onRename,
+            canSaveAs,
+            onSaveAs,
+            canReload,
+            onReload,
+            canClose,
+            onClose,
+        )
     }
 }
 
@@ -546,6 +569,8 @@ private fun BarMenu(
     onNew: () -> Unit,
     canRename: Boolean?,
     onRename: () -> Unit,
+    canSaveAs: Boolean,
+    onSaveAs: () -> Unit,
     canReload: Boolean,
     onReload: () -> Unit,
     canClose: Boolean,
@@ -586,6 +611,11 @@ private fun BarMenu(
                     open = false
                     onRename()
                 }
+            }
+            // Disabled while the text cannot be saved as a new file ([OpenDocument.canSaveAs]).
+            MenuItem("Save as", "menu-save-as", enabled = canSaveAs) {
+                open = false
+                onSaveAs()
             }
             // Disabled while saving, since a new version would take the place of what the save is writing.
             MenuItem("Reload", "menu-reload", enabled = canReload) {

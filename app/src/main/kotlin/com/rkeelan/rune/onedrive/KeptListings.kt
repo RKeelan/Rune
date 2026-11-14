@@ -154,6 +154,22 @@ class KeptListings(private val dir: File, private val files: Executor, private v
         return listings.values.firstNotNullOfOrNull { listing -> listing.items.firstOrNull { it.isFolder && it.key == folder } }?.step
     }
 
+    /**
+     * The way from the root to the folder [key] names, as the listings read give it, each folder found in its parent's listing, or
+     * null if one on the way is in none of them.
+     */
+    fun chainTo(key: String): List<FolderStep>? {
+        val steps = ArrayList<FolderStep>()
+        var at = key
+        while (at != FolderStep.ROOT_KEY) {
+            if (steps.size > MAX_DEPTH) return null
+            val parent = listings.entries.firstOrNull { (_, listing) -> listing.items.any { it.isFolder && it.key == at } } ?: return null
+            steps += parent.value.items.first { it.isFolder && it.key == at }.step
+            at = parent.key
+        }
+        return listOf(FolderStep.ROOT) + steps.reversed()
+    }
+
     /** Reads the listings kept for [folders] that have not been read, and then runs [then], at once if there are none to read. */
     fun load(folders: List<FolderStep>, then: () -> Unit = {}) {
         val unread = folders.map { it.key }.distinct().filter { it !in listings && it !in absent }
@@ -250,6 +266,9 @@ class KeptListings(private val dir: File, private val files: Executor, private v
 
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
+
+        /** How many folders deep [chainTo] goes before giving up, in case the listings read make a loop. */
+        const val MAX_DEPTH = 64
 
         /** The first 128 bits of [key]'s SHA-256, in hexadecimal, which a file's name can hold, as a key's `:` and `!` may not be. */
         fun hash(key: String): String = buildString {

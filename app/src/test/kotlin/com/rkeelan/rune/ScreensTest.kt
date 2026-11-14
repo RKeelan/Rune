@@ -617,6 +617,7 @@ class ScreensTest {
         compose.onNodeWithTag("bar").assertDoesNotExist()
         compose.onNodeWithTag("menu").performClick()
         compose.onNodeWithTag("menu-reload").assertIsNotEnabled()
+        compose.onNodeWithTag("menu-save-as").assertIsNotEnabled()
         compose.onNodeWithTag("menu-close").assertIsEnabled()
         compose.onNodeWithTag("menu-new").assertIsEnabled()
         compose.onNodeWithTag("menu-start").performClick()
@@ -627,6 +628,26 @@ class ScreensTest {
         compose.onNodeWithTag("bar").assertExists()
         compose.onNodeWithTag("subtitle").assertTextContains("No overlaps left · ", substring = true)
         compose.onNodeWithTag("save").assertIsEnabled()
+    }
+
+    @Test
+    fun `Save as in the editor's menu opens the picker titled Save as, and is disabled while the text still reads its file`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread { navigation.reset(listOf(Screen.Home, Screen.Editor(log.key))) }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-save-as").assertTextEquals("Save as").assertIsEnabled().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key), Screen.Picker), navigation.stack)
+        compose.onNodeWithTag("title").assertTextEquals("Save as")
+        compose.onNodeWithTag("back").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+
+        // Not copied on opening, so that the document reads its file.
+        val inPlace = openFile(testDocuments(folder.newFolder(), copyLimit = 0), dir, "Big.md")
+        assertTrue(inPlace.readsFile)
+        assertFalse(inPlace.canSaveAs)
     }
 
     @Test

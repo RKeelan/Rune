@@ -27,6 +27,8 @@ class ScreenActions(
     val openOnPhone: () -> Unit,
     /** Starts the system's create-document picker, as This phone does in the picker that New shows. */
     val new: () -> Unit,
+    /** Starts the system's create-document picker with the name given, as This phone does in the picker that Save as shows. */
+    val saveAsOnPhone: (String) -> Unit = {},
     /** Opens a file opened before, a recent file or a restored document, by its key, and shows it once its first page is in. */
     val reopen: (String) -> Unit,
     /** Makes the editor view. */
@@ -113,6 +115,7 @@ fun RuneScreens(
                             }
                         },
                         onNew = { picker.new(from = screen) },
+                        onSaveAs = { picker.saveAs(screen, document) },
                         onReload = { at -> documents.reload(document, at) },
                         onReloadSettingAside = { at -> documents.reloadSettingAside(document, at) },
                         onResolve = { at, settle -> documents.resolve(document, at, settle) },
@@ -138,7 +141,12 @@ fun RuneScreens(
             onOneDrive = { picker.enter(screen, FolderStep.ROOT) },
             onPhone = {
                 picker.stop()
-                if (picker.forNew) actions.new() else actions.openOnPhone()
+                val savingAs = picker.savingAs
+                when {
+                    savingAs != null -> actions.saveAsOnPhone(savingAs.proposed)
+                    picker.forNew -> actions.new()
+                    else -> actions.openOnPhone()
+                }
             },
             onBack = { picker.back(screen) },
         )

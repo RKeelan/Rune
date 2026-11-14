@@ -1005,11 +1005,15 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * [stamp], if given, is the stamp of [to]'s file, which is not the file the document recorded, as for a file made in place of
      * one deleted. The journal records it as it moves ([Journal.move]), and the moved document takes it, rather than the stamp the
      * document had, so that its next save matches the new file's tag, whenever the app is killed.
+     *
+     * With [savingAs], the document moves to a new file it is to be saved as, which it can whenever [OpenDocument.canSaveAs] says,
+     * and the file it was opened from stays among the recent files, below the new one, rather than giving the new one its place.
      */
     fun move(
         document: OpenDocument,
         to: DocumentFile,
         stamp: FileStamp? = null,
+        savingAs: Boolean = false,
         onFailed: (String) -> Unit = {},
         onMoved: (OpenDocument) -> Unit = {},
     ): Boolean {
@@ -1018,11 +1022,11 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         val inUse =
             key == from || host.isPrivate(key) || find(key) != null || closing.any { it.key == key } || key in opening || key in moves ||
                 restoredFor(key) != null
-        if (document !in open || !document.canMove || inUse) {
+        if (document !in open || !(if (savingAs) document.canSaveAs else document.canMove) || inUse) {
             runeLog("${document.name} was not moved to $key, since it cannot be moved now or the key is in use")
             return false
         }
-        val attempt = Moving(document, to, stamp, onMoved, onFailed)
+        val attempt = Moving(document, to, stamp, savingAs, onMoved, onFailed)
         moves[from] = attempt
         moves[key] = attempt
         document.beginMove()
@@ -1171,7 +1175,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
         fresh.takeOver(document, at, restamped)
         open[index] = fresh
-        if (fresh.key != from) rekeyed(from, attempt.to)
+        if (fresh.key != from) rekeyed(from, attempt.to, attempt.savingAs)
         followFolder(fresh.file)
         fresh.keptDirectory?.let { kept.add(0, KeptJournal(it, fresh.name)) }
         fresh.recoveryFailure?.let { error = it }
@@ -1193,12 +1197,21 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         (file as? OneDriveFile)?.onParentChanged = { changed -> host.main.post { recents.renamed(changed) } }
     }
 
-    /** Has the recent files and the screens follow the file [from] named to [to], whose key its journal now has. */
-    private fun rekeyed(from: String, to: DocumentFile) {
-        movedKeys.entries.forEach { if (it.value == from) it.setValue(to.key) }
-        movedKeys[from] = to.key
+    /**
+     * Has the recent files and the screens follow the file [from] named to [to], whose key its journal now has. A document saved
+     * as a new file ([savingAs]) leaves the file it was opened from among the recent files, below the new one, and since [from]
+     * still names that file, which may be opened again, a screen saved under it is not sent to [to] ([currentKey]).
+     */
+    private fun rekeyed(from: String, to: DocumentFile, savingAs: Boolean = false) {
+        if (!savingAs) {
+            movedKeys.entries.forEach { if (it.value == from) it.setValue(to.key) }
+            movedKeys[from] = to.key
+        }
         movedKeys.remove(to.key)
-        recents.moved(from, to)
+        when {
+            !savingAs -> recents.moved(from, to)
+            !host.isPrivate(to.key) -> recents.opened(to)
+        }
         onKeyMoved?.invoke(from, to.key)
     }
 
@@ -1212,7 +1225,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         moves.remove(attempt.to.key)
         open.remove(document)
         val name = if (key == document.key) document.name else attempt.to.name
-        if (key != document.key) rekeyed(document.key, attempt.to)
+        if (key != document.key) rekeyed(document.key, attempt.to, attempt.savingAs)
         val why =
             if (e is JournalSetAsideException) {
                 kept.add(0, KeptJournal(e.directory, name))
@@ -1342,6 +1355,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         val document: OpenDocument,
         val to: DocumentFile,
         val stamp: FileStamp?,
+        val savingAs: Boolean,
         val onMoved: (OpenDocument) -> Unit,
         val onFailed: (String) -> Unit,
     )

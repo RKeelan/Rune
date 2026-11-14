@@ -1,5 +1,6 @@
 package com.rkeelan.rune
 
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -27,6 +28,8 @@ import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OneDriveFile
+import com.rkeelan.rune.documents.OpenDocument
+import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
@@ -82,6 +85,7 @@ class PickerTest {
     private var phone = 0
     private var signIns = 0
     private var news = 0
+    private val savedOnPhone = ArrayList<String>()
 
     private lateinit var readme: String
     private lateinit var notes: String
@@ -136,6 +140,8 @@ class PickerTest {
                 CountingPool.single(daemons).also { pools += it }
             }
         documents = Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+        // As the activity has the screens follow a document moved to another key.
+        documents.onKeyMoved = navigation::rekey
         val opener = Picker.FileOpener(documents) { item, chain ->
             OneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), { oneDrive.graph }, host::journalDirectory)
         }
@@ -143,6 +149,7 @@ class PickerTest {
         val actions = ScreenActions(
             openOnPhone = { phone++ },
             new = { news++ },
+            saveAsOnPhone = { savedOnPhone += it },
             reopen = {},
             createEditor = { EditorView(it) },
             signIn = { signIns++ },
@@ -797,6 +804,192 @@ class PickerTest {
         assertTrue(ideas in documents.open)
         back()
         assertEquals(listOf(Screen.Home), navigation.stack)
+    }
+
+    /** The name Save as offers for [name] on this device. */
+    private fun proposed(name: String) = SaveAs.proposedName(name, Build.MODEL)
+
+    /** Opens ideas.md from Notes, edits it, and chooses Save as in its editor's menu, once the file has arrived. */
+    private fun savingAs(account: OneDriveAccount = signedIn()): OpenDocument {
+        show(account)
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        val ideas = documents.open.single()
+        onUi {
+            ideas.document.replace(0, 0, "x".toByteArray(), 0)
+            ideas.onEdited(hasSelection = false)
+        }
+        waitUntil("the file to arrive") { ideas.canSaveAs }
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-save-as").assertIsEnabled().performClick()
+        compose.waitForIdle()
+        return ideas
+    }
+
+    private fun saveAs(name: String) {
+        compose.onNodeWithTag("name-field").performTextReplacement(name)
+        compose.onNodeWithTag("save-as").performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `Save as opens the picker at the file's folder, with a name of the device's, and Back closes the field to Save here`() {
+        val ideas = savingAs()
+        assertEquals(listOf(Screen.Home, Screen.Editor(ideas.key), Screen.Picker, Screen.Folder(listOf(FolderStep.ROOT)), navigation.current), navigation.stack)
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertTextEquals(proposed("ideas.md"))
+        val stem = proposed("ideas.md").length - ".md".length
+        compose.onNodeWithTag("name-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(0, stem)))
+        compose.onNodeWithTag("save-as").assertTextEquals("Save")
+        subtitle("Save as a new file in OneDrive › Notes")
+
+        back()
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        compose.onNodeWithTag("save-here").assertTextEquals("Save here")
+        subtitle("OneDrive › Notes")
+
+        // A file tapped fills the field with its name, rather than opening.
+        compose.onNodeWithText("Log.md").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("name-field").assertTextEquals("Log.md")
+        assertEquals(1, documents.open.size)
+        compose.onNodeWithTag("save-as").performClick()
+        compose.waitForIdle()
+        subtitle("Log.md is already in Notes, so choose another name")
+
+        back()
+        compose.onNodeWithTag("save-here").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("name-field").assertTextEquals(proposed("ideas.md"))
+
+        // Back from the top level returns to the editor, with its edits.
+        repeat(4) { back() }
+        assertEquals(listOf(Screen.Home, Screen.Editor(ideas.key)), navigation.stack)
+        assertTrue(ideas.dirty)
+        assertTrue(creations().isEmpty())
+    }
+
+    @Test
+    fun `Save makes the file and saves the document to it, leaving the original as it was and among the recent files`() {
+        val ideas = savingAs()
+        val original = ideas.key
+        saveAs("IDEAS.md")
+        subtitle("IDEAS.md is already in Notes, so choose another name")
+
+        saveAs("Plan.md")
+        waitUntil("the document to be saved as the new file") { navigation.current is Screen.Editor && documents.open.single().name == "Plan.md" }
+        val plan = documents.open.single()
+        waitUntil("the save") { !plan.isSaving }
+        assertEquals("fail", creations().single().query["@microsoft.graph.conflictBehavior"])
+        assertEquals(listOf(Screen.Home, Screen.Editor(plan.key)), navigation.stack)
+        title("Plan.md")
+        compose.onNodeWithTag("subtitle").assert(hasText("Saved as a new file; ideas.md unchanged · ", substring = true))
+        assertFalse(plan.dirty)
+        assertTrue("the undo history came with it", plan.canUndo)
+        val made = fake.itemAt("Notes/Plan.md")!!
+        assertEquals("x" + String(ByteArray(2_458)), String(made.content))
+        assertEquals("ideas.md is as it was", 2_458, fake.itemAt("Notes/ideas.md")!!.content.size)
+        assertEquals(listOf(plan.key, original), documents.recents.files.map { it.key })
+        assertEquals("OneDrive › Notes", documents.recents.files.first().location)
+    }
+
+    @Test
+    fun `a file made for a document that could no longer be saved to it says so, and Save again saves to that file`() {
+        val calls = QueuedExecutor()
+        show(signedIn(calls))
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        onUi(calls::runAll)
+        tap("Notes")
+        onUi(calls::runAll)
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        val ideas = documents.open.single()
+        onUi {
+            ideas.document.replace(0, 0, "x".toByteArray(), 0)
+            ideas.onEdited(hasSelection = false)
+        }
+        waitUntil("the file to arrive") { ideas.canSaveAs }
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-save-as").performClick()
+        compose.waitForIdle()
+        onUi(calls::runAll)
+
+        saveAs("Plan.md")
+        onUi(calls::runAll)
+        // The document can no longer be saved as a new file by the time the file is made.
+        onUi { assertTrue(ideas.beginRecreate {}) }
+        onUi(calls::runAll)
+        subtitle(SaveAs.madeNotSaved("Plan.md"))
+        assertEquals("Plan.md was made but not saved. Edits kept.", SaveAs.madeNotSaved("Plan.md"))
+        assertTrue("Plan.md" in fake.childNames(notes))
+        assertEquals(listOf(ideas), documents.open.toList())
+
+        onUi { ideas.endRecreate(null) }
+        saveAs("Plan.md")
+        onUi(calls::runAll)
+        waitUntil("the document to be saved as the new file") { documents.open.single().name == "Plan.md" && !documents.open.single().isSaving }
+        assertEquals("the empty file made before is saved to", 1, creations().size)
+        assertEquals("x" + String(ByteArray(2_458)), String(fake.itemAt("Notes/Plan.md")!!.content))
+    }
+
+    @Test
+    fun `a document no longer open, as after the process was killed, leaves the picker as Open shows it`() {
+        show(signedIn())
+        onUi { picker.restore(Picker.SavingAs("gone", "Log.md", "Log-Pixel.md")) }
+        assertEquals(null, picker.savingAs)
+        onUi { assertFalse(picker.saveToFile(PathFile(File(dir, "Log-Pixel.md").apply { writeText("") }))) }
+        compose.onNodeWithTag("open").performClick()
+        compose.waitForIdle()
+        title("Open")
+    }
+
+    @Test
+    fun `offline, Save says the file can't be saved and keeps the field, and Save here is disabled`() {
+        savingAs()
+        fake.close()
+        saveAs("Plan.md")
+        subtitle("Can't save Plan.md while offline. Edits kept.")
+        compose.onNodeWithTag("name-field").assertTextEquals("Plan.md")
+        assertTrue(navigation.current is Screen.Folder)
+
+        back()
+        onUi(picker::foreground)
+        compose.onNodeWithTag("save-here").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `a file on the phone is saved as a new file through the system's picker, from the top level titled Save as`() {
+        show(signedIn())
+        val local = File(dir, "Log.md").apply { writeText("one\n") }
+        var opened: OpenDocument? = null
+        onUi { documents.open(PathFile(local)) { opened = it } }
+        waitUntil("the file to open") { opened != null }
+        val log = opened!!
+        onUi { navigation.open(Screen.Editor(log.key)) }
+        onUi {
+            log.document.replace(0, 0, "x".toByteArray(), 0)
+            log.onEdited(hasSelection = false)
+        }
+        waitUntil("the copy") { log.canSaveAs }
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-save-as").performClick()
+        compose.waitForIdle()
+        title("Save as")
+        compose.onNodeWithTag("picker-phone").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(proposed("Log.md")), savedOnPhone)
+
+        val made = File(dir, proposed("Log.md")).apply { writeText("") }
+        onUi { assertTrue(picker.saveToFile(PathFile(made))) }
+        waitUntil("the document to be saved as the new file") { documents.open.single().key == made.path && !documents.open.single().isSaving }
+        assertEquals(listOf(Screen.Home, Screen.Editor(made.path)), navigation.stack)
+        assertEquals("xone\n", made.readText())
+        assertEquals("one\n", local.readText())
+        title(made.name)
     }
 
     @Test

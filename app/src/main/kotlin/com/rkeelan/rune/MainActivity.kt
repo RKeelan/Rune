@@ -1,5 +1,6 @@
 package com.rkeelan.rune
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -51,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private val createFile =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri -> uri?.let { openPicked(it) } }
 
+    private val saveAsFile = registerForActivityResult(CreateTyped()) { uri -> uri?.let { savePicked(it) } }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The status bar is over the cloth of every screen's top, so its icons are light in both themes.
@@ -64,6 +67,7 @@ class MainActivity : ComponentActivity() {
         // An editor saved under a key its document has since been moved from follows it to its new key.
         val followed = saved?.map { if (it is Screen.Editor) Screen.Editor(documents.currentKey(it.key)) else it }
         val recreated = followed?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
+        val savingAs = savedInstanceState?.getSerializable(SAVING_AS, Picker.SavingAs::class.java)
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
         followMoves = navigation::rekey
         documents.onKeyMoved = followMoves
@@ -73,12 +77,14 @@ class MainActivity : ComponentActivity() {
                 app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), chain.lastOrNull()?.ref)
             }
         picker = Picker(navigation, opener) { app.oneDrive }
+        picker.restore(savingAs)
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
         updates = if (fakesUpdate(intent)) AppUpdates.faked(this) else AppUpdates(this)
         val actions =
             ScreenActions(
                 openOnPhone = { pickFile.launch(arrayOf("text/*", "application/octet-stream")) },
                 new = { createFile.launch("Untitled.md") },
+                saveAsOnPhone = { name -> saveAsFile.launch(name) },
                 reopen = { key ->
                     opening = interactions.startPending("open-file")
                     open(fileFor(key), OpenAt.Start, from = Screen.Home)
@@ -136,6 +142,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putSerializable(SCREENS, ArrayList(navigation.stack))
+        outState.putSerializable(SAVING_AS, picker.savingAs)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean = interactions.dispatching(ev) { super.dispatchTouchEvent(ev) }
@@ -185,6 +192,15 @@ class MainActivity : ComponentActivity() {
         open(SafFile(this, uri), OpenAt.Start, from)
     }
 
+    /**
+     * Saves the document the picker was saving as a new file as the file the system's create-document picker made, or, should the
+     * picker have forgotten it, as when Android killed the process meanwhile, opens that file as New does.
+     */
+    private fun savePicked(uri: Uri) {
+        keepAccess(uri)
+        if (!picker.saveToFile(SafFile(this, uri))) openPicked(uri)
+    }
+
     private fun keepAccess(uri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         try {
@@ -218,6 +234,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val SCREENS = "screens"
+        const val SAVING_AS = "savingAs"
 
         /**
          * How long the activity waits as it starts for the journals earlier processes left to be found. Finding them starts as the
@@ -226,4 +243,9 @@ class MainActivity : ComponentActivity() {
          */
         const val RESTORED_WAIT_MILLIS = 20L
     }
+}
+
+/** The system's create-document picker, given the name to offer, with the type its extension has (see [SaveAs.mimeTypeOf]). */
+private class CreateTyped : ActivityResultContracts.CreateDocument("application/octet-stream") {
+    override fun createIntent(context: Context, input: String): Intent = super.createIntent(context, input).setType(SaveAs.mimeTypeOf(input))
 }

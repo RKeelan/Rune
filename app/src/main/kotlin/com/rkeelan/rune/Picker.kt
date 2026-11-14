@@ -1,5 +1,8 @@
 package com.rkeelan.rune
 
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -12,6 +15,8 @@ import com.rkeelan.rune.core.graph.GraphResult
 import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.Documents
+import com.rkeelan.rune.documents.OneDriveFile
+import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.formatWait
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.ListedItem
@@ -35,6 +40,11 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  * file does. New, on Home or in an editor's menu, shows the picker for that ([new]): at the last folder entered, with the field
  * open. The same field renames a file long pressed in the folder ([startRenaming]), through [renamer].
  *
+ * Save as, in an editor's menu, shows the picker to save its document as a new file ([saveAs]): at the folder its file is in, with
+ * the field open and filled with a name of the device's, and Save; or, for a file not in OneDrive, at the top level, titled Save
+ * as, where This phone hands the name to the system's create-document picker ([saveToFile]). Tapping a file fills the field with
+ * its name. Once saved, the document's editor shows in the picker's place, under the new file's name.
+ *
  * Its state is read and changed on the main thread.
  */
 @Stable
@@ -51,7 +61,14 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         OPEN("Opening"),
         CREATE("Creating"),
         RENAME("Renaming"),
+        SAVE("Saving"),
     }
+
+    /**
+     * A document being saved as a new file: its [key] when Save as was chosen, the name of its file, [original], and the name the
+     * field offers, [proposed].
+     */
+    data class SavingAs(val key: String, val original: String, val proposed: String) : java.io.Serializable
 
     /** What the picker opens a file in OneDrive with: [documents], and the file each listed item is, given the way to its folder. */
     class FileOpener(val documents: Documents, val fileOf: (ListedItem, List<FolderStep>) -> DocumentFile)
@@ -85,11 +102,44 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     var renaming: ListedItem? by mutableStateOf(null)
         private set
 
+    /** The document the picker saves as a new file, while it is shown for that ([saveAs]). Kept as the activity is made again. */
+    var savingAs: SavingAs? by mutableStateOf(null)
+        private set
+
+    /**
+     * Takes up [saved], the document the picker was saving as a new file when the activity was last made, if it is still open. One
+     * that is not, as after Android killed the process, leaves the picker as Open shows it, and a file the system's
+     * create-document picker then makes opens as New's does ([saveToFile]).
+     */
+    fun restore(saved: SavingAs?) {
+        savingAs = saved?.takeIf { opener.documents.find(it.key) != null }
+    }
+
+    /** The document [savingAs] names, if it is still open; if it is not, the picker stops saving as a new file. */
+    private fun savingDocument(): OpenDocument? {
+        val saving = savingAs ?: return null
+        return opener.documents.find(saving.key) ?: run {
+            savingAs = null
+            naming = null
+            null
+        }
+    }
+
+    /**
+     * What the field that names a file holds when it opens, while the picker saves a document as a new file, and how many times it
+     * has been filled, as tapping a file fills it, which starts it afresh.
+     */
+    var field: Pair<String, Int> by mutableStateOf("" to 0)
+        private set
+
     /** Renames files in OneDrive, here and in the editor. */
     val renamer = Renamer(opener.documents, account)
 
     /** Saves a document whose file has been deleted from OneDrive in the folder the file was in, for the editor. */
     val recreator = Recreator(opener.documents, account)
+
+    /** Saves a document as a new file, for Save as. */
+    private val saver = SaveAs(opener.documents, account, opener.fileOf, Handler(Looper.getMainLooper()))
 
     /** What the line under [screen]'s title says in place of its usual line, if anything. */
     fun messageFor(screen: Screen): String? = message?.takeIf { it.first == screen }?.second
@@ -110,10 +160,65 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
      */
     fun new(from: Screen = Screen.Home) = show(from, forNew = true)
 
+    /**
+     * Shows the picker over [from], an editor, if it is still on top, to save [document] as a new file, with the field filled with
+     * its name and the first word of the device's [model], as "Log-Pixel.md". A file in OneDrive has it shown at the folder the file
+     * is in, as the folders the picker has listed give the way there, with the field open if Rune is signed in. Any other file, or
+     * one whose folder cannot be found that way, has it shown at the top level.
+     */
+    fun saveAs(from: Screen, document: OpenDocument, model: String? = Build.MODEL) {
+        if (!document.canSaveAs || navigation.current != from) return
+        val account = current()
+        stop()
+        forNew = false
+        val proposed = SaveAs.proposedName(document.name, model)
+        savingAs = SavingAs(document.key, document.name, proposed)
+        field = proposed to field.second + 1
+        val file = document.file as? OneDriveFile
+        if (file == null) {
+            navigation.open(listOf(Screen.Picker), from)
+            return
+        }
+        account.kept.whenLoaded {
+            val last = account.kept.last.orEmpty()
+            account.kept.load(last) {
+                val chain = chainOf(account, file, document.location)
+                if (chain == null) {
+                    navigation.open(listOf(Screen.Picker), from)
+                    return@load
+                }
+                account.kept.load(chain) {
+                    val folders = chain.indices.map { Screen.Folder(chain.subList(0, it + 1).toList()) }
+                    navigation.open(listOf(Screen.Picker) + folders, from)
+                    val top = (navigation.current as? Screen.Folder)?.takeIf { it in folders } ?: return@load
+                    refresh(top)
+                    if (account.signedIn) naming = top
+                }
+            }
+        }
+    }
+
+    /**
+     * The way from the root to the folder [file] is in, whose way there it shows as [location]: on the way to the last folder
+     * entered, or as the listings read give it, or the root and the folder for a folder in the root, or null if none of these finds
+     * it.
+     */
+    private fun chainOf(account: OneDriveAccount, file: OneDriveFile, location: String): List<FolderStep>? {
+        if (location == FolderStep.ROOT.name) return listOf(FolderStep.ROOT)
+        val parent = file.parent ?: return null
+        val last = account.kept.last.orEmpty()
+        val at = last.indexOfFirst { it.key == parent.key }
+        if (at >= 0) return last.subList(0, at + 1).toList()
+        account.kept.chainTo(parent.key)?.let { return it }
+        val names = location.split(" › ")
+        return if (names.size == 2 && names[0] == FolderStep.ROOT.name) listOf(FolderStep.ROOT, FolderStep(names[1], parent.driveId, parent.itemId)) else null
+    }
+
     private fun show(from: Screen, forNew: Boolean) {
         val account = current()
         stop()
         this.forNew = forNew
+        savingAs = null
         account.kept.whenLoaded {
             val chain = account.kept.last.orEmpty()
             // Read from storage first, so that the folder on top appears with its listing, and those behind it have theirs for Back.
@@ -171,6 +276,15 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
      */
     fun tapFile(screen: Screen.Folder, item: ListedItem) {
         current()
+        if (savingDocument() != null) {
+            // Fills the field with the file's name, to name the new file after it.
+            if (waiting != null || navigation.current != screen) return
+            message = null
+            renaming = null
+            naming = screen
+            field = item.name to field.second + 1
+            return
+        }
         stop()
         openFile(screen, item)
     }
@@ -196,12 +310,64 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         if (!opens && this.waiting === waiting) this.waiting = null
     }
 
-    /** Puts the field that names a new file in [screen]'s bar, in place of New file here. */
+    /** Puts the field that names a new file in [screen]'s bar, in place of New file here, or Save here. */
     fun startNaming(screen: Screen.Folder) {
         if (navigation.current != screen) return
         message = null
         naming = screen
         renaming = null
+        savingAs?.let { field = it.proposed to field.second + 1 }
+    }
+
+    /**
+     * Saves the document [savingAs] names as a file called [name] in [screen]'s folder (see [SaveAs.toOneDrive]), and once it has
+     * moved to the new file, shows its editor in the picker's place. A name refused, or a save that fails, says why under the title,
+     * and the field stays.
+     */
+    fun saveHere(screen: Screen.Folder, name: String) {
+        val account = current()
+        if (naming != screen || navigation.current != screen || waiting != null) return
+        val document = savingDocument() ?: return
+        message = null
+        val cancellation = Cancellation()
+        val waiting = Waiting(name.trim(), "", screen, SystemClock.elapsedRealtime(), Act.SAVE, cancellation::cancel)
+        this.waiting = waiting
+        saver.toOneDrive(document, screen.chain, name, cancellation) { outcome -> saved(screen, waiting, outcome) { gone(account, screen.chain) } }
+    }
+
+    /**
+     * Saves the document [savingAs] names as [file], which the system's create-document picker has just made, as This phone in the
+     * picker that Save as shows asks, and returns whether the picker was saving a document as a new file.
+     */
+    fun saveToFile(file: DocumentFile): Boolean {
+        val document = savingDocument() ?: return false
+        val screen = navigation.current
+        message = null
+        val waiting = Waiting(file.name, "", screen, SystemClock.elapsedRealtime(), Act.SAVE) {}
+        this.waiting = waiting
+        saver.toFile(document, file) { outcome -> saved(screen, waiting, outcome) {} }
+        return true
+    }
+
+    /** What saving as a new file from [screen], which [waiting] waited for, came to; [gone] forgets a folder no longer in OneDrive. */
+    private fun saved(screen: Screen, waiting: Waiting, outcome: SaveAs.Outcome, gone: () -> Unit) {
+        if (outcome is SaveAs.Outcome.Saving) {
+            // The document has moved, whether or not Cancel stopped waiting, so its editor shows under the new file's name.
+            if (this.waiting === waiting) this.waiting = null
+            savingAs = null
+            naming = null
+            message = null
+            (screen as? Screen.Folder)?.let(::refresh)
+            if (navigation.current.inPicker) navigation.closePicker()
+            return
+        }
+        if (this.waiting !== waiting) return
+        this.waiting = null
+        when (outcome) {
+            is SaveAs.Outcome.Refused -> message = screen to outcome.message
+            SaveAs.Outcome.FolderGone -> gone()
+            else -> Unit
+        }
     }
 
     /**
@@ -367,6 +533,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         }
         stop()
         navigation.back(from)
+        if (!navigation.current.inPicker) savingAs = null
         val revealed = navigation.current as? Screen.Folder ?: return
         val kept = current().kept
         kept.load(listOf(revealed.folder)) { if (kept[revealed.folder] == null) refresh(revealed) }
