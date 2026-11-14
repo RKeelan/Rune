@@ -93,7 +93,7 @@ The editor's text is drawn by its own paints rather than by `Typography`:
 ### Shape
 
 * Buttons, fields, menus, and the snackbar have corners of 2 dp, which is `Shapes.extraSmall`. Material's buttons are otherwise fully rounded, so they take this shape explicitly.
-* Bars, rows, and the editor are square. The switch's track and thumb, and the discs of the selection handles, are fully round.
+* Bars, rows, and the editor are square. The switch's track and thumb, and the discs of the cursor's and the selection's handles, are fully round.
 
 ### Depth
 
@@ -227,8 +227,8 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Cursor, selection, and search matches
 
-* The caret is 2 dp wide, the full height of its row, in `primary`.
-* Selected text is drawn on `selection`. Each selection handle is a 2 dp stem 10 dp long below the row, ending in a 20 dp disc, in `primary`.
+* The caret is 2 dp wide, the full height of its row, in `primary`. Its handle, shown after a tap, is a 2 dp stem 10 dp long below the row, ending in a 20 dp disc, in `primary`.
+* Selected text is drawn on `selection`. Each selection handle is the same stem and disc, at its end of the selection.
 * A search match is drawn on `match`, and the current match on `currentMatch`, with its text in `onCurrentMatch`.
 * The scrollbar's thumb is `outline`.
 * The floating toolbar that offers Cut, Copy, and Paste over a selection is the system's, drawn in the system's colours.

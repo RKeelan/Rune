@@ -101,6 +101,9 @@ private const val THEIRS_LINES = 200
 /** The fewest lines highlighted above and below those on screen. */
 private const val MIN_HIGHLIGHT_MARGIN = 32
 
+/** How long the cursor's handle stays after a tap shows it, or after a drag of it ends, as `EditText`'s does. */
+internal const val CURSOR_HANDLE_MILLIS = 4_000L
+
 // The selection handles' magnifier, as the platform's `Widget.Magnifier` style sets `EditText`'s, which apps cannot read.
 private const val MAGNIFIER_WIDTH_DP = 100f
 private const val MAGNIFIER_HEIGHT_DP = 48f
@@ -360,9 +363,24 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private var draggingThumb = false
     private var thumbGrab = 0f
 
-    private enum class Handle { START, END }
+    /** The two ends of a selection, and the cursor's handle, shown while nothing is selected. */
+    private enum class Handle { START, END, CURSOR }
+
+    private val selectionHandles = arrayOf(Handle.START, Handle.END)
 
     private var draggingHandle: Handle? = null
+
+    // Whether the cursor's handle is shown, and the cursor and version it was shown for. Anything that moves the cursor other than
+    // the handle's own drag, edits the text, or selects hides it (see [changed]).
+    private var cursorHandle = false
+    private var cursorHandleAt = 0L
+    private var cursorHandleRevision = -1L
+    private val hideCursorHandleLater = Runnable { hideCursorHandle() }
+
+    // Where a finger came down on the cursor's handle, and whether it has since moved past the touch slop, which makes it a drag.
+    private var cursorHandleDown = 0f to 0f
+    private var cursorHandleMoved = false
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var actionMode: ActionMode? = null
 
     // The chip offering a log's heading in place of `#D`, where the `#D` starts, and the heading it shows.
@@ -410,6 +428,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             it.listener = null
         }
         actionMode?.finish()
+        hideCursorHandle()
         runDocument = null
         open = document
         document?.listener = this
@@ -1160,12 +1179,13 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             top += block.height
         }
         if (theirsSelection?.let { it.start != it.end } == true) {
-            for (handle in Handle.entries) {
+            for (handle in selectionHandles) {
                 val caret = handleCaret(handle) ?: continue
-                canvas.drawRect(caret.x - dp(1f), caret.bottom.toFloat(), caret.x + dp(1f), caret.bottom + handleRadius, handlePaint)
-                canvas.drawCircle(caret.x, caret.bottom + 2 * handleRadius, handleRadius, handlePaint)
+                drawHandle(canvas, caret.x, caret.bottom.toFloat())
             }
         }
+        // After the blocks, so that the text below the cursor's row never covers it.
+        cursorHandleCaret()?.let { drawHandle(canvas, it.x, it.bottom.toFloat()) }
         // Over the pieces, which run the width of the view, as the rule runs over the text's.
         drawMarginRule(canvas)
         drawScrollbar(canvas)
@@ -1220,8 +1240,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (!contains(block, offset)) return
         val ch = block.decoded.charAt((offset - block.start).toInt())
         val line = block.layout.getLineForOffset(ch)
-        val x = block.layout.getPrimaryHorizontal(ch)
-        val bottom = block.layout.getLineBottom(line).toFloat()
+        drawHandle(canvas, block.layout.getPrimaryHorizontal(ch), block.layout.getLineBottom(line).toFloat())
+    }
+
+    /** A handle under the row whose bottom is at [bottom], at [x]: a stem down from the row, ending in a disc. */
+    private fun drawHandle(canvas: Canvas, x: Float, bottom: Float) {
         canvas.drawRect(x - dp(1f), bottom, x + dp(1f), bottom + handleRadius, handlePaint)
         canvas.drawCircle(x, bottom + 2 * handleRadius, handleRadius, handlePaint)
     }
@@ -1408,6 +1431,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
         }
         open?.onEdited(selectionStart != selectionEnd)
+        if (cursorHandle && (selectionStart != selectionEnd || selectionEnd != cursorHandleAt || document?.revision != cursorHandleRevision)) {
+            hideCursorHandle()
+        }
         updateLogHeaderChip()
         onChanged()
     }
@@ -1992,30 +2018,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 }
 
                 override fun onSingleTapUp(e: MotionEvent): Boolean {
-                    performClick()
-                    // A piece of an overlap takes no caret; its strip's actions settle it.
-                    if (tapPiece(e.x, e.y) { taps.tap(e.eventTime) }) return true
-                    val count = taps.tap(e.eventTime)
-                    val offset = tapOffset(count, e.x, e.y) ?: return true
-                    open?.cancelLineSearch()
-                    requestFocus()
-                    when (count) {
-                        1 -> {
-                            actionMode?.finish()
-                            moveCursor(offset, extend = false)
-                            runOffset = offset
-                            runRevision = document?.revision ?: -1
-                            runDocument = open
-                            imm.showSoftInput(this@EditorView, 0)
-                        }
-
-                        2 -> {
-                            selectWordAt(offset)
-                            if (selectionStart != selectionEnd) startSelectionToolbar()
-                        }
-
-                        else -> selectLineAt(offset)
-                    }
+                    tap(e)
                     return true
                 }
 
@@ -2036,6 +2039,35 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             // Taps are counted by [taps]; the detector's own double tap would swallow the second tap's onSingleTapUp.
             setOnDoubleTapListener(null)
         }
+
+    /** A finger has lifted at [e] as a tap, which [taps] counted as it came down. */
+    private fun tap(e: MotionEvent) {
+        performClick()
+        // A piece of an overlap takes no caret; its strip's actions settle it.
+        if (tapPiece(e.x, e.y) { taps.tap(e.eventTime) }) return
+        val count = taps.tap(e.eventTime)
+        val offset = tapOffset(count, e.x, e.y) ?: return
+        open?.cancelLineSearch()
+        requestFocus()
+        when (count) {
+            1 -> {
+                actionMode?.finish()
+                moveCursor(offset, extend = false)
+                showCursorHandle()
+                runOffset = offset
+                runRevision = document?.revision ?: -1
+                runDocument = open
+                imm.showSoftInput(this, 0)
+            }
+
+            2 -> {
+                selectWordAt(offset)
+                if (selectionStart != selectionEnd) startSelectionToolbar()
+            }
+
+            else -> selectLineAt(offset)
+        }
+    }
 
     /** Calls [action] with each piece of an overlap on screen and its top, in order, until it returns true, and returns that piece. */
     private inline fun findPiece(action: (Piece, Int) -> Boolean): Pair<Piece, Int>? {
@@ -2152,6 +2184,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             afterChange(setEditableSelection(), reveal = false)
         }
         actionMode?.finish()
+        hideCursorHandle()
         theirsSelection = selection
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         startSelectionToolbar()
@@ -2334,20 +2367,61 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /** Where [handle] of the selection, in the text or in the other side's lines, is drawn, or null if it is not on screen. */
     private fun handleCaret(handle: Handle): Caret? {
+        if (handle == Handle.CURSOR) return caretAt(selectionEnd)
         theirsSelection?.let { return theirsCaret(it.number, if (handle == Handle.START) it.min else it.max) }
         return caretAt(if (handle == Handle.START) minOf(selectionStart, selectionEnd) else maxOf(selectionStart, selectionEnd))
     }
 
-    /** The selection handle within reach of a touch at [x], [y], if any. */
+    /** The handle within reach of a touch at [x], [y], if any: one of the selection's, or the cursor's while it is shown. */
     private fun handleAt(x: Float, y: Float): Handle? {
-        if (!hasSelection) return null
-        for (handle in Handle.entries) {
-            val caret = handleCaret(handle) ?: continue
+        fun reaches(caret: Caret): Boolean {
             val dx = x - caret.x
             val dy = y - (caret.bottom + 2 * handleRadius)
-            if (dx * dx + dy * dy <= handleTouchRadius * handleTouchRadius) return handle
+            return dx * dx + dy * dy <= handleTouchRadius * handleTouchRadius
         }
-        return null
+        if (!hasSelection) return cursorHandleCaret()?.takeIf { reaches(it) }?.let { Handle.CURSOR }
+        return selectionHandles.firstOrNull { handle -> handleCaret(handle)?.let { reaches(it) } == true }
+    }
+
+    /** Whether the cursor's handle is drawn: while it is shown, nothing is selected, and the editor has focus, as the caret needs. */
+    private val cursorHandleShown: Boolean
+        get() = cursorHandle && selectionStart == selectionEnd && theirsSelection == null && hasFocus()
+
+    /**
+     * Where the cursor's handle is drawn and can be touched: while it is shown, its caret is on screen, and its stem and disc clear
+     * every piece of an overlap, so that it never covers a strip's actions or the other side's lines. A drag of it carries on over
+     * a piece, with the handle unseen until it clears it.
+     */
+    private fun cursorHandleCaret(): Caret? {
+        if (!cursorHandleShown) return null
+        val caret = caretAt(selectionEnd) ?: return null
+        val top = caret.bottom
+        val bottom = caret.bottom + 3 * handleRadius
+        return caret.takeIf { findPiece { piece, pieceTop -> pieceTop < bottom && pieceTop + piece.height > top } == null }
+    }
+
+    /** Shows the cursor's handle under the cursor, for [CURSOR_HANDLE_MILLIS] unless something hides it sooner. */
+    private fun showCursorHandle() {
+        cursorHandle = true
+        cursorHandleAt = selectionEnd
+        cursorHandleRevision = document?.revision ?: -1
+        hideCursorHandleSoon()
+        invalidate()
+    }
+
+    /** Hides the cursor's handle once it has gone [CURSOR_HANDLE_MILLIS] untouched. */
+    private fun hideCursorHandleSoon() {
+        removeCallbacks(hideCursorHandleLater)
+        postDelayed(hideCursorHandleLater, CURSOR_HANDLE_MILLIS)
+    }
+
+    private fun hideCursorHandle() {
+        removeCallbacks(hideCursorHandleLater)
+        if (!cursorHandle) return
+        cursorHandle = false
+        // A drag of it carries on to the finger's lift, moving nothing.
+        if (draggingHandle == Handle.CURSOR) dismissMagnifier()
+        invalidate()
     }
 
     private fun dragHandle(event: MotionEvent) {
@@ -2358,6 +2432,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
         // The finger is below the handle, which is below the row it marks.
         val offset = offsetAt(event.x, event.y - 2 * handleRadius - rowHeight / 2) ?: return
+        if (handle == Handle.CURSOR) {
+            if (cursorHandleShown) dragCursorHandle(offset, event)
+            return
+        }
         val min = minOf(selectionStart, selectionEnd)
         val max = maxOf(selectionStart, selectionEnd)
         if (handle == Handle.START) {
@@ -2371,6 +2449,19 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         // The handle being dragged is kept in view, rather than the cursor, so that the text stays put under the finger.
         afterChange(setEditableSelection(), reveal = false)
         ensureCursorVisible(if (handle == Handle.START) selectionStart else selectionEnd)
+        magnifierTouchX = event.x
+        placeMagnifier()
+    }
+
+    /** Moves the cursor to [offset], under the cursor's handle being dragged, keeping it in view. */
+    private fun dragCursorHandle(offset: Long, event: MotionEvent) {
+        if (offset != selectionEnd) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+        selectionStart = offset
+        selectionEnd = offset
+        cursorHandleAt = offset
+        BaseInputConnection.removeComposingSpans(imeEditable)
+        afterChange(setEditableSelection(), reveal = false)
+        ensureCursorVisible()
         magnifierTouchX = event.x
         placeMagnifier()
     }
@@ -2430,7 +2521,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
      */
     private fun placeMagnifier() {
         val handle = draggingHandle
-        if (handle == null || !hasSelection) {
+        if (handle == null || if (handle == Handle.CURSOR) !cursorHandleShown else !hasSelection) {
             dismissMagnifier()
             return
         }
@@ -2444,7 +2535,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (magnifier.zoom != zoom) magnifier.zoom = zoom
         var left = caret.left
         var right = caret.right
-        val other = handleCaret(if (handle == Handle.START) Handle.END else Handle.START)
+        val other = if (handle == Handle.CURSOR) null else handleCaret(if (handle == Handle.START) Handle.END else Handle.START)
         if (other != null && other.top == caret.top) {
             if (handle == Handle.START) right = other.x else left = other.x
         }
@@ -2488,8 +2579,23 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             } else {
                 draggingHandle = handleAt(event.x, event.y)
             }
-            // A touch on the scrollbar's thumb or a selection handle is a drag, never a tap, and ends any run of taps.
-            if (draggingThumb || draggingHandle != null) taps.cancel() else taps.down(event.x, event.y, event.eventTime)
+            // A touch on the scrollbar's thumb or a selection handle is a drag, never a tap, and ends any run of taps. One on the
+            // cursor's handle may yet be a tap, until it moves.
+            val drags = draggingThumb || (draggingHandle != null && draggingHandle != Handle.CURSOR)
+            val count = if (drags) 0.also { taps.cancel() } else taps.down(event.x, event.y, event.eventTime)
+            if (draggingHandle == Handle.CURSOR) {
+                // The later taps of a run land near the cursor the first tap placed, and so near its handle, and are taps.
+                if (count > 1) {
+                    draggingHandle = null
+                } else {
+                    cursorHandleDown = event.x to event.y
+                    cursorHandleMoved = false
+                    // It stays while the finger is on it, and for its full time once the finger lifts.
+                    removeCallbacks(hideCursorHandleLater)
+                }
+            }
+            // A finger on a handle stops a fling, as one anywhere else does through the gesture detector's onDown.
+            if (draggingHandle != null) scroller.forceFinished(true)
         }
         if (draggingThumb) {
             scroller.forceFinished(true)
@@ -2497,6 +2603,28 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 draggingThumb = false
                 invalidate()
+            }
+            return true
+        }
+        if (draggingHandle == Handle.CURSOR) {
+            // Only a touch that moves past the touch slop drags the cursor's handle, so that its touch area, which reaches over the
+            // row below and any strip there, never swallows a tap.
+            if (!cursorHandleMoved) {
+                val (x, y) = cursorHandleDown
+                val dx = event.x - x
+                val dy = event.y - y
+                if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                    cursorHandleMoved = true
+                    taps.cancel()
+                }
+            }
+            if (cursorHandleMoved) dragHandle(event)
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                draggingHandle = null
+                dismissMagnifier()
+                // Unless typing or a selection hid it during the drag. Unlike `EditText`'s, a tap on it offers no Paste toolbar.
+                if (cursorHandle) hideCursorHandleSoon()
+                if (action == MotionEvent.ACTION_UP && !cursorHandleMoved) tap(event)
             }
             return true
         }
@@ -2527,6 +2655,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (!gainFocus) hideCursorHandle()
         updateLogHeaderChip()
         invalidate()
     }
@@ -2534,6 +2663,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     override fun onDetachedFromWindow() {
         draggingHandle = null
         dismissMagnifier()
+        hideCursorHandle()
         actionMode?.finish()
         logHeaderChip?.finish()
         open?.position = position()
@@ -2570,6 +2700,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (selectionStart == selectionEnd) return null
         return caretAt(minOf(selectionStart, selectionEnd))?.let { it.x to it.bottom + 2 * handleRadius }
     }
+
+    /** Where the cursor's handle is drawn, or null if it is not shown or not on screen, for tests. */
+    internal fun cursorHandlePoint(): Pair<Float, Float>? = cursorHandleCaret()?.let { it.x to it.bottom + 2 * handleRadius }
+
+    /** Whether a fling is moving the text, for tests. */
+    internal val flinging: Boolean get() = !scroller.isFinished
 
     /** How high each row on screen is, top to bottom, for tests. */
     internal val rowHeightsOnScreen: List<Int> get() = blocks.flatMap { b ->
