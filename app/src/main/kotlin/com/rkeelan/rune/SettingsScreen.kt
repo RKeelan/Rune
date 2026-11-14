@@ -30,7 +30,9 @@ fun SettingsScreen(oneDrive: OneDriveAccount, preferences: Preferences, onSignIn
     // Settings has no bar at the bottom, so the paper runs behind the navigation handle.
     NavigationHandle(overCloth = false)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets()).navigationBarsPadding()) {
-        ScreenTop("Settings", subtitle = "Rune ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})", onBack = onBack)
+        // Only a flavour other than the one on Google Play names itself.
+        val flavour = if (BuildConfig.FLAVOR == "prod") "" else " (${BuildConfig.FLAVOR})"
+        ScreenTop("Settings", subtitle = "Rune ${BuildConfig.VERSION_NAME}$flavour", onBack = onBack)
         LineNumbersRow(preferences)
         ThemeRow(preferences)
         OneDriveRow(oneDrive, onSignIn)
