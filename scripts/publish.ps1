@@ -4,7 +4,9 @@
 # Play accepts each version code only once, so each upload needs a greater rune.version than the last. Every
 # version published is tagged play/<version>, and the script refuses, before building anything, a rune.version
 # that is not above every such tag. It also refuses uncommitted changes, so the tag names the commit uploaded,
-# and a missing release key's properties, without which the build would be signed with the debug key.
+# and a missing release key's properties, without which the build would be signed with the debug key. Untracked
+# files the build never reads are allowed: Markdown files at the repository's root, such as TODO.md or HANDOFF.md,
+# and .claude/. Any other untracked file is refused, since the build might pick it up.
 #
 # The service account's JSON key comes from the first of these that is present:
 #
@@ -93,8 +95,13 @@ try {
             "signed with the debug key, which Play refuses.")
     }
 
-    if (git status --porcelain) {
-        Stop-Publishing "The working tree has uncommitted changes. Commit them first, so that the play/$version tag names what was uploaded."
+    # Porcelain lines are "XY path"; untracked ones are "?? path", with a directory ending in "/".
+    $uncommitted = @(git status --porcelain | Where-Object {
+            -not ($_ -match '^\?\? (.+)$' -and ($Matches[1] -eq '.claude/' -or $Matches[1] -match '^[^/]+\.md$'))
+        })
+    if ($uncommitted) {
+        Stop-Publishing ("The working tree has uncommitted changes:`n$($uncommitted -join "`n")`n" +
+            "Commit them first, so that the play/$version tag names what was uploaded.")
     }
 
     $published = @(git tag --list 'play/*' |
