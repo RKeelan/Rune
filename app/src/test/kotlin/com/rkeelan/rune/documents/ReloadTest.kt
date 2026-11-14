@@ -437,6 +437,29 @@ class ReloadTest {
     }
 
     @Test
+    fun `a reload that finds a change to the file the document still reads stops reading it, so that nothing saves over the change`() {
+        // Not copied on opening, so that the document reads its file.
+        val documents = testDocuments(dir, copyLimit = 0)
+        val document = open(documents, PathFile(notes))
+        type(document, 5, " world")
+        // The same size, so that every read of the file still succeeds, though it gives the other app's bytes.
+        notes.writeText("HELLO\n")
+        notes.setLastModified(notes.lastModified() + 2_000)
+
+        documents.reload(document)
+        main.idle()
+        assertTrue(document.changedOnDisk)
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertFalse(document.canResolve)
+        assertFalse(document.canKeepMine)
+
+        document.save(overwrite = true)
+        main.idle()
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertEquals("HELLO\n", notes.readText())
+    }
+
+    @Test
     fun `a reload that fails to open the file leaves the document as it was, edits and all, and says why`() {
         val documents = testDocuments(dir)
         val document = open(documents, PathFile(notes))

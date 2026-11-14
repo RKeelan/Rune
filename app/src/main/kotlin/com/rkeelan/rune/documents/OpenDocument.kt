@@ -395,6 +395,12 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         private set
 
     /**
+     * Whether the text reads the file itself, which another app can change under it, rather than a file of Rune's own or a download
+     * of a file in OneDrive, which holds the file as it was opened. A change to the file then stops reading it ([onChangedOnDisk]).
+     */
+    private val readsChangingFile: Boolean get() = readsFile && download == null
+
+    /**
      * Whether the file has changed on disk since it was opened or last saved, found while the document reads a file of Rune's own
      * rather than the file, so that it goes on showing the text as it was. The next save asks before overwriting the change.
      */
@@ -1263,8 +1269,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * has stopped arriving, as the line under the name says ([arrivalStopped]).
      *
      * A document that has stopped reading its file ([changedOnDisk]) cannot be saved at all, since a save reads the pieces of the
-     * file the text still holds, which the file no longer has. [saveState] becomes [SaveState.Conflict], for the editor to offer
-     * Keep theirs, which sets the edits aside, or Cancel, but not Keep mine ([canKeepMine]).
+     * file the text still holds, which the file no longer has. A change that the save's own check finds while the text still reads
+     * the file stops reading it, as one found on returning to the foreground does. [saveState] becomes [SaveState.Conflict], for
+     * the editor to offer Keep theirs, which sets the edits aside, or Cancel, but not Keep mine ([canKeepMine]).
      */
     fun save(overwrite: Boolean = false, checked: Boolean = overwrite) {
         if (saving != null || recreating != null || released || isReloading) return
@@ -1325,6 +1332,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 if (saving !== attempt) return@post
                 if (changed) {
                     saving = null
+                    // The text reads pieces of the file, which no longer holds them.
+                    if (readsChangingFile) onChangedOnDisk("stamp $before is now $now, found by a save")
                     saveState = SaveState.Conflict
                 } else {
                     write(attempt)
@@ -1766,7 +1775,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     /**
      * Asks the file, on the document's file thread, whether it has changed since it was opened or last saved, for Reload, and calls
      * [onChecked] on the main thread with the answer, or null if the file's stamp cannot be had. A document that has stopped reading
-     * its file, or whose stamp is not known, as after a write to the file stopped part way, counts as changed without asking.
+     * its file, or whose stamp is not known, as after a write to the file stopped part way, counts as changed without asking. A
+     * change found while the text still reads the file stops reading it ([onChangedOnDisk]), so that nothing saves text read
+     * partly from the changed file.
      */
     internal fun checkForReload(onChecked: (Boolean?) -> Unit) {
         if (changedOnDisk || stamp == null) {
@@ -1786,7 +1797,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 if (released) return@post
                 // A save may have finished meanwhile, which records the stamp it left.
                 val recorded = stamp
-                onChecked(if (now == null) null else recorded == null || recorded.differsFrom(now))
+                val changed = if (now == null) null else recorded == null || recorded.differsFrom(now)
+                // The text reads pieces of the file, which no longer holds them.
+                if (changed == true && recorded != null && readsChangingFile) onChangedOnDisk("stamp $recorded is now $now, found by a reload")
+                onChecked(changed)
             }
         }
     }

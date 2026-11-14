@@ -154,6 +154,26 @@ class SavingTest {
         DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), singleThread()) { singleThread() }.journalDirectory(file.key)
 
     @Test
+    fun `a save that finds a change to the file the document still reads stops reading it, so that nothing saves over the change`() {
+        val documents = documents(copies = false)
+        val document = openAndWait(documents, PathFile(notes))
+        type(document, 5, " world")
+        // The same size, so that every read of the file still succeeds, though it gives the other app's bytes.
+        notes.writeText("HELLO\n")
+        notes.setLastModified(notes.lastModified() + 2_000)
+
+        document.save()
+        waitFor("the save to find the change") { document.saveState == SaveState.Conflict }
+        assertTrue(document.changedOnDisk)
+        assertFalse(document.canKeepMine)
+
+        document.save(overwrite = true)
+        main.idle()
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertEquals("HELLO\n", notes.readText())
+    }
+
+    @Test
     fun `a save whose stamp check never answers can be cancelled, leaving the file as it was, and the next save goes ahead`() {
         val documents = documents()
         val slow = slow()
