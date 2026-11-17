@@ -215,13 +215,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      */
     fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onFailed: ((String) -> Unit)? = null, onOpened: (OpenDocument) -> Unit): Boolean {
         if (moves[file.key]?.to?.key == file.key) return false
-        // A restored document closed while Undo is offered keeps its journal, for this open to replay, and a kept journal keeps the
-        // text recovered from it.
-        closingRestored.removeAll { it.key == file.key }
-        closingKept.firstOrNull { it.key == file.key }?.let { journal ->
-            closingKept.remove(journal)
-            kept.add(0, journal)
-        }
+        reclaim(file.key)
         closing.firstOrNull { it.key == file.key }?.let { document ->
             closing.remove(document)
             open.add(0, document)
@@ -240,6 +234,23 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         error = null
         host.opens.execute { load(attempt) }
         return true
+    }
+
+    /**
+     * Puts the restored document or the kept journal of [key] back on its list, if [close] took it off and Undo is still offered,
+     * so that [finishClose] leaves it: an open of the file replays the restored document's journal, and reads the text recovered
+     * from the kept one, so neither may be deleted under it. An open that succeeds takes the restored document off the list as it
+     * lists the document, and one that fails leaves it there, with its journal.
+     */
+    private fun reclaim(key: String) {
+        closingRestored.firstOrNull { it.key == key }?.let { document ->
+            closingRestored.remove(document)
+            restored.add(0, document)
+        }
+        closingKept.firstOrNull { it.key == key }?.let { journal ->
+            closingKept.remove(journal)
+            kept.add(0, journal)
+        }
     }
 
     /**
@@ -355,6 +366,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             opening.remove(file.key)
             openingChanged()
             open.add(0, document)
+            // One closed since this open was asked for, while Undo is still offered, would otherwise have its journal deleted
+            // under the document.
+            reclaim(file.key)
             restored.removeAll { it.key == file.key }
             // Text recovered from a kept journal is reached through the journal, not among the recent files.
             if (!host.isPrivate(file.key)) recents.opened(file)
@@ -380,6 +394,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         runeLog("could not open ${file.key} after ${attempt.waitedMillis()} ms, since its journal was set aside in ${e.directory}: ${e.message}")
         host.main.post {
             restored.removeAll { it.key == file.key }
+            // One closed since the open was asked for has no journal left to delete, or to bring back with Undo.
+            closingRestored.removeAll { it.key == file.key }
             kept.add(0, KeptJournal(e.directory, file.name))
             if (opening[file.key] !== attempt) return@post
             opening.remove(file.key)
@@ -397,6 +413,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             if (opening[file.key] !== attempt) return@post
             opening.remove(file.key)
             openingChanged()
+            // A restored document closed since this open was asked for stays listed, with its journal, as one never closed does.
+            reclaim(file.key)
             // A file that never opened has only a stand-in for its name, unless it has been opened before.
             val name = recents.files.firstOrNull { it.key == file.key }?.name ?: file.name
             // A file with a journal is a restored document, whose edits stay in the journal until it is closed.
@@ -494,7 +512,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     /**
      * Closes [document] for good, unless it has been brought back or opened again: closes its file, if it has one open, and
-     * deletes its journal and private copies. An open document's own open finished with the journal directory before it was
+     * deletes its journal and private copies. A restored document or a kept journal whose file is being opened goes back on its
+     * list instead ([reclaim]). An open document's own open finished with the journal directory before it was
      * listed, so the deletion waits only for the document's own work on its file. An open document being saved, as it can be if
      * the save began after [close], goes back to the top of the list instead, since [close] would have refused it. A restored
      * document's deletion waits for the journals to have been found, and for any open of its file still waited for. A kept journal
@@ -513,10 +532,21 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                     return
                 }
                 runeLog("closed ${document.name}")
+                // The row of the kept journal whose recovered text it showed, if it did, no longer reads it, and the text's own
+                // edits go with their journal.
+                keptFor(document.key)?.let { journal ->
+                    if (journal.document === document) {
+                        journal.document = null
+                        journal.journalled = false
+                    }
+                }
                 followJournalWork(document.key, document.release())
             }
 
             is RestoredDocument -> {
+                // An open of its file still waited for replays its journal, so the document goes back on its list instead, where
+                // the open takes it off as it lists its document, or leaves it, with its journal, if it fails.
+                if (document.key in opening) return reclaim(document.key)
                 if (!closingRestored.remove(document)) return
                 runeLog("closed ${document.name}, restored and never opened")
                 val key = document.key
@@ -527,6 +557,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             // Its recovered text's document, if open, closes first, deleting the journal of its own edits, so that nothing still
             // reads the recovered text when the kept journal's directory, which holds it, is deleted.
             is KeptJournal -> {
+                // An open of its recovered text still waited for reads the text, so the journal goes back on its list instead.
+                if (document.key in opening) return reclaim(document.key)
                 if (!closingKept.remove(document)) return
                 if (document.isSaving) {
                     runeLog("the journal of ${document.name} kept in ${document.directory.name} was not discarded, since its text is saving")
@@ -924,7 +956,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     }
 
     /**
-     * Unlinks [document], which a reload has closed without putting a new version in its place, from the kept journal whose
+     * Unlinks [document], which a reload or a move has closed without putting another in its place, from the kept journal whose
      * recovered text it showed, if it did, so that the journal's row no longer reads it, and opening the journal opens the text
      * again.
      */
@@ -1155,6 +1187,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
         fresh.takeOver(document, at, restamped)
         open[index] = fresh
+        // Text recovered from a kept journal is listed as the journal, whose row reads the document open on the text. Saved as a
+        // new file, the document has left the text, and taken the journal of its edits with it.
+        keptFor(from)?.let { journal ->
+            if (journal.document === document) journal.document = fresh.takeIf { it.key == from }
+            if (fresh.key != from) journal.journalled = false
+        }
         if (fresh.key != from) rekeyed(from, attempt.to, attempt.savingAs)
         followFolder(fresh.file)
         fresh.keptDirectory?.let { kept.add(0, KeptJournal(it, fresh.name)) }
@@ -1204,6 +1242,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         moves.remove(document.key)
         moves.remove(attempt.to.key)
         open.remove(document)
+        forgetRecovered(document)
         val name = if (key == document.key) document.name else attempt.to.name
         if (key != document.key) rekeyed(document.key, attempt.to, attempt.savingAs)
         val why =

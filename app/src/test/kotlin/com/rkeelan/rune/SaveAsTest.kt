@@ -228,13 +228,17 @@ class SaveAsTest {
         documents.reloadSettingAside(document)
         main.idle()
         val recovered = open(documents, RecoveredFile(documents.kept.single()))
+        type(recovered, 0, "x")
         val before = text(recovered)
         assertTrue(recovered.canSaveAs)
+        assertTrue(documents.kept.single().dirty)
 
         val moved = saveAs(documents, recovered, copy)
         assertEquals(before, copy.readText())
         assertEquals(copy.path, moved.key)
         assertEquals("the kept journal stays on Home", 1, documents.kept.size)
+        assertNull("its row no longer reads the document that left it", documents.kept.single().document)
+        assertFalse(documents.kept.single().dirty)
         assertEquals(copy.path, documents.recents.files.first().key)
     }
 }

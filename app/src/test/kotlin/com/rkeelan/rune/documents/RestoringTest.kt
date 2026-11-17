@@ -180,6 +180,83 @@ class RestoringTest {
         assertTrue("Undo does not list it again beside the open document", documents.restored.isEmpty())
     }
 
+    /**
+     * Swipes a restored document away while an open of [file], its file, waits in a queue, and has Undo lapse before the open has
+     * run, if [lapsesFirst], or after it. Returns the documents, their storage, and the document the open gave, if it gave one.
+     */
+    private fun closeWhileOpening(file: DocumentFile, lapsesFirst: Boolean): Triple<Documents, File, OpenDocument?> {
+        val io = QueuedExecutor()
+        val root = killedStorage()
+        val documents = queued(root, io)
+        // Finding the journals.
+        io.runAll()
+        main.idle()
+        val restored = documents.restored.single()
+        var opened: OpenDocument? = null
+        documents.open(file) { opened = it }
+
+        assertEquals(0, documents.close(restored))
+        if (lapsesFirst) documents.finishClose(restored)
+        io.runAll()
+        main.idle()
+        if (!lapsesFirst) documents.finishClose(restored)
+        // Whatever closing it for good asked for.
+        io.runAll()
+        main.idle()
+        assertFalse(documents.isClosing(restored))
+        return Triple(documents, root, opened)
+    }
+
+    @Test
+    fun `a restored document closed while its file is opening opens all the same, and keeps its journal`() {
+        edit(testDocuments(dir), notes)
+        for (lapsesFirst in listOf(false, true)) {
+            val (documents, root, opened) = closeWhileOpening(PathFile(notes), lapsesFirst)
+            assertEquals("edited hello\n", text(opened!!))
+            assertEquals(listOf(opened), documents.open.toList())
+            assertTrue(documents.restored.isEmpty())
+            assertTrue("Undo lapsing first: $lapsesFirst", Journal.exists(journalDirectory(root, notes.path).toPath()))
+        }
+    }
+
+    @Test
+    fun `a restored document closed while its file is opening stays listed, with its journal, if the open fails`() {
+        // Not copied on opening, so that replaying the journal reads the file.
+        edit(testDocuments(dir, copyLimit = 0), notes)
+        val lapsed =
+            object : DocumentFile by PathFile(notes) {
+                override fun open(cancel: CancellationSignal?): ByteSource = throw SecurityException("Permission Denial")
+            }
+        for (lapsesFirst in listOf(false, true)) {
+            val (documents, root, opened) = closeWhileOpening(lapsed, lapsesFirst)
+            assertNull(opened)
+            assertEquals("No access to notes.md. Its edits are kept: send it to Rune again from its app, or choose it with Open.", documents.error)
+            assertEquals(listOf(notes.path), documents.restored.map { it.key })
+            assertTrue("Undo lapsing first: $lapsesFirst", Journal.exists(journalDirectory(root, notes.path).toPath()))
+        }
+    }
+
+    @Test
+    fun `a restored document whose file cannot be opened while Undo is offered for closing it is listed again, with its journal`() {
+        // Not copied on opening, so that replaying the journal reads the file.
+        edit(testDocuments(dir, copyLimit = 0), notes)
+        val (documents, root) = afterKill()
+        val restored = documents.restored.single()
+        documents.close(restored)
+        val lapsed =
+            object : DocumentFile by PathFile(notes) {
+                override fun open(cancel: CancellationSignal?): ByteSource = throw SecurityException("Permission Denial")
+            }
+
+        documents.open(lapsed) {}
+        main.idle()
+        assertEquals("No access to notes.md. Its edits are kept: send it to Rune again from its app, or choose it with Open.", documents.error)
+        assertEquals(listOf(restored), documents.restored.toList())
+        documents.finishClose(restored)
+        main.idle()
+        assertTrue(Journal.exists(journalDirectory(root, notes.path).toPath()))
+    }
+
     @Test
     fun `a restored document whose file is gone stays listed, with its journal`() {
         // Not copied on opening, so that replaying the journal reads the file.

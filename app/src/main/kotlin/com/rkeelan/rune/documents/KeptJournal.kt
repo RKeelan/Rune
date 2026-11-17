@@ -48,6 +48,9 @@ class KeptJournal internal constructor(
     /** Whether the recovered text is being saved, which keeps the journal from being discarded, since that would delete the text. */
     override val isSaving: Boolean get() = document?.isSaving == true
 
+    /** Whether the recovered text is being reloaded, which keeps the journal from being discarded, as it keeps a document from being closed. */
+    override val isReloading: Boolean get() = document?.isReloading == true
+
     /** Whether its recovered text, should it have been put back on a changed file in its turn, is unchecked. */
     override val suspect: Boolean get() = document?.suspect == true
 

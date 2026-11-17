@@ -3,6 +3,7 @@ package com.rkeelan.rune.documents
 import android.os.Handler
 import android.os.Looper
 import com.rkeelan.rune.InlineExecutor
+import com.rkeelan.rune.QueuedExecutor
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.testDocuments
 import org.junit.Assert.assertEquals
@@ -113,6 +114,50 @@ class KeptTest {
         assertEquals(listOf(other.path), documents.restored.map { it.key })
         assertEquals(listOf(first.name, first.name.substringBefore(DocumentHost.KEPT) + DocumentHost.KEPT + "1"), documents.kept.map { it.directory.name })
         assertEquals(listOf("notes.md", "notes.md"), documents.kept.map { it.name })
+    }
+
+    @Test
+    fun `a kept journal swiped away while its recovered text is opening stays, with the text open`() {
+        val (_, root) = keptStorage()
+        val copy = killed(root)
+        val io = QueuedExecutor()
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(copy, "private"), io) { InlineExecutor() }
+        val documents = Documents(host, Recents(File(copy, "recents.json"), io))
+        // Finding the journals.
+        io.runAll()
+        main.idle()
+        val kept = documents.kept.single()
+        var opened: OpenDocument? = null
+        documents.open(RecoveredFile(kept)) { opened = it }
+
+        // The open waits in the queue; the journal's row is swiped away, and Undo lapses, before it has run.
+        assertEquals(0, documents.close(kept))
+        documents.finishClose(kept)
+        assertEquals(listOf(kept), documents.kept.toList())
+        io.runAll()
+        main.idle()
+        // Whatever closing it for good asked for.
+        io.runAll()
+        main.idle()
+        assertTrue(opened!! in documents.open)
+        assertTrue("the kept journal is whole", Journal.exists(kept.directory.toPath()))
+        assertTrue(kept.recovered.exists())
+    }
+
+    @Test
+    fun `closing the recovered text for good leaves its kept journal listed, without unsaved edits`() {
+        val (documents, _) = keptStorage()
+        val kept = documents.kept.single()
+        val recovered = open(documents, RecoveredFile(kept))
+        type(recovered, 0, "x")
+        assertTrue(kept.dirty)
+
+        documents.close(recovered)
+        documents.finishClose(recovered)
+        main.idle()
+        assertEquals(listOf(kept), documents.kept.toList())
+        assertFalse("the edits went with the text's own journal", kept.dirty)
+        assertEquals("opened again, it is the text as recovered", false, open(documents, RecoveredFile(kept)).dirty)
     }
 
     @Test
