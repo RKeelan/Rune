@@ -1331,7 +1331,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
     }
 
-    private fun previousCharStart(offset: Long): Long = reading(maxOf(0, offset - 1)) {
+    // Where the character before [offset] starts, or [offset] itself while its page has yet to be read, since a byte back may be
+    // the middle of a character.
+    private fun previousCharStart(offset: Long): Long = reading(offset) {
         val tree = document!!.tree
         var p = offset - 1
         while (p > 0 && Utf8.isContinuation(tree.byteAt(p))) p--
@@ -1368,6 +1370,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** Replaces start until end with [text] on behalf of the view itself (keys, paste), keeping the keyboard's window in step. */
     private fun replaceRange(start: Long, end: Long, text: String) {
         if (document == null || readOnly) return
+        // Nothing to delete or type would still make an undo step, and leave the document with unsaved edits.
+        if (start == end && text.isEmpty()) return
         val bytes = text.toByteArray()
         val windowStart = imeWindow.toWindow(imeEditable, start)
         val windowEnd = imeWindow.toWindow(imeEditable, end)
@@ -1513,7 +1517,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /** Copies the selection, as [copy] does, and deletes it at once; the copy reads the version from before the deletion. */
     fun cut() {
-        if (!readOnly && copy()) replaceSelection("")
+        if (readOnly) return
+        // The other side's lines are not the document's, so cutting from them only copies.
+        val theirs = theirsSelection != null
+        if (copy() && !theirs) replaceSelection("")
     }
 
     fun paste() {
@@ -1912,7 +1919,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
             else -> {
                 val c = event.unicodeChar
-                if (c == 0 || event.isCtrlPressed) return super.onKeyDown(keyCode, event)
+                // A dead key, such as the accent that right Alt and E type, gives its accent with a flag set, which is no character.
+                if (c == 0 || !Character.isValidCodePoint(c) || event.isCtrlPressed) return super.onKeyDown(keyCode, event)
                 replaceSelection(String(Character.toChars(c)))
             }
         }
