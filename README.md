@@ -6,8 +6,8 @@ A text editor for Android focused on Markdown and MDX files. It opens text files
 
 ## Modules
 
-* `:core` is pure Kotlin on the JVM and never depends on Android. It holds the file reading and page cache, the piece tree, the line index, the journal, saving, and the Markdown and MDX highlighter.
-* `:app` is the Android app: the editor view, which draws Markdown and MDX with the highlighter's spans, the open documents and their files, and the Compose screens.
+* `:core` is pure Kotlin on the JVM and never depends on Android. It holds the file reading and page cache, the piece tree, the line index, the journal, saving, the three-way merge, the keyboard window's arithmetic, Microsoft Graph's client, and the Markdown and MDX highlighter.
+* `:app` is the Android app: the editor view, which draws Markdown and MDX with the highlighter's spans, the open documents and their files, the sign-in to OneDrive, and the Compose screens, Rune's file picker among them.
 
 The `prod` flavour is `com.rkeelan.rune`. The `dev` flavour, `com.rkeelan.rune.dev` ("Rune dev"), installs alongside it. Only `dev` reads launch extras and answers debug commands over adb; the comments in `LaunchExtras.kt` and `app/src/dev/.../DebugReceiver.kt` list them. Only `dev` has `SlowProvider`, a document provider that is slow to open, read, or write its files, or never does, whose comment says how to use it.
 
@@ -35,8 +35,8 @@ $env:ANDROID_SERIAL = "emulator-5554"
 
 Release builds are signed with one stable key, so that each installs over the last without losing Rune's data. The key lives in a keystore kept in 1Password, attached to the Secure Note "Rune" in the Private vault. Gradle reads the keystore's location and passwords from the first of these that exists:
 
-- `keystore.properties` at the repository's root, which Git ignores. It serves that one checkout.
-- `~/.android/rune-keystore.properties`, which every checkout and worktree on the PC shares, so a worktree signs with the release key without anything copied into it.
+* `keystore.properties` at the repository's root, which Git ignores. It serves that one checkout.
+* `~/.android/rune-keystore.properties`, which every checkout and worktree on the PC shares, so a worktree signs with the release key without anything copied into it.
 
 Without either, release builds are signed with the debug key, which is how CI builds them. Debug builds are always signed with the debug key.
 
@@ -73,10 +73,10 @@ Play's own automatic updates can take hours to reach the phone, so Rune asks Pla
 
 The script uploads as a Google Cloud service account, whose JSON key is attached to the "Google Play Publisher" item in 1Password's Private vault, in its `play-service-account` section. One service account publishes all of the maintainer's apps. The script hands the key to Gradle in the `ANDROID_PUBLISHER_CREDENTIALS` environment variable, taking it from the first of these that is present:
 
-- `-Credentials <file>`, a key file, which Gradle reads through `-Prune.playCredentials=<file>` instead of the variable.
-- `ANDROID_PUBLISHER_CREDENTIALS`, if it is already set.
-- `%LOCALAPPDATA%\RunePublish\play-service-account.dpapi`, a copy of the key encrypted with Windows DPAPI. The script decrypts it into the variable for the Gradle run alone and clears the variable afterwards.
-- 1Password: the script runs Gradle under `op run` with the variable set to `op://Private/Google Play Publisher/play-service-account/json`, so 1Password asks for approval and hands the key to Gradle alone.
+* `-Credentials <file>`, a key file, which Gradle reads through `-Prune.playCredentials=<file>` instead of the variable.
+* `ANDROID_PUBLISHER_CREDENTIALS`, if it is already set.
+* `%LOCALAPPDATA%\RunePublish\play-service-account.dpapi`, a copy of the key encrypted with Windows DPAPI. The script decrypts it into the variable for the Gradle run alone and clears the variable afterwards.
+* 1Password: the script runs Gradle under `op run` with the variable set to `op://Private/Google Play Publisher/play-service-account/json`, so 1Password asks for approval and hands the key to Gradle alone.
 
 The DPAPI copy exists so that the script can publish while the maintainer is away from the publishing PC, with nobody there to approve a 1Password prompt. DPAPI ties the encryption to the maintainer's Windows account on the publishing PC, so only processes running as that account on that PC can decrypt the file. To create the file, or refresh it after the key changes in 1Password, run `./scripts/publish.ps1 -SaveCredentials`. It fetches the key through `op run` once, checks that its `client_email` is a service account's address, saves the encrypted copy, and publishes nothing.
 

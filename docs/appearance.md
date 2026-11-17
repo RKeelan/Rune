@@ -16,7 +16,7 @@ The rules about appearance that concern behaviour rather than the look, such as 
 
 ### Colour
 
-Colours are tokens named by their role. Most are roles of Material 3's `ColorScheme`, so that the theme is a pair of `ColorScheme`s passed to `MaterialTheme`. The rest are Rune's own, for roles no Material role fits; they are provided beside the `ColorScheme`, for instance as a `RuneColours` class in a `CompositionLocal`, and the editor view's `EditorColours` and `HighlightColours` take their values from both.
+Colours are tokens named by their role. Most are roles of Material 3's `ColorScheme`, so that the theme is a pair of `ColorScheme`s passed to `MaterialTheme`. The rest are Rune's own, for roles no Material role fits; they are provided beside the `ColorScheme`, as `RuneColours` in the `CompositionLocal` `LocalRuneColours`, and the editor view's `EditorColours` and `HighlightColours` take their values from both.
 
 Each token gives its light value, then its dark value, with the contrast of the role on the ground it sits on. Contrast on the cloth is given against `cloth`, the middle of its padding, and then against #7C0A06, its lightest.
 
@@ -38,8 +38,8 @@ Each token gives its light value, then its dark value, with the contrast of the 
 
 These are the same in both themes.
 
-* `cloth`, which is also `primaryContainer`, `secondaryContainer`, and `errorContainer`: oxblood, #730603, the middle of the padded leather that Materials describes. Material components that fill with a container colour, such as `FilledTonalButton` and the background of a swiped row, are therefore cloth.
-* `gilt`, which is also `onPrimaryContainer`, `onSecondaryContainer`, and `onErrorContainer`: gold leaf, #D4A843, for whatever on the cloth can be pressed. 5.4:1, and at least 5.0:1.
+* `cloth`, which is also `primaryContainer`, `secondaryContainer`, `tertiaryContainer`, and `errorContainer`: oxblood, #730603, the middle of the padded leather that Materials describes. Material components that fill with a container colour, such as `FilledTonalButton` and the background of a swiped row, are therefore cloth.
+* `gilt`, which is also `onPrimaryContainer`, `onSecondaryContainer`, `onTertiaryContainer`, and `onErrorContainer`: gold leaf, #D4A843, for whatever on the cloth can be pressed. 5.4:1, and at least 5.0:1.
 * `onCloth`: cream, #ECE4D2, for what a bar says as distinct from what it does, such as a screen's title or "Saving… 3 s". 9.4:1, and at least 8.7:1.
 * `burnished`: dusty rose, #B9877B, for a control on the cloth that cannot be used now. 3.9:1, and at least 3.6:1. It is only 1.4:1 from gilt in lightness, and is told from it by hue, rose rather than yellow, and by having half gilt's saturation.
 
@@ -49,7 +49,7 @@ These are Rune's own.
 
 * `marginRule`: the double rule beside the line numbers. Light `primary` at 34% opacity; dark `secondary` at 30%. It is decorative.
 * `selection`: the ground of selected text. Light `primary` at 22%, on which ink is 8.6:1; dark gilt at 30%, 7.0:1.
-* `match`: the ground of a search match. Gilt at 32% in light, on which ink is 11.1:1, and at 26% in dark, 7.7:1.
+* `match`: the ground of a search match. Gilt at 32% in light, on which ink is 11.1:1, and at 26% in dark, 7.7:1. Search is not built yet, so `RuneColours` has neither this token nor the two below.
 * `currentMatch` and `onCurrentMatch`: the match the search is on. Light gilt at 70% under ink, 8.7:1; dark solid gilt under text in the paper's colour, 8.1:1.
 * `shade`: the ground of a row that is pressed, or that is being opened or listed. `onSurface` at 8%, on which muted ink is 4.6:1 in light and 5.0:1 in dark.
 * `shadow`: the colour shadows are drawn in. Light #28140A at 24%, dark black at 50%.
@@ -70,7 +70,7 @@ Three families, each under the SIL Open Font License 1.1, are bundled in the APK
 * Crimson Pro, the launcher icon's face: `ofl/crimsonpro/CrimsonPro[wght].ttf`, used at weight 600.
 * IBM Plex Mono: `ofl/ibmplexmono/IBMPlexMono-Regular.ttf`, `IBMPlexMono-Italic.ttf`, and `IBMPlexMono-SemiBold.ttf`.
 
-The variable files may be bundled whole or instanced to the weights used. The licence requires every copy of a font to carry it, so each family's `OFL.txt`, from the same directory, ships with its files. CJK and emoji fall back to the system's Noto fonts.
+The variable files are bundled whole. The licence requires every copy of a font to carry it, so each family's `OFL.txt`, from the same directory, ships with its files. CJK and emoji fall back to the system's Noto fonts.
 
 The type scale maps onto Material 3's `Typography`; roles not listed are unused.
 
