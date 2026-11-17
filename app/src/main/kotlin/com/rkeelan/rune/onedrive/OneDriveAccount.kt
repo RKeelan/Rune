@@ -342,7 +342,13 @@ class OneDriveAccount(
     private fun redeem(signIn: SignIn, code: SignInAnswer.Code) {
         signingIn = true
         background.execute {
-            val result = signIn.redeem(code, tokens, Cancellation())
+            // Whatever the call throws is caught, as for [list], since an exception left uncaught on this thread would end the app.
+            val result = try {
+                signIn.redeem(code, tokens, Cancellation())
+            } catch (e: Exception) {
+                // Only the class: a message could quote the code.
+                GraphResult.Failed(e.javaClass.simpleName)
+            }
             main.post {
                 signingIn = false
                 problem = when (result) {

@@ -109,22 +109,24 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      */
     private val cleaned: CompletableFuture<*> =
         CompletableFuture.runAsync({
+            // Whatever any of these throws is caught, not only a failure of storage: left uncaught, it would fail this work, and
+            // with it every open that waits for it.
             try {
                 host.removeUnusedDirectories()
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 runeLog("could not remove unused directories: $e")
             }
             val journals =
                 try {
                     host.findJournals()
-                } catch (e: IOException) {
+                } catch (e: Exception) {
                     runeLog("could not find the journals earlier processes left: $e")
                     emptyList()
                 }
             val kept =
                 try {
                     host.findKept()
-                } catch (e: IOException) {
+                } catch (e: Exception) {
                     runeLog("could not find the journals earlier processes kept: $e")
                     emptyList()
                 }
@@ -134,7 +136,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 val status =
                     try {
                         Journal.status(journal.directory.toPath())
-                    } catch (e: IOException) {
+                    } catch (e: Exception) {
                         runeLog("could not read the journal of ${journal.key}: $e")
                         JournalStatus(modified = true, suspect = false)
                     }

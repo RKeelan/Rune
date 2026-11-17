@@ -807,6 +807,11 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 } catch (e: IOException) {
                     host.main.post { if (!released) onChangedOnDisk("copy could not read the file: $e") }
                     return@thread
+                } catch (e: Exception) {
+                    // Anything left uncaught on this thread would end the app.
+                    runeLog("reading text of $name to copy failed: $e")
+                    host.main.post { if (!released) refuse("Could not copy: ${e.message ?: e::class.java.simpleName}") }
+                    return@thread
                 }
             host.main.post { if (!released && read == textReads) onRead(text) }
         }
@@ -1983,7 +1988,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         fileThread.shutdown()
         try {
             document.abandon()
-        } catch (e: IOException) {
+        } catch (e: Exception) {
+            // Anything left uncaught on the thread that closes it would end the app.
             runeLog("could not close the journal of $name: $e")
         }
     }
