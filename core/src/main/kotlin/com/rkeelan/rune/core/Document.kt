@@ -391,8 +391,12 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
     fun finishSave(save: Save) {
         check(save === this.save && save.isWritten) { "The save is not written, or not this document's" }
         val plan = save.plan
-        installSave(save.id, plan.version, plan, save.file, save.index)
-        journal!!.recordSaveEnd(save.id, plan.version.length, plan.archiveStart, plan.archived)
+        val journal = journal!!
+        val replaced = installSave(save.id, plan.version, plan, save.file, save.index)
+        journal.recordSaveEnd(save.id, plan.version.length, plan.archiveStart, plan.archived)
+        // Queued only once the save is recorded, since the journal flushes on a thread of its own, and a flush that deleted the
+        // file without writing that record would leave a log whose newest original is gone.
+        replaced?.let(journal::deleteAfterFlush)
         save.isFinished = true
         this.save = null
     }
@@ -500,21 +504,24 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
      * Swaps in the original that a save wrote to [file], shared by finishing a save and replaying one. Replaying a save that a
      * later one followed passes no file, since the later save deleted it, and nothing reads it before replaying that save moves
      * its bytes.
+     *
+     * Returns the old original's file, if it had one, which nothing reads from now on, but which replaying the journal still needs
+     * until the journal records this save.
      */
-    internal fun installSave(id: Long, base: PieceTree, plan: SavePlan, file: Path?, index: LineIndex?) {
+    internal fun installSave(id: Long, base: PieceTree, plan: SavePlan, file: Path?, index: LineIndex?): Path? {
         val journal = journal!!
         val source = if (file != null) journal.openSaved(file) else UnavailableSource(base.length)
         val saved = OriginalBuffer(PageCache(source, journal.pages))
         saved.index = index
         saved.file = file
         val old = plan.original
+        var replaced: Path? = null
         if (old != null) {
             val segments = plan.runs.map { VirtualByteSource.Segment(it[0], it[1], if (it[3] == 1L) journal.archiveBuffer else saved, it[2]) }
             // Every byte of the old original is in the new one, where the save wrote it, or in the archive, so the old cache's
             // pages, and reads of the old source in flight, stay good.
             old.cache.replaceSource(VirtualByteSource(old.size, segments))
-            // The old original's file is still needed until the journal records this save.
-            old.file?.let(journal::deleteAfterFlush)
+            replaced = old.file
             old.file = null
         }
         buffers.addOriginal(saved)
@@ -523,6 +530,7 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
         lastChange = Change.SAME
         revision++
         group = NONE
+        return replaced
     }
 
     /** Closes the document's files and deletes its journal, original copies, and archive. Its unsaved edits are lost. */

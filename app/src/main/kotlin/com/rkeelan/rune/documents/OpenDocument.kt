@@ -217,8 +217,18 @@ class DocumentHost(
     }
 
     /** Deletes the journal of the file [key] names, and the private copies its saves made. */
-    fun deleteJournal(key: String) {
-        val directory = journalDirectory(key)
+    fun deleteJournal(key: String) = deleteLogFirst(journalDirectory(key))
+
+    /**
+     * Deletes [directory], a journal's, with all it holds, its log first, as [Journal.discard] does, so that a process killed part
+     * way leaves no journal to list and then fail to replay: [removeUnusedDirectories] removes what is left.
+     */
+    private fun deleteLogFirst(directory: File) {
+        try {
+            Journal.discard(directory.toPath())
+        } catch (e: IOException) {
+            runeLog("could not delete the journal in $directory: $e")
+        }
         if (!directory.deleteRecursively()) runeLog("could not delete all of $directory")
     }
 
@@ -265,9 +275,7 @@ class DocumentHost(
     }
 
     /** Deletes the kept journal in [directory], with the text recovered from it. */
-    fun deleteKept(directory: File) {
-        if (!directory.deleteRecursively()) runeLog("could not delete all of $directory")
-    }
+    fun deleteKept(directory: File) = deleteLogFirst(directory)
 
     /** Whether [key] names a file in [privateDir], as the text recovered from a kept journal is. */
     fun isPrivate(key: String): Boolean = key.startsWith(privateDir.path + File.separator)

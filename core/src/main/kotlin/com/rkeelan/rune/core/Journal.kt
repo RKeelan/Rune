@@ -253,7 +253,17 @@ class Journal private constructor(
                 }
                 throw e
             }
-            deletions.forEach { Files.deleteIfExists(it) }
+            // The records are on storage, so the flush has succeeded whatever becomes of these. One that cannot be deleted now is
+            // left for the next flush.
+            val left = deletions.filter { file ->
+                try {
+                    Files.deleteIfExists(file)
+                    false
+                } catch (_: IOException) {
+                    true
+                }
+            }
+            if (left.isNotEmpty()) synchronized(this) { deleteAfterFlush.addAll(0, left) }
         }
     }
 
@@ -280,15 +290,17 @@ class Journal private constructor(
     fun abandon() = release()
 
     /**
-     * Releases the journal's files and deletes them and its directory, discarding the document's unsaved work and history. A file
-     * it cannot delete leaves the directory, and is the failure it throws, but does not keep the others from being deleted. On
-     * Windows, where the tests run, a file deleted while something still has it open, as a download whose last read has yet to
-     * return, stays listed until it is closed, and refuses to be deleted again.
+     * Releases the journal's files and deletes them and its directory, discarding the document's unsaved work and history. The log
+     * goes first, as in [discard], so that a process killed part way leaves nothing to replay. A file it cannot delete leaves the
+     * directory, and is the failure it throws, but does not keep the others from being deleted. On Windows, where the tests run, a
+     * file deleted while something still has it open, as a download whose last read has yet to return, stays listed until it is
+     * closed, and refuses to be deleted again.
      */
     fun delete() {
         release()
         var failure: IOException? = null
-        for (file in Files.list(directory).use { files -> files.toList() }) {
+        val files = Files.list(directory).use { files -> files.toList() }
+        for (file in files.sortedByDescending { it.fileName.toString() == LOG }) {
             try {
                 Files.deleteIfExists(file)
             } catch (e: IOException) {
@@ -720,7 +732,6 @@ class Journal private constructor(
                 Files.list(directory).use { files -> files.toList() }
                     .filter { it.fileName.toString().startsWith(ORIGINAL_PREFIX) && it != current }
                     .forEach { Files.deleteIfExists(it) }
-                synchronized(journal) { journal.deleteAfterFlush.clear() }
                 journal.add = document.buffers.add
                 document.finishReplay()
                 return document
