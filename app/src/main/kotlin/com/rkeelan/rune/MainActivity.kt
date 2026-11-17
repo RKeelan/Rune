@@ -159,11 +159,11 @@ class MainActivity : ComponentActivity() {
         applyTuning(intent, app)
         if ((intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_EDIT) && uri != null) {
             keepAccess(uri)
-            open(SafFile(this, uri), OpenAt.Start, from = null)
+            open(SafFile(applicationContext, uri), OpenAt.Start, from = null)
             return
         }
         val launch = launchFile(intent) ?: return
-        open(DocumentFile.of(this, launch.key, app.documents.recents.files.firstOrNull { it.key == launch.key }), launch.at, from = null)
+        open(DocumentFile.of(applicationContext, launch.key, app.documents.recents.files.firstOrNull { it.key == launch.key }), launch.at, from = null)
     }
 
     /**
@@ -171,7 +171,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun fileFor(key: String): DocumentFile {
         val documents = app.documents
-        return documents.recoveredFile(key) ?: DocumentFile.of(this, key, documents.recents.files.firstOrNull { it.key == key })
+        return documents.recoveredFile(key) ?: DocumentFile.of(applicationContext, key, documents.recents.files.firstOrNull { it.key == key })
     }
 
     /**
@@ -188,7 +188,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 Screen.Home
             }
-        open(SafFile(this, uri), OpenAt.Start, from)
+        open(SafFile(applicationContext, uri), OpenAt.Start, from)
     }
 
     /**
@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun savePicked(uri: Uri) {
         keepAccess(uri)
-        if (!picker.saveToFile(SafFile(this, uri))) openPicked(uri)
+        if (!picker.saveToFile(SafFile(applicationContext, uri))) openPicked(uri)
     }
 
     private fun keepAccess(uri: Uri) {
