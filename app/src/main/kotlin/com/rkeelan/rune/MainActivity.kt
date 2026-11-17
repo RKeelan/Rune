@@ -36,7 +36,6 @@ class MainActivity : ComponentActivity() {
     private val app: RuneApplication get() = application as RuneApplication
     private lateinit var navigation: Navigation
     private lateinit var interactions: InteractionTimer
-    private lateinit var closing: Closing
     private lateinit var picker: Picker
 
     /** Has [navigation] follow a document moved to another key. */
@@ -71,7 +70,7 @@ class MainActivity : ComponentActivity() {
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
         followMoves = navigation::rekey
         documents.onKeyMoved = followMoves
-        closing = app.closing
+        val closing = app.closing
         val opener =
             Picker.FileOpener(documents) { item, chain ->
                 app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), chain.lastOrNull()?.ref)

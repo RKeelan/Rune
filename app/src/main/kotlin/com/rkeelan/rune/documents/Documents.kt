@@ -203,7 +203,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     /**
      * Opens [file] at [at], and calls [onOpened] once its first screen has been read. A file already open is not opened again; it
-     * moves to [at] if that is not its start. A file whose document is closing gets that document back, as [undoClose] does, so
+     * moves to [at] if that is a byte offset. A file whose document is closing gets that document back, as [undoClose] does, so
      * that [finishClose] leaves it open. A file already being opened is not opened again, unless that open was cancelled, and this
      * then returns false.
      *
@@ -557,8 +557,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
      * has changed since it was opened or last saved. If it has not, the document stays as it is, unsaved edits included, and the
      * line under its name says so. If it has, a document without unsaved edits opens the new version in its place, at [at], a byte
      * offset, or where it was. One with unsaved edits opens it with the edits put back on it, if none of them touches a line that
-     * changed ([Merge]); otherwise, or if they cannot be put back at all, it asks, as a save that finds the change does, with Keep
-     * theirs among the answers ([reloadSettingAside]). A document that has stopped reading its file counts as changed without asking.
+     * changed ([Merge]); otherwise, or if they cannot be put back at all, it asks, as a save that finds the change does
+     * ([OpenDocument.askAboutChange]). A document that has stopped reading its file counts as changed without asking.
      */
     fun reload(document: OpenDocument, at: Long? = null) {
         if (!canReload(document)) return
@@ -1233,10 +1233,6 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     /** Writes each open document's journal to storage, as on going to the background, where the app may be killed. */
     fun flushJournals() = open.forEach { it.flushJournal() }
-
-    fun dismissError() {
-        error = null
-    }
 
     /**
      * A file being opened. Once [cancel] is called, its thread goes on waiting for the provider, since a call to another process

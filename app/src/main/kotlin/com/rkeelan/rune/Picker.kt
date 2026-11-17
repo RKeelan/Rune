@@ -50,7 +50,7 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
 @Stable
 class Picker(private val navigation: Navigation, private val opener: FileOpener, private val account: () -> OneDriveAccount) {
     /**
-     * A folder being listed, a file being opened, made, or renamed, before it is shown: [name] and [key] are the folder's or the
+     * A folder being listed, or a file being opened, made, renamed, or saved, before it is shown: [name] and [key] are the folder's or the
      * file's, [from] was on top when it was tapped, [since] is a [SystemClock.elapsedRealtime], and [cancel] stops waiting for it.
      * A file being made ([Act.CREATE]) has no key yet, and no row to shade.
      */
@@ -73,7 +73,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     /** What the picker opens a file in OneDrive with: [documents], and the file each listed item is, given the way to its folder. */
     class FileOpener(val documents: Documents, val fileOf: (ListedItem, List<FolderStep>) -> DocumentFile)
 
-    /** The folder being listed before it is shown, if any. */
+    /** What the picker waits for, if anything: a folder being listed before it is shown, or a file being opened, made, renamed, or saved. */
     var waiting: Waiting? by mutableStateOf(null)
         private set
 

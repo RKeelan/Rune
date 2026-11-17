@@ -45,9 +45,6 @@ data class OriginalIdentity(val uri: String, val size: Long, val lastModified: L
     /** The file's stamp as this identity records it. */
     val stamp: FileStamp get() = FileStamp(size, lastModified, tag)
 
-    /** Whether [current], read from the file now, shows the file unchanged since this identity was recorded. */
-    fun matches(current: OriginalIdentity): Boolean = this == current
-
     /** Whether [current], read from the file now, shows the file changed since this identity was recorded (see [FileStamp.differsFrom]). */
     fun differsFrom(current: OriginalIdentity): Boolean = stamp.differsFrom(current.stamp)
 }

@@ -1,7 +1,6 @@
 package com.rkeelan.rune
 
 import android.content.Intent
-import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.documents.OpenAt
 
 /** A file the dev flavour's launch extras name, and where to open it. */

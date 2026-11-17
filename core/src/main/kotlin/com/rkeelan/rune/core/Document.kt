@@ -12,16 +12,16 @@ import java.nio.file.Path
  */
 class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonicMillis, journal: Journal? = null) {
     /** A version and the cursor to restore with it. */
-    class State(val tree: PieceTree, val cursor: Long) {
+    private class State(val tree: PieceTree, val cursor: Long) {
         // Identifies the version's content, for telling whether the document differs from the version last saved.
-        internal var version = 0L
+        var version = 0L
 
         // The change from this version to the one beside it: on the undo stack, the version after it; on the redo stack, the
-        // version before it. Null if not known, for a state made by a caller.
-        internal var change: Change? = null
+        // version before it.
+        var change: Change? = null
 
         // The overlaps the version has still to settle, and its marks.
-        internal var overlaps: Overlaps = Overlaps.NONE
+        var overlaps: Overlaps = Overlaps.NONE
     }
 
     /**

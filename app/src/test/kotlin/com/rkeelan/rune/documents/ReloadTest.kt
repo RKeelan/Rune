@@ -8,7 +8,6 @@ import com.rkeelan.rune.InlineExecutor
 import com.rkeelan.rune.QueuedExecutor
 import com.rkeelan.rune.canSave
 import com.rkeelan.rune.core.ByteSource
-import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.editorStatus

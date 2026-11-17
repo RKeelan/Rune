@@ -6,7 +6,6 @@ import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.openFile
 import com.rkeelan.rune.testDocuments
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test

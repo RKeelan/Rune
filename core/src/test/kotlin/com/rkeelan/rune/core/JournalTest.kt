@@ -55,7 +55,7 @@ class JournalTest {
 
     private fun identity(path: Path) = OriginalIdentity(path.toUri().toString(), Files.size(path), Files.getLastModifiedTime(path).toMillis())
 
-    /** The document's versions in undo order, with the current one at [position], mirroring its undo and redo stacks. */
+    /** The document's versions in undo order, in [undo], [current], and [redo], mirroring its undo and redo stacks. */
     private class Model(initial: String) {
         val undo = ArrayList<String>()
         val redo = ArrayList<String>()
@@ -337,7 +337,7 @@ class JournalTest {
         journal.close()
         sources.forEach { it.close() }
         Files.write(file, bytes("longer start"))
-        assertFalse(journal.identity.matches(identity(file)))
+        assertTrue(journal.identity.differsFrom(identity(file)))
         try {
             Journal.recover(directory, PagePool(pageSize, maxPages)) { openSource(file) }
             fail("Expected a SourceChangedException")

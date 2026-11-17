@@ -257,9 +257,9 @@ private fun OnCloth(content: @Composable () -> Unit) {
  * cloth runs behind. What it says is in cream, and what is pressed on it sinks.
  */
 @Composable
-internal fun ClothTop(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+internal fun ClothTop(content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier
+        Modifier
             .fillMaxWidth()
             .cloth()
             .barEdge(LocalRuneColours.current.gilt, top = false)

@@ -1,6 +1,5 @@
 package com.rkeelan.rune.core
 
-import java.io.OutputStream
 import java.util.IdentityHashMap
 
 /** A run of [length] bytes at [start] in [buffer], holding [newlines] newlines, or [UNKNOWN]. */
@@ -439,19 +438,6 @@ class PieceTree internal constructor(internal val root: Node?, val buffers: Buff
             pieces = out
         }
         return PieceTree(build(pieces, 0, pieces.size), buffers)
-    }
-
-    fun writeTo(out: OutputStream) {
-        val chunk = ByteArray(SCAN_CHUNK * 16)
-        forEachPiece(root, 0, 0, length) { piece, from, to ->
-            var pos = from
-            while (pos < to) {
-                val n = minOf(chunk.size.toLong(), to - pos).toInt()
-                piece.buffer.read(piece.start + pos, chunk, 0, n)
-                out.write(chunk, 0, n)
-                pos += n
-            }
-        }
     }
 
     /** Checks the AVL and cache invariants, for tests. */

@@ -1,14 +1,12 @@
 package com.rkeelan.rune.core
 
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.random.Random
@@ -78,7 +76,7 @@ class PieceTreeTest {
         for (step in 0 until 5000) {
             // Build the line index part way through, so that versions made before and after it are both exercised.
             if (step == 1500) {
-                original.index = LineIndex.build(original.cache.source, original.cache.pageSize)
+                assertTrue(original.buildIndex())
                 document.onLineIndexReady()
             }
             clock += random.nextLong(3000)
@@ -131,7 +129,7 @@ class PieceTreeTest {
         val original = open(bytes("a\nb\nc"))
         val tree = PieceTree(Buffers(original)).insert(1, bytes("x\n"))
         assertNull(tree.lineCount)
-        original.index = LineIndex.build(original.cache.source, original.cache.pageSize)
+        assertTrue(original.buildIndex())
         val filled = tree.withLineCounts()
         assertEquals(4L, filled.lineCount)
         assertEquals(3L, filled.lineStart(1))
@@ -228,14 +226,6 @@ class PieceTreeTest {
         assertEquals(10L, tree.lineEndOf(4, limit = 10))
         assertNull(tree.lineStartOf(6, stop = { true }))
         assertNull(tree.lineEndOf(4, stop = { true }))
-    }
-
-    @Test
-    fun writesItsBytes() {
-        val tree = PieceTree(Buffers(open(bytes("0123456789")))).replace(2, 3, bytes("abc")).delete(0, 1)
-        val out = ByteArrayOutputStream()
-        tree.writeTo(out)
-        assertArrayEquals(bytes("1abc56789"), out.toByteArray())
     }
 
     @Test

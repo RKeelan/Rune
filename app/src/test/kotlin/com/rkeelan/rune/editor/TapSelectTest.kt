@@ -39,7 +39,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ThreadFactory
 
 /**
- * Taps on the text: a single tap puts the cursor there and opens the keyboard unless a second tap soon follows, a double tap selects a word at the first tap's
+ * Taps on the text: a single tap puts the cursor there and opens the keyboard at once, a double tap selects a word at the first tap's
  * place, and a triple tap selects a line with its line break; and drags of a selection handle, which tick as the selection changes. Each is sent as the MotionEvents a finger makes, at chosen times,
  * with native graphics, so that characters have widths and a tap lands on the one it aims at.
  */

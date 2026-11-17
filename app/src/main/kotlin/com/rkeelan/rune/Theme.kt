@@ -49,7 +49,7 @@ private val Gilt = Color(0xFFD4A843)
  * The cloth's oxblood, the same in both themes: the flat colour Material's container roles and the switch's track take, and the
  * ground contrast on the cloth is measured against. The bars are padded leather around it, as `Modifier.cloth` draws.
  */
-internal val Cloth = Color(0xFF730603)
+private val Cloth = Color(0xFF730603)
 
 private val LightColours =
     lightColorScheme(

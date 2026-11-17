@@ -248,8 +248,9 @@ fun FolderScreen(
 }
 
 /**
- * What the line under [screen]'s title says: "Opening…", or "Creating…" or "Renaming…", for the first second of waiting for a folder
- * or a file tapped, made, or renamed there, as Home does for a file, then anything the picker has to say, and otherwise [usual].
+ * What the line under [screen]'s title says: "Opening…", or "Creating…", "Renaming…", or "Saving…", for the first second of waiting
+ * for a folder or a file tapped, made, renamed, or saved there, as Home does for a file, then anything the picker has to say, and
+ * otherwise [usual].
  */
 private fun subtitle(picker: Picker, screen: Screen, usual: String, waited: Long?): String {
     val waiting = picker.waiting

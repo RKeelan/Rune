@@ -1,12 +1,8 @@
 *.iml
 .gradle
-/local.properties
+local.properties
 /.idea
 .DS_Store
-/captures
-.externalNativeBuild
-.cxx
-local.properties
 
 # The Android release key and its passwords
 keystore.properties

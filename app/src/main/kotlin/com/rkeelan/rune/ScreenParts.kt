@@ -4,7 +4,6 @@ import android.os.SystemClock
 import android.view.WindowInsetsController
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -94,16 +93,15 @@ internal fun Capitals(text: String, modifier: Modifier = Modifier, style: TextSt
 
 /**
  * The top of a screen other than Home: cloth, with a back arrow stamped in gilt, the [title], and a [subtitle] line below it that is
- * always there, so that nothing below moves when it changes, with [trailing] content at the end.
+ * always there, so that nothing below moves when it changes.
  */
 @Composable
-fun ScreenTop(title: String, subtitle: String, onBack: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
+fun ScreenTop(title: String, subtitle: String, onBack: () -> Unit) {
     ClothTop {
         StampedIconButton(Icons.Back, "Back", enabled = true, onClick = onBack, modifier = Modifier.testTag("back"))
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(title, Modifier.testTag("title"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, Modifier.testTag("subtitle"), style = subtitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        trailing()
     }
 }

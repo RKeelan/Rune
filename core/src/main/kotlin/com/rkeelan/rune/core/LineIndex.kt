@@ -124,23 +124,6 @@ class LineIndex internal constructor(val pageSize: Int, val size: Long) {
             check(isComplete) { "The counter saw fewer than the $size bytes of the source" }
         }
     }
-
-    companion object {
-        /**
-         * Reads the whole of [source] in large sequential reads, bypassing any page cache so as not to evict the pages on screen.
-         * Returns null if [cancelled] becomes true first. To publish counts as the scan proceeds, use [OriginalBuffer.buildIndex].
-         */
-        fun build(
-            source: ByteSource,
-            pageSize: Int = PageCache.DEFAULT_PAGE_SIZE,
-            progress: (Long) -> Unit = {},
-            cancelled: () -> Boolean = { false },
-        ): LineIndex? {
-            val index = LineIndex(pageSize, source.size)
-            val read = { position: Long, dst: ByteArray, offset: Int, length: Int -> readFully(source, position, dst, offset, length) }
-            return if (index.scan(read, progress, cancelled)) index else null
-        }
-    }
 }
 
 private const val NEWLINE = '\n'.code.toByte()

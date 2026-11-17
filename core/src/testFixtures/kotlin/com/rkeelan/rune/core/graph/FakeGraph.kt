@@ -315,9 +315,6 @@ class FakeGraph(
         }
     }
 
-    /** Makes every download URL given so far expire. */
-    fun expireDownloadUrls() = synchronized(lock) { downloads.clear() }
-
     /** Makes every upload session expire, discarding what each received. */
     fun expireSessions() = synchronized(lock) { sessions.clear() }
 

@@ -398,9 +398,6 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private var firstTextFrameLogged = true
     private var shownAt = 0L
 
-    /** Called once the first frame showing text after [show] has been committed. */
-    var onFirstTextFrame: () -> Unit = {}
-
     /** Called after each change to the text, the selection, or the document shown. */
     var onChanged: () -> Unit = {}
 
@@ -878,7 +875,6 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 val since = if (opening != 0L) "opening" else "showing"
                 viewTreeObserver.registerFrameCommitCallback {
                     runeLog("editor first text frame ${formatMillis(SystemClock.elapsedRealtimeNanos() - from)} after $since")
-                    onFirstTextFrame()
                 }
             }
         }
@@ -1446,14 +1442,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     fun undo() {
-        val doc = document ?: return
         if (readOnly) return
         val cursor = changeDocument { it.undo(selectionEnd) } ?: return
         afterHistoryStep(cursor)
     }
 
     fun redo() {
-        val doc = document ?: return
         if (readOnly) return
         val cursor = changeDocument { it.redo(selectionEnd) } ?: return
         afterHistoryStep(cursor)
@@ -2091,8 +2085,6 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** The piece of an overlap at [y], and its top, if one is there. */
     private fun pieceHit(y: Float): Pair<Piece, Int>? = findPiece { piece, top -> y >= top && y < top + piece.height }
 
-    private fun pieceAt(y: Float): Piece? = pieceHit(y)?.first
-
     /**
      * Handles a tap on a piece of an overlap at [x], [y], which takes no caret, as the [count]th of a run, and returns whether
      * there was one: the strip's actions settle the overlap, and a double tap on the other side's lines selects the word there.
@@ -2198,7 +2190,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         invalidate()
     }
 
-    /** The text selected in the other side's lines, for tests. */
+    /** The text selected in the other side's lines, if any is. */
     internal val theirsSelected: String?
         get() {
             val selection = theirsSelection ?: return null

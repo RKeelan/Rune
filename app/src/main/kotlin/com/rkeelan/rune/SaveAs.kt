@@ -123,7 +123,8 @@ class SaveAs(
                     runeLog("could not ask for the stamp of the new file ${file.name}: $e")
                     null
                 }
-            // The file was just made, so it is empty; a stamp of its size alone still marks it as other than the original.
+            // A file whose stamp cannot be had is taken for one just made, and so empty; a stamp of its size alone still marks it as
+            // other than the original.
             main.post { moveAndSave(document, file, stamp ?: FileStamp(0, null), done) }
         }
     }
