@@ -6,6 +6,7 @@ import com.rkeelan.rune.CountingPool
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PageNotReadyException
+import com.rkeelan.rune.overwrite
 import com.rkeelan.rune.shutDownWhenDone
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -159,7 +160,7 @@ class SavingTest {
         val document = openAndWait(documents, PathFile(notes))
         type(document, 5, " world")
         // The same size, so that every read of the file still succeeds, though it gives the other app's bytes.
-        notes.writeText("HELLO\n")
+        overwrite(notes, "HELLO\n")
         notes.setLastModified(notes.lastModified() + 2_000)
 
         document.save()

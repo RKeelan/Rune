@@ -676,7 +676,7 @@ class ScreensTest {
         closing = Closing(documents)
         val log = openFile(documents, dir, "Log.md")
         // The same size, so that every read of the file still succeeds, and the save's own check finds the change.
-        File(dir, "Log.md").writeText("# Log.md\n\nSome TEXT.\n")
+        overwrite(File(dir, "Log.md"), "# Log.md\n\nSome TEXT.\n")
         File(dir, "Log.md").setLastModified(File(dir, "Log.md").lastModified() + 2_000)
         compose.runOnUiThread {
             log.document.replace(0, 0, "x".toByteArray(), 0)

@@ -17,6 +17,7 @@ import org.junit.rules.ExternalResource
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.Executor
@@ -166,6 +167,19 @@ fun testDocuments(dir: File, copyLimit: Long = DocumentHost.DEFAULT_COPY_LIMIT):
     val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
     host.copyLimit = copyLimit
     return Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+}
+
+/**
+ * Writes [text] over [file] in place, from its start, as another app changing a file a document still reads, without truncating it
+ * first. [File.writeText] truncates the file to nothing before it writes, and a document's own threads, such as the one that indexes
+ * its lines, can read the file inside that moment under load, find it shorter than when it was opened, and stop reading it, which is
+ * a different case from the one a test of a change that keeps every read working means to set up. The file is never shorter than
+ * it was, so [text] must be at least as long as the file.
+ */
+fun overwrite(file: File, text: String) {
+    val bytes = text.toByteArray()
+    require(bytes.size >= file.length()) { "Overwriting ${file.name} with ${bytes.size} bytes would leave its end as it was" }
+    RandomAccessFile(file, "rw").use { it.write(bytes) }
 }
 
 /** Writes [text] to a file named [name] in [dir], and opens it in [documents], running the main thread until it has opened. */

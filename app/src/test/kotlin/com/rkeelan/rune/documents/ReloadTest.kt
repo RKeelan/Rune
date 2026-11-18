@@ -11,6 +11,7 @@ import com.rkeelan.rune.core.ByteSource
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.Journal
 import com.rkeelan.rune.editorStatus
+import com.rkeelan.rune.overwrite
 import com.rkeelan.rune.shutDownWhenDone
 import com.rkeelan.rune.testDocuments
 import org.junit.After
@@ -349,7 +350,7 @@ class ReloadTest {
             if (step < 2) main.runOneTask()
         }
         // The merge has fitted the edits; the file changes, keeping its size, before the new version is opened on it.
-        notes.writeText("ONE\ntwo\nTHREE\n")
+        overwrite(notes, "ONE\ntwo\nTHREE\n")
 
         waitFor("the reload") { documents.find(notes.path) !== document }
         val reloaded = documents.find(notes.path)!!
@@ -404,7 +405,8 @@ class ReloadTest {
         val documents = testDocuments(dir, copyLimit = 0)
         val document = open(documents, PathFile(notes))
         type(document, 5, " world")
-        notes.writeText("changed elsewhere\n")
+        // Longer, so that every read of the file still succeeds, and the check finds the change.
+        overwrite(notes, "changed elsewhere\n")
         document.checkForChanges()
         main.idle()
         assertTrue(document.changedOnDisk)
@@ -440,7 +442,7 @@ class ReloadTest {
         val document = open(documents, PathFile(notes))
         type(document, 5, " world")
         // The same size, so that every read of the file still succeeds, though it gives the other app's bytes.
-        notes.writeText("HELLO\n")
+        overwrite(notes, "HELLO\n")
         notes.setLastModified(notes.lastModified() + 2_000)
 
         documents.reload(document)
