@@ -51,6 +51,8 @@ class OneDriveFile(
     private val lastParent: ItemRef? = null,
     /** Whether [location] is known, rather than a stand-in, as for a file reached by its key alone. */
     private val knownLocation: Boolean = true,
+    /** The way from the drive's root to the folder [location] is the way to, the root first, as the picker gave it, if known. */
+    val folder: List<FolderStep>? = null,
     private val freeSpace: (File) -> Long = File::getUsableSpace,
 ) : DocumentFile {
     override val key: String = ref.key

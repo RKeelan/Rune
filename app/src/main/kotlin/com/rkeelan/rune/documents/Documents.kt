@@ -99,8 +99,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     /** The journals earlier processes left, and those they kept, found as the app starts, for [restored] and [kept]. */
     private val found = CompletableFuture<Found>()
 
-    /** Whether [restored] has been filled from [found]. */
-    private var listedRestored = false
+    /**
+     * Whether [restored] has been filled from [found]. Until then a recent file may be one whose restored document is still to be
+     * listed, which takes its name and its IDs in OneDrive from the recent file.
+     */
+    var listedRestored: Boolean by mutableStateOf(false)
+        private set
 
     /**
      * Removing the directories earlier processes left without a journal to recover, then finding those they left with one, and

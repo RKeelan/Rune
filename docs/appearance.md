@@ -172,12 +172,13 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### List rows
 
 * A row on Home has the name, in `bodyLarge` and `onSurface`, over the detail, in `bodySmall` and `onSurfaceVariant`. A document's state within the detail, such as Unsaved edits or Saving…, is in `primary` italic, so that it stands apart from the folder.
-* A row in the picker has a 24 dp icon in `onSurfaceVariant`, then the name over a detail of up to two lines.
+* A row in the picker has a 24 dp icon in `onSurfaceVariant`, then the name over a detail of up to two lines. A recent folder's row on Home is drawn the same way, with a folder icon for a folder in OneDrive and a phone for one on the phone, and a detail of one line.
 * Rows have no dividers. A pressed row, and a row being opened or listed, is drawn on `shade`.
 
 ### Section labels
 
-* Home's section labels, Open and Recent, are in `labelSmall` and `primary`.
+* Home's section labels, Open, Recent files, and Recent folders, are in `labelSmall` and `primary`.
+* Recent files and Recent folders can be collapsed, so a tap anywhere along the label's row, at least 48 dp high, collapses or shows the section. The row ends with a 24 dp chevron in `onSurfaceVariant`, pointing up while the section is shown and down while it is collapsed. A collapsed section's label is followed by its count, 6 dp after it, in `labelSmall` and `onSurfaceVariant`, with lining figures and without the label's letter spacing. A pressed label's row is drawn on `shade`.
 
 ### Text field
 
@@ -208,7 +209,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Swiped row
 
-* A row swiped aside slides off the cloth beneath it: the background is `errorContainer`, with Close in `labelMedium` and `onErrorContainer`, 16 dp from the end. The row keeps its paper, has the swiped row's shadow along its trailing edge, and carries its text with it, clipped at the edge of the screen.
+* A row swiped aside slides off the cloth beneath it: the background is `errorContainer`, with what the swipe does, Close for a document or kept journal and Remove for a recent file or folder, in `labelMedium` and `onErrorContainer`, 16 dp from the end. The row keeps its paper, has the swiped row's shadow along its trailing edge, and carries its text with it, clipped at the edge of the screen.
 
 ### The editor's text
 

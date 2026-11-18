@@ -161,6 +161,12 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     fun new(from: Screen = Screen.Home) = show(from, forNew = true)
 
     /**
+     * Shows the picker over Home, which is on top, at the folder at the end of [chain], a recent folder, with the folders on the way to
+     * it behind it, so that Back goes up from it. It becomes the last folder entered.
+     */
+    fun openAt(chain: List<FolderStep>) = show(Screen.Home, forNew = false, at = chain)
+
+    /**
      * Shows the picker over [from], an editor, if it is still on top, to save [document] as a new file, with the field filled with
      * its name and the first word of the device's [model], as "Log-Pixel.md". A file in OneDrive has it shown at the folder the file
      * is in, as the folders the picker has listed give the way there, with the field open if Rune is signed in. Any other file, or
@@ -214,18 +220,20 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         return if (names.size == 2 && names[0] == FolderStep.ROOT.name) listOf(FolderStep.ROOT, FolderStep(names[1], parent.driveId, parent.itemId)) else null
     }
 
-    private fun show(from: Screen, forNew: Boolean) {
+    /** Shows the picker over [from] at [at], or else at the last folder entered, as [open] and [new] do. */
+    private fun show(from: Screen, forNew: Boolean, at: List<FolderStep>? = null) {
         val account = current()
         stop()
         this.forNew = forNew
         savingAs = null
         account.kept.whenLoaded {
-            val chain = account.kept.last.orEmpty()
+            val chain = at ?: account.kept.last.orEmpty()
             // Read from storage first, so that the folder on top appears with its listing, and those behind it have theirs for Back.
             account.kept.load(chain) {
                 val folders = chain.indices.map { Screen.Folder(chain.subList(0, it + 1).toList()) }
                 navigation.open(listOf(Screen.Picker) + folders, from)
                 val top = (navigation.current as? Screen.Folder)?.takeIf { it in folders } ?: return@load
+                if (at != null) account.kept.remember(chain)
                 refresh(top)
                 if (forNew && account.signedIn) naming = top
             }
@@ -593,7 +601,8 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
 
     /**
      * Forgets the folder at the end of [chain], which OneDrive no longer holds, and the folders in it: closes their screens, drops
-     * their listings, and makes its parent the last folder entered if it was on the way to the last. The screen then on top says so.
+     * their listings and their places among the recent folders, and makes its parent the last folder entered if it was on the way to
+     * the last. The screen then on top says so.
      */
     private fun gone(account: OneDriveAccount, chain: List<FolderStep>) {
         val folder = chain.last()
@@ -606,6 +615,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         }
         account.kept.drop(folder)
         if (account.kept.last?.startsWith(keys) == true) account.kept.remember(chain.dropLast(1))
+        opener.documents.recents.forgetFoldersWithin(keys)
         if (naming?.chain?.startsWith(keys) == true) {
             naming = null
             renaming = null

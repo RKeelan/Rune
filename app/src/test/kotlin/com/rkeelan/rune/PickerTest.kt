@@ -30,6 +30,7 @@ import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OneDriveFile
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.PathFile
+import com.rkeelan.rune.documents.RecentFolder
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
@@ -143,7 +144,16 @@ class PickerTest {
         // As the activity has the screens follow a document moved to another key.
         documents.onKeyMoved = navigation::rekey
         val opener = Picker.FileOpener(documents) { item, chain ->
-            OneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), { oneDrive.graph }, host::journalDirectory)
+            // As the activity makes them.
+            OneDriveFile(
+                ItemRef(item.driveId, item.itemId),
+                item.name,
+                Picker.pathOf(chain),
+                { oneDrive.graph },
+                host::journalDirectory,
+                lastParent = chain.lastOrNull()?.ref,
+                folder = chain,
+            )
         }
         picker = Picker(navigation, opener) { oneDrive }
         val actions = ScreenActions(
@@ -402,6 +412,75 @@ class PickerTest {
         back()
         assertEquals(listOf(Screen.Home), navigation.stack)
         assertEquals("OneDrive › Notes", documents.recents.files.single().location)
+    }
+
+    /** Opens [name], a file in Notes, from the picker, and goes Home. */
+    private fun openInNotes(name: String) {
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText(name).performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        back()
+    }
+
+    @Test
+    fun `a file opened in a folder makes it a recent folder, which shows the picker there, with Back going up from it`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        assertEquals("entering a folder makes it no recent folder", emptyList<RecentFolder>(), documents.recents.folders)
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        back()
+        compose.onNodeWithTag("recent-folder").assertTextEquals("Notes", "OneDrive › Notes")
+        compose.onNodeWithTag("recent-folder").performClick()
+        compose.waitForIdle()
+        title("Notes")
+        assertEquals(listOf("Home", "Picker", "OneDrive", "Notes"), navigation.stack.map { (it as? Screen.Folder)?.folder?.name ?: it.toString() })
+        assertEquals("it becomes the last folder entered", "Notes", oneDrive.kept.last?.last()?.name)
+        back()
+        title("OneDrive")
+    }
+
+    @Test
+    fun `a file made in a folder makes it a recent folder`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Projects")
+        tap("Rune")
+        tap("New file here")
+        tap("Create")
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        assertEquals(listOf("OneDrive › Projects › Rune"), documents.recents.folders.map { it.location })
+    }
+
+    @Test
+    fun `a recent folder outlives Sign out, and shows the picker there asking to sign in`() {
+        show(signedIn())
+        openInNotes("ideas.md")
+        onUi(oneDrive::signOut)
+
+        compose.onNodeWithTag("recent-folder").performClick()
+        compose.waitForIdle()
+        title("Notes")
+        compose.onNodeWithTag("note").assertTextEquals(SIGN_IN_NOTE)
+        back()
+        title("OneDrive")
+    }
+
+    @Test
+    fun `a recent folder the picker finds gone from OneDrive is forgotten`() {
+        show(signedIn())
+        openInNotes("ideas.md")
+        fake.delete(notes)
+        compose.onNodeWithTag("recent-folder").performClick()
+        compose.waitForIdle()
+        title("OneDrive")
+        subtitle("Notes is no longer in OneDrive")
+        assertEquals(emptyList<RecentFolder>(), documents.recents.folders)
     }
 
     @Test

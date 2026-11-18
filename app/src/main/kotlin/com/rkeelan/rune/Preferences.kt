@@ -24,7 +24,7 @@ enum class Theme(val nightMode: Int) {
 }
 
 /**
- * The choices made in Settings, kept in a small JSON file. It is read once, when the app starts, and written on [writer] after each
+ * The choices made in Settings, and which of Home's sections are collapsed, kept in a small JSON file. It is read once, when the app starts, and written on [writer] after each
  * change, so that the main thread never waits on storage. A file that is missing or cannot be read leaves each choice at its default.
  *
  * [applyTheme] hands the theme to Android, on [writer]. Android keeps it as well, and applies it from the window's first frame, but
@@ -34,7 +34,12 @@ enum class Theme(val nightMode: Int) {
 @Stable
 class Preferences(private val file: File, private val writer: Executor, private val applyTheme: (Theme) -> Unit) {
     @Serializable
-    private data class Stored(val lineNumbers: Boolean = true, val theme: Theme = Theme.System)
+    private data class Stored(
+        val lineNumbers: Boolean = true,
+        val theme: Theme = Theme.System,
+        val recentFilesShown: Boolean = true,
+        val recentFoldersShown: Boolean = true,
+    )
 
     private var stored: Stored by mutableStateOf(read(file))
 
@@ -52,6 +57,16 @@ class Preferences(private val file: File, private val writer: Executor, private 
     var theme: Theme
         get() = stored.theme
         set(value) = update(stored.copy(theme = value))
+
+    /** Whether Home lists the recent files, as it does until the section is collapsed to its count. */
+    var recentFilesShown: Boolean
+        get() = stored.recentFilesShown
+        set(value) = update(stored.copy(recentFilesShown = value))
+
+    /** Whether Home lists the recent folders, as it does until the section is collapsed to its count. */
+    var recentFoldersShown: Boolean
+        get() = stored.recentFoldersShown
+        set(value) = update(stored.copy(recentFoldersShown = value))
 
     private fun update(choices: Stored) {
         if (choices == stored) return

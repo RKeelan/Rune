@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
@@ -17,6 +19,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.core.net.toUri
 import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.OpenAt
@@ -48,6 +51,8 @@ class MainActivity : ComponentActivity() {
     private val pickFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { openPicked(it) } }
 
+    private val pickFileIn = registerForActivityResult(OpenDocumentIn()) { uri -> uri?.let { openPicked(it) } }
+
     private val createFile =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri -> uri?.let { openPicked(it) } }
 
@@ -73,7 +78,7 @@ class MainActivity : ComponentActivity() {
         val closing = app.closing
         val opener =
             Picker.FileOpener(documents) { item, chain ->
-                app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), chain.lastOrNull()?.ref)
+                app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), chain.lastOrNull()?.ref, chain)
             }
         picker = Picker(navigation, opener) { app.oneDrive }
         picker.restore(savingAs)
@@ -81,7 +86,8 @@ class MainActivity : ComponentActivity() {
         updates = if (fakesUpdate(intent)) AppUpdates.faked(this) else AppUpdates(this)
         val actions =
             ScreenActions(
-                openOnPhone = { pickFile.launch(arrayOf("text/*", "application/octet-stream")) },
+                openOnPhone = { pickFile.launch(OPENABLE_TYPES) },
+                openOnPhoneIn = { folder -> pickFileIn.launch(folder.toUri()) },
                 new = { createFile.launch("Untitled.md") },
                 saveAsOnPhone = { name -> saveAsFile.launch(name) },
                 reopen = { key ->
@@ -231,17 +237,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
-        const val SCREENS = "screens"
-        const val SAVING_AS = "savingAs"
+    companion object {
+        private const val SCREENS = "screens"
+
+        /** The types the system's picker offers to open. */
+        val OPENABLE_TYPES = arrayOf("text/*", "application/octet-stream")
+        private const val SAVING_AS = "savingAs"
 
         /**
          * How long the activity waits as it starts for the journals earlier processes left to be found. Finding them starts as the
          * app does, and reads only the head of each journal, so it is usually done before the activity starts; should storage be
          * slow, Home lists them when they are found instead.
          */
-        const val RESTORED_WAIT_MILLIS = 20L
+        private const val RESTORED_WAIT_MILLIS = 20L
     }
+}
+
+/**
+ * The system's picker, asked to start in the folder whose document URI it is given, as a recent folder on the phone asks. Android
+ * treats the folder as a hint, which its picker may pass over.
+ */
+private class OpenDocumentIn : ActivityResultContract<Uri, Uri?>() {
+    private val open = ActivityResultContracts.OpenDocument()
+
+    override fun createIntent(context: Context, input: Uri): Intent =
+        open.createIntent(context, MainActivity.OPENABLE_TYPES).putExtra(DocumentsContract.EXTRA_INITIAL_URI, input)
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? = open.parseResult(resultCode, intent)
 }
 
 /** The system's create-document picker, given the name to offer, with the type its extension has (see [SaveAs.mimeTypeOf]). */

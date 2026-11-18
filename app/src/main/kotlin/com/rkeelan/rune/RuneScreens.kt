@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.filter
 class ScreenActions(
     /** Starts the system's file picker, for files on the phone and in other apps, as the picker's This phone does. */
     val openOnPhone: () -> Unit,
+    /** Starts the system's file picker in the folder on the phone whose document URI it is given, as a recent folder does. */
+    val openOnPhoneIn: (String) -> Unit = {},
     /** Starts the system's create-document picker, as This phone does in the picker that New shows. */
     val new: () -> Unit,
     /** Starts the system's create-document picker with the name given, as This phone does in the picker that Save as shows. */
@@ -81,11 +83,20 @@ fun RuneScreens(
             HomeRoute(
                 documents,
                 closing,
+                preferences,
                 onOpenDocument = { document: OpenDocument ->
                     interactions.start("show-document")
                     navigation.open(Screen.Editor(document.key), from = screen)
                 },
                 onReopen = actions.reopen,
+                onOpenFolder = { folder ->
+                    val chain = folder.chain
+                    val uri = folder.uri
+                    when {
+                        chain != null -> picker.openAt(chain)
+                        uri != null -> actions.openOnPhoneIn(uri)
+                    }
+                },
                 onOpen = picker::open,
                 onNew = picker::new,
                 onSettings = { navigation.open(Screen.Settings, from = screen) },

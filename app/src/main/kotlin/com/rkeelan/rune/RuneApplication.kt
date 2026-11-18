@@ -17,6 +17,7 @@ import com.rkeelan.rune.documents.RecentFile
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.editor.EditorFaces
 import com.rkeelan.rune.editor.EditorView
+import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.KeystoreTokenKey
 import com.rkeelan.rune.onedrive.OneDriveAccount
 import java.io.File
@@ -139,8 +140,8 @@ class RuneApplication : Application() {
      * folder [location] gives the way to, which is [parent], if its ID is known. It is reached through whichever Graph the sign-in
      * goes to when it is opened (see [useGraph]).
      */
-    fun oneDriveFile(ref: ItemRef, name: String?, location: String, parent: ItemRef? = null): OneDriveFile =
-        OneDriveFile(ref, name, location, graph = { oneDrive.graph }, directoryFor = host::journalDirectory, lastParent = parent)
+    fun oneDriveFile(ref: ItemRef, name: String?, location: String, parent: ItemRef? = null, folder: List<FolderStep>? = null): OneDriveFile =
+        OneDriveFile(ref, name, location, graph = { oneDrive.graph }, directoryFor = host::journalDirectory, lastParent = parent, folder = folder)
 
     /**
      * The file in OneDrive that [key] names, as [recent] remembers it if it was opened before: by the IDs Graph gave, its name, and

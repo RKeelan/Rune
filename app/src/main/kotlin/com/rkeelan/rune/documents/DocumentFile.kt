@@ -192,7 +192,7 @@ class SafFile(context: Context, val uri: Uri, private val lastName: String? = nu
 
     override val name: String get() = displayName ?: lastName ?: nameFrom(uri)
 
-    override val location: String by lazy { folderOf(uri) ?: providerLabel() }
+    override val location: String by lazy { pathOf(uri) ?: providerLabel() }
 
     override fun describe(cancel: CancellationSignal?) {
         if (displayName == null) displayName = query(OpenableColumns.DISPLAY_NAME, cancel)
@@ -262,18 +262,36 @@ class SafFile(context: Context, val uri: Uri, private val lastName: String? = nu
         /** A stand-in for the name of the file [uri] names, from the URI alone. */
         internal fun nameFrom(uri: Uri): String = uri.lastPathSegment?.substringAfterLast('/') ?: uri.toString()
 
-        /** The folder of a file in shared storage, whose document ids are a volume and a path ("primary:Download/a.md"). */
-        private fun folderOf(uri: Uri): String? {
-            if (uri.authority != "com.android.externalstorage.documents") return null
+        /** The way to the folder of a file in shared storage ("Download/rune-test"), or "Internal storage" for one at its root. */
+        private fun pathOf(uri: Uri): String? = folderOf(uri)?.path?.ifEmpty { INTERNAL_STORAGE }
+
+        /**
+         * The folder of a file in shared storage, whose document IDs are a volume and a path ("primary:Download/a.md"), as a document
+         * URI that Android's picker can be asked to start in, or null for a file of any other provider, whose folder its URI does not
+         * tell.
+         */
+        fun folderOf(uri: Uri): PhoneFolder? {
+            val authority = uri.authority
+            if (authority != EXTERNAL_STORAGE) return null
             val id = try {
                 DocumentsContract.getDocumentId(uri)
             } catch (_: IllegalArgumentException) {
                 return null
             }
-            return id.substringAfter(':').substringBeforeLast('/', "").ifEmpty { "Internal storage" }
+            if (':' !in id) return null
+            val volume = id.substringBefore(':')
+            val path = id.substringAfter(':').substringBeforeLast('/', "")
+            val folder = DocumentsContract.buildDocumentUri(authority, "$volume:$path")
+            return PhoneFolder(folder.toString(), path.substringAfterLast('/').ifEmpty { INTERNAL_STORAGE }, path)
         }
+
+        private const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
+        private const val INTERNAL_STORAGE = "Internal storage"
     }
 }
+
+/** A folder in the phone's shared storage: its document [uri], its [name], and [path], the way to it from its volume's root. */
+data class PhoneFolder(val uri: String, val name: String, val path: String)
 
 /** A file named by its path, which the dev flavour opens from its launch extras and debug commands. */
 class PathFile(private val file: File) : DocumentFile {

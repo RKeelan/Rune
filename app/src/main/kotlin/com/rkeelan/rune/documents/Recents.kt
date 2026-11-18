@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.graph.ItemRef
+import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.runeLog
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -50,17 +51,71 @@ data class RecentFile(
 }
 
 /**
- * The files opened most recently, most recent first, kept in a small JSON file. It is read once, when the app starts, and written
- * on [writer] after each change, so that the main thread never waits on storage.
+ * A folder a file was opened or made in: its [key], its [name], [location], the way to it as Home shows it, and when a file was last
+ * opened or made there. A folder in OneDrive has [chain], the way to it from the drive's root, the root first, so that Rune's picker
+ * can show it with Back going up from it. A folder on the phone has [uri], the folder's document URI, which Android's picker is asked
+ * to start in.
+ */
+@Serializable
+data class RecentFolder(
+    val key: String,
+    val name: String,
+    val location: String,
+    val usedAt: Long,
+    val chain: List<FolderStep>? = null,
+    val uri: String? = null,
+) {
+    /**
+     * Whether this names a folder Rune can show: one on the phone, or one in OneDrive whose way from the root has at least the root,
+     * and whose steps each name their drive where they name an item, as [FolderStep.ref] needs. A list damaged or edited by hand can
+     * hold folders that are not, which reading it leaves out.
+     */
+    val isWhole: Boolean
+        get() = when {
+            chain != null -> chain.isNotEmpty() && chain.all { it.itemId == null || it.driveId != null }
+            else -> uri != null
+        }
+
+    companion object {
+        /** The folder in OneDrive at the end of [chain], used at [usedAt]. */
+        fun inOneDrive(chain: List<FolderStep>, usedAt: Long): RecentFolder {
+            require(chain.isNotEmpty()) { "A folder is at least the root" }
+            val folder = chain.last()
+            return RecentFolder(ONEDRIVE_PREFIX + folder.key, folder.name, chain.joinToString(" › ") { it.name }, usedAt, chain = chain)
+        }
+
+        /** The folder on the phone that [uri] names, called [name], with [path] the way to it, used at [usedAt]. */
+        fun onPhone(uri: String, name: String, path: String, usedAt: Long): RecentFolder =
+            RecentFolder(uri, name, if (path.isEmpty()) PHONE else "$PHONE · $path", usedAt, uri = uri)
+
+        private const val ONEDRIVE_PREFIX = "onedrive-folder:"
+        private const val PHONE = "This phone"
+    }
+}
+
+/**
+ * The files opened most recently, most recent first, kept in a small JSON file, and the folders files were last opened or made in,
+ * most recent first, kept in [folderFile]. Each is read once, when the app starts, and written on [writer] after each change, so that
+ * the main thread never waits on storage.
  */
 @Stable
-class Recents(private val file: File, private val writer: Executor, private val limit: Int = 50) {
-    var files: List<RecentFile> by mutableStateOf(read(file))
+class Recents(
+    private val file: File,
+    private val writer: Executor,
+    private val limit: Int = 50,
+    private val folderFile: File = File(file.parentFile, "recent-folders.json"),
+    private val folderLimit: Int = 20,
+) {
+    var files: List<RecentFile> by mutableStateOf(readList(file))
         private set
 
-    /** Records that [document] was opened at [now], moving it to the top. */
+    var folders: List<RecentFolder> by mutableStateOf(readList<RecentFolder>(folderFile).filter { it.isWhole })
+        private set
+
+    /** Records that [document] was opened at [now], moving it, and the folder it is in if Rune knows the way there, to the top. */
     fun opened(document: DocumentFile, now: Long = System.currentTimeMillis()) {
         update(listOf(RecentFile.of(document, now)) + files.filter { it.key != document.key })
+        folderOf(document, now)?.let(::used)
     }
 
     /**
@@ -74,19 +129,73 @@ class Recents(private val file: File, private val writer: Executor, private val 
 
     /**
      * Records that the file [from] named is now [document], under a key of its own, in [from]'s place and with its time, as when its
-     * document has been moved to it. An entry already under [document]'s key is dropped.
+     * document has been moved to it. An entry already under [document]'s key is dropped. The folder [document] is in moves to the top
+     * of the folders, as one a file was made in.
      */
-    fun moved(from: String, document: DocumentFile) {
+    fun moved(from: String, document: DocumentFile, now: Long = System.currentTimeMillis()) {
         update(files.filter { it.key != document.key }.map { if (it.key == from) RecentFile.of(document, it.openedAt) else it })
+        folderOf(document, now)?.let(::used)
     }
 
-    /** Forgets [key], as for a file that can no longer be opened. */
+    /** Forgets [key], as for a file that can no longer be opened, or one swiped off Home. */
     fun forget(key: String) = update(files.filter { it.key != key })
+
+    /** Puts [recent] back at [index], as Undo does once it has been swiped off Home, unless the file has been opened since. */
+    fun restore(recent: RecentFile, index: Int) {
+        if (files.any { it.key == recent.key }) return
+        update(files.toMutableList().apply { add(index.coerceIn(0, size), recent) })
+    }
+
+    /** Forgets the folder [key] names, as one swiped off Home. */
+    fun forgetFolder(key: String) = updateFolders(folders.filter { it.key != key })
+
+    /** Puts [folder] back at [index], as Undo does once it has been swiped off Home, unless a file has been opened in it since. */
+    fun restoreFolder(folder: RecentFolder, index: Int) {
+        if (folders.any { it.key == folder.key }) return
+        updateFolders(folders.toMutableList().apply { add(index.coerceIn(0, size), folder) })
+    }
+
+    /**
+     * Forgets the folder in OneDrive that [keys] lead to, the keys of the way to it from the root (see [FolderStep.key]), and every
+     * folder in it, as when OneDrive no longer holds it.
+     */
+    fun forgetFoldersWithin(keys: List<String>) {
+        val within = folders.filter { folder ->
+            folder.chain?.let { chain -> chain.size >= keys.size && keys.indices.all { chain[it].key == keys[it] } } == true
+        }
+        if (within.isNotEmpty()) updateFolders(folders - within.toSet())
+    }
+
+    /** The folder [document] is in, used at [now], if Rune knows the way to it. */
+    private fun folderOf(document: DocumentFile, now: Long): RecentFolder? = when (document) {
+        is OneDriveFile -> chainOf(document)?.let { RecentFolder.inOneDrive(it, now) }
+        is SafFile -> SafFile.folderOf(document.uri)?.let { RecentFolder.onPhone(it.uri, it.name, it.path, now) }
+        else -> null
+    }
+
+    /**
+     * The way to the folder [file] is in: as the picker gave it, while that is still the file's folder, or as a recent folder that is
+     * the file's folder gives it, or the root, for a file in the root.
+     */
+    private fun chainOf(file: OneDriveFile): List<FolderStep>? {
+        file.folder?.takeIf { file.locationIsCurrent }?.let { return it }
+        val parent = file.parent
+        if (parent != null) folders.firstOrNull { it.chain?.lastOrNull()?.ref?.key == parent.key }?.chain?.let { return it }
+        return if (file.locationIsCurrent && file.location == FolderStep.ROOT.name) listOf(FolderStep.ROOT) else null
+    }
+
+    private fun used(folder: RecentFolder) = updateFolders(listOf(folder) + folders.filter { it.key != folder.key })
 
     private fun update(list: List<RecentFile>) {
         val kept = list.take(limit)
         files = kept
         writer.execute { write(file, kept) }
+    }
+
+    private fun updateFolders(list: List<RecentFolder>) {
+        val kept = list.take(folderLimit)
+        folders = kept
+        writer.execute { write(folderFile, kept) }
     }
 
     private companion object {
@@ -96,8 +205,8 @@ class Recents(private val file: File, private val writer: Executor, private val 
 
         val json = Json { ignoreUnknownKeys = true }
 
-        fun read(file: File): List<RecentFile> = try {
-            if (file.exists()) json.decodeFromString<List<RecentFile>>(file.readText()) else emptyList()
+        inline fun <reified T> readList(file: File): List<T> = try {
+            if (file.exists()) json.decodeFromString<List<T>>(file.readText()) else emptyList()
         } catch (_: IOException) {
             emptyList()
         } catch (_: SerializationException) {
@@ -105,13 +214,13 @@ class Recents(private val file: File, private val writer: Executor, private val 
         }
 
         /** Writes [list] to a file beside [file] and renames it into place, so that a crash mid-write never leaves half a list. */
-        fun write(file: File, list: List<RecentFile>) {
+        inline fun <reified T> write(file: File, list: List<T>) {
             val temp = File(file.parentFile, "${file.name}.tmp")
             try {
                 temp.writeText(json.encodeToString(list))
                 Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             } catch (e: IOException) {
-                runeLog("could not write the recent files: $e")
+                runeLog("could not write ${file.name}: $e")
             }
         }
     }

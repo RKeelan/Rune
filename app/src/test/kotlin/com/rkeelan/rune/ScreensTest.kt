@@ -1,5 +1,6 @@
 package com.rkeelan.rune
 
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -8,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -22,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.lifecycle.Lifecycle
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
@@ -29,6 +32,7 @@ import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.Recents
 import com.rkeelan.rune.documents.RecoveredFile
+import com.rkeelan.rune.documents.SafFile
 import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.editor.EditorView
@@ -67,6 +71,7 @@ class ScreensTest {
     private lateinit var closing: Closing
     private val navigation = Navigation()
     private val opened = ArrayList<String>()
+    private val phoneFolders = ArrayList<String>()
 
     @Before
     fun setUp() {
@@ -82,6 +87,7 @@ class ScreensTest {
         val actions =
             ScreenActions(
                 openOnPhone = {},
+                openOnPhoneIn = { phoneFolders += it },
                 new = {},
                 reopen = { opened += it },
                 createEditor = { EditorView(it) },
@@ -309,6 +315,121 @@ class ScreensTest {
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
         compose.onNodeWithTag("undo").performClick()
         assertEquals(listOf(log), documents.open.toList())
+    }
+
+    /** A file in the phone's shared storage, by its document ID, as the system's picker gives it. */
+    private fun phoneFile(id: String) = SafFile(compose.activity, Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode(id)))
+
+    private fun texts(tag: String): List<String> = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().map { node ->
+        node.config[SemanticsProperties.Text].joinToString(" | ") { it.text }
+    }
+
+    @Test
+    fun `Home lists the recent files, then the folders they are in, and tapping a folder on the phone starts Android's picker there`() {
+        compose.runOnUiThread {
+            documents.recents.opened(phoneFile("primary:Download/rune-test/README.md"), now = 1)
+            documents.recents.opened(phoneFile("primary:Download/Notes.md"), now = 2)
+        }
+        show()
+
+        assertEquals(listOf("Notes.md | Download", "README.md | Download/rune-test"), texts("recent"))
+        assertEquals(listOf("Download | This phone · Download", "rune-test | This phone · Download/rune-test"), texts("recent-folder"))
+        val files = compose.onNodeWithTag("recent-files").getUnclippedBoundsInRoot()
+        val folders = compose.onNodeWithTag("recent-folders").getUnclippedBoundsInRoot()
+        assertTrue("the recent files come first", files.top < folders.top)
+
+        compose.onAllNodesWithTag("recent-folder")[1].performClick()
+        assertEquals(listOf(documents.recents.folders[1].uri), phoneFolders)
+    }
+
+    @Test
+    fun `tapping a section's label collapses it to its count, which it stays at, and tapping it again shows it`() {
+        compose.runOnUiThread {
+            documents.recents.opened(phoneFile("primary:Download/a.md"), now = 1)
+            documents.recents.opened(phoneFile("primary:Notes/b.md"), now = 2)
+        }
+        show()
+        compose.onNodeWithTag("recent-files").performClick()
+        compose.onAllNodesWithTag("recent").assertCountEquals(0)
+        compose.onNodeWithTag("recent-files-count", useUnmergedTree = true).assertTextEquals("2")
+        compose.onAllNodesWithTag("recent-folder").assertCountEquals(2)
+        compose.onNodeWithTag("recent-folders").performClick()
+        compose.onAllNodesWithTag("recent-folder").assertCountEquals(0)
+        compose.onNodeWithTag("recent-folders-count", useUnmergedTree = true).assertTextEquals("2")
+        assertFalse(testPreferences(dir).recentFilesShown)
+        assertFalse(testPreferences(dir).recentFoldersShown)
+
+        compose.onNodeWithTag("recent-files").performClick()
+        compose.onAllNodesWithTag("recent").assertCountEquals(2)
+        compose.onAllNodesWithTag("recent-files-count", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun `swiping a recent file or folder away removes it from its list, and Undo puts it back where it was`() {
+        compose.runOnUiThread {
+            for ((at, id) in listOf(
+                "primary:a/a.md",
+                "primary:b/b.md",
+                "primary:c/c.md",
+            ).withIndex()) {
+                documents.recents.opened(phoneFile(id), now = at.toLong())
+            }
+        }
+        show()
+
+        compose.onAllNodesWithTag("recent")[1].performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        assertEquals(listOf("c.md", "a.md"), documents.recents.files.map { it.name })
+        compose.onNodeWithTag("snackbar").assertTextEquals("Removed b.md from Recent files")
+        compose.onNodeWithTag("undo").performClick()
+        assertEquals(listOf("c.md", "b.md", "a.md"), documents.recents.files.map { it.name })
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+
+        compose.onAllNodesWithTag("recent-folder")[0].performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        assertEquals(listOf("b", "a"), documents.recents.folders.map { it.name })
+        compose.onNodeWithTag("snackbar").assertTextEquals("Removed c from Recent folders")
+        compose.mainClock.advanceTimeBy(UNDO_MILLIS + 100)
+        compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
+        assertEquals("the removal stands once Undo has gone", listOf("b", "a"), documents.recents.folders.map { it.name })
+        assertEquals(3, documents.recents.files.size)
+    }
+
+    @Test
+    fun `the offer to put back what was removed is kept beside the documents, so that Home made again still offers it`() {
+        compose.runOnUiThread {
+            documents.recents.opened(phoneFile("primary:a/a.md"), now = 0)
+            // As a swipe on the Home of an activity since made again for a change of configuration.
+            closing.remove(documents.recents.files.single())
+        }
+        show()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Removed a.md from Recent files")
+        compose.onNodeWithTag("undo").performClick()
+        assertEquals(listOf("a.md"), documents.recents.files.map { it.name })
+    }
+
+    @Test
+    fun `removing a recent file closes for good the document whose close Undo offered, and closing one withdraws the removal's Undo`() {
+        compose.runOnUiThread { documents.recents.opened(phoneFile("primary:a/a.md"), now = 0) }
+        val log = openFile(documents, dir, "Log.md")
+        show()
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("recent").assertCountEquals(2)
+        compose.onAllNodesWithTag("recent")[1].performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Removed a.md from Recent files")
+        assertNull(closing.closed)
+        assertFalse(documents.isClosing(log))
+
+        openFile(documents, dir, "Notes.md")
+        compose.waitForIdle()
+        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Notes.md")
+        compose.onNodeWithTag("undo").performClick()
+        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        assertTrue("the file removed stays removed", documents.recents.files.none { it.name == "a.md" })
     }
 
     @Test
