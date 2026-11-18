@@ -54,9 +54,18 @@ internal class EditorInputConnection(private val editor: EditorView, private val
         return batchDepth > 0
     }
 
-    /** Whether [text] is Enter, as Gboard sends it, and the editor continued a Markdown list item or quote for it. */
-    private fun continuedList(text: CharSequence?, newCursorPosition: Int) =
-        text?.toString() == "\n" && newCursorPosition == 1 && !stale() && editor.continueList()
+    /**
+     * Whether [text] is Enter, as Gboard sends it, and the editor continued a Markdown list item or quote for it, or a tab, as a
+     * keyboard with a Tab key may send it, and the editor nested a list item for it.
+     */
+    private fun continuedList(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (newCursorPosition != 1 || stale()) return false
+        return when (text?.toString()) {
+            "\n" -> editor.continueList()
+            "\t" -> editor.indentList(outdent = false)
+            else -> false
+        }
+    }
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean = edit("commitText", { "${quote(text)} $newCursorPosition" }) {
         continuedList(text, newCursorPosition) || super.commitText(text, newCursorPosition)

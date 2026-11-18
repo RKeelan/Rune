@@ -22,11 +22,11 @@ object ListContinuation {
     // A line's quote markers, with any indentation before each; the indentation of the item within its quote; the marker, a bullet
     // or a number and its delimiter; the space after the marker; a task box; and the item's text.
     private val ITEM = Regex("""^((?:[ \t]*>[ ]?)*)([ \t]*)(?:([-*+])|(\d{1,9})([.)]))([ \t]+)(\[[ xX]](?:[ \t]+|$))?(.*)$""")
-    private val QUOTED = Regex("""^((?:[ \t]*>[ ]?)+)(.*)$""")
+    internal val QUOTED = Regex("""^((?:[ \t]*>[ ]?)+)(.*)$""")
     private val INNERMOST_QUOTE = Regex(""">[ ]?$""")
     private val THEMATIC_BREAK = Regex("""^([-*_])(?:[ \t]*\1){2,}[ \t]*$""")
 
-    private class Item(match: MatchResult) {
+    internal class Item(match: MatchResult) {
         val container: String = match.groupValues[1]
         val indent: String = match.groupValues[2]
         val bullet: String = match.groupValues[3]
@@ -37,6 +37,9 @@ object ListContinuation {
         val text: String = match.groupValues[8]
         val depth: Int = container.count { it == '>' }
         val width: Int = width(indent)
+
+        /** The columns from the container to the item's text, past the marker and the space after it, but not the task box. */
+        val contentColumn: Int get() = width(indent + bullet + number + delimiter + gap)
     }
 
     /**
@@ -60,7 +63,7 @@ object ListContinuation {
         return ListEnter.Rewrite(item.container + indent + line.substring(item.container.length + item.indent.length))
     }
 
-    private fun parse(line: String): Item? {
+    internal fun parse(line: String): Item? {
         val item = ITEM.find(line)?.let(::Item) ?: return null
         // A line of three or more `-` or `*` is a thematic break, not an item.
         if (item.bullet.isNotEmpty() && THEMATIC_BREAK.matches(line.substring(item.container.length + item.indent.length))) return null
@@ -83,7 +86,7 @@ object ListContinuation {
      * The indentation of [item]'s parent: the nearest item above it, at the same depth of quotes, that is indented less. Returns
      * null if none is found before an unindented line that is not an item, which ends the list, or before the text runs out.
      */
-    private fun parentIndent(before: CharSequence, lineStart: Int, item: Item): String? {
+    internal fun parentIndent(before: CharSequence, lineStart: Int, item: Item): String? {
         var end = lineStart - 1
         while (end > 0) {
             val start = before.lastIndexOf('\n', end - 1) + 1
@@ -105,8 +108,10 @@ object ListContinuation {
     }
 
     /** [indent] cut back to the tab stop before its end, padded with spaces if cutting a tab overshoots the stop. */
-    private fun shallower(indent: String): String {
-        val target = (width(indent) - 1) / TAB_SPACES * TAB_SPACES
+    internal fun shallower(indent: String): String = cut(indent, (width(indent) - 1) / TAB_SPACES * TAB_SPACES)
+
+    /** [indent] cut back to [target] columns, padded with spaces if cutting a tab overshoots them. */
+    internal fun cut(indent: String, target: Int): String {
         var kept = 0
         while (kept < indent.length && width(indent.substring(0, kept + 1)) <= target) kept++
         val prefix = indent.substring(0, kept)
@@ -114,7 +119,7 @@ object ListContinuation {
     }
 
     /** The columns [indent] spans, with each tab advancing to the next stop. */
-    private fun width(indent: String): Int {
+    internal fun width(indent: String): Int {
         var column = 0
         for (c in indent) column = if (c == '\t') (column / TAB_SPACES + 1) * TAB_SPACES else column + 1
         return column

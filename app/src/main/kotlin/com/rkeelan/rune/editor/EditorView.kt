@@ -54,6 +54,7 @@ import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.core.ListContinuation
 import com.rkeelan.rune.core.ListEnter
+import com.rkeelan.rune.core.ListIndent
 import com.rkeelan.rune.core.LogHeader
 import com.rkeelan.rune.core.Mark
 import com.rkeelan.rune.core.PageCache
@@ -1367,15 +1368,18 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         false
     }
 
-    /** Replaces start until end with [text] on behalf of the view itself (keys, paste), keeping the keyboard's window in step. */
-    private fun replaceRange(start: Long, end: Long, text: String) {
-        if (document == null || readOnly) return
+    /**
+     * Replaces start until end with [text] on behalf of the view itself (keys, paste), keeping the keyboard's window in step. Returns
+     * false if the document could not be changed, and true if it was, or there was nothing to change.
+     */
+    private fun replaceRange(start: Long, end: Long, text: String): Boolean {
+        if (document == null || readOnly) return false
         // Nothing to delete or type would still make an undo step, and leave the document with unsaved edits.
-        if (start == end && text.isEmpty()) return
+        if (start == end && text.isEmpty()) return true
         val bytes = text.toByteArray()
         val windowStart = imeWindow.toWindow(imeEditable, start)
         val windowEnd = imeWindow.toWindow(imeEditable, end)
-        if (!replaceInDocument(start, end, bytes)) return
+        if (!replaceInDocument(start, end, bytes)) return false
         selectionStart = start + bytes.size
         selectionEnd = selectionStart
         var inWindow = windowStart >= 0 && windowEnd >= 0
@@ -1387,6 +1391,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
         onDocumentChanged(start, end - start, bytes.size.toLong())
         afterChange(inWindow)
+        return true
     }
 
     private fun replaceSelection(text: String) = replaceRange(minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd), text)
@@ -1530,8 +1535,59 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (text.isNotEmpty()) replaceSelection(text)
     }
 
-    /** Types a tab in place of the selection, as the Tab key does; the bar offers it because Gboard has no Tab key. */
-    fun tab() = replaceSelection("\t")
+    /**
+     * Does what the Tab key does: nests a Markdown list item, or those selected, as [ListIndent] decides, or else types a tab in place
+     * of the selection. The bar offers it because Gboard has no Tab key.
+     */
+    fun tab() {
+        if (!indentList(outdent = false)) replaceSelection("\t")
+    }
+
+    /**
+     * Nests the Markdown list item at the cursor, or outdents it if [outdent], as Tab or Shift+Tab does, or those in a selection
+     * across lines, as [ListIndent] decides, and returns whether it did. The change is an undo step of its own. Like Enter's list
+     * continuation, it reads only the keyboard's window, so on a line that starts before the window, Tab types a tab. What the
+     * keyboard is composing is finished first, as committing text would, so that the keyboard's next word does not replace it.
+     */
+    internal fun indentList(outdent: Boolean): Boolean {
+        if (document == null || readOnly || open?.dialect == null) return false
+        val e = imeEditable
+        val from = Selection.getSelectionStart(e)
+        val to = Selection.getSelectionEnd(e)
+        if (from < 0 || to < 0) return false
+        val min = minOf(from, to)
+        val max = maxOf(from, to)
+        val lineStart = e.lastIndexOf('\n', min - 1) + 1
+        if (lineStart == 0 && imeWindow.start > 0) return false
+        // The window's first line may start before the window, so the item above is looked for only from its first whole line.
+        val textStart = if (imeWindow.start > 0) e.indexOf('\n') + 1 else 0
+        val tab = ListIndent.tab(e.subSequence(textStart, e.length), min - textStart, max - textStart, outdent) ?: return false
+        val composing = BaseInputConnection.getComposingSpanStart(e) >= 0
+        BaseInputConnection.removeComposingSpans(e)
+        // The edit may move the keyboard's window, so the offsets in this one are read with it.
+        val window = imeWindow
+        selectionStart = window.toDocument(e, from)
+        selectionEnd = window.toDocument(e, to)
+        if (tab.start != tab.end || tab.text.isNotEmpty()) {
+            // A document that could not be read is left as it was, and the selection with it.
+            if (!replaceRange(window.toDocument(e, textStart + tab.start), window.toDocument(e, textStart + tab.end), tab.text)) {
+                if (composing) reportSelection()
+                return true
+            }
+            // So that what is typed next, such as a space after a task box, is not undone with the indentation.
+            open?.document?.endUndoGroup()
+        }
+        val start = window.toDocument(e, textStart + tab.selectionStart)
+        val end = window.toDocument(e, textStart + tab.selectionEnd)
+        // A selection made from its end keeps its direction.
+        val (anchor, focus) = if (from > to) end to start else start to end
+        if (anchor != selectionStart || focus != selectionEnd) {
+            selectionStart = anchor
+            moveCursor(focus, extend = true)
+        }
+        if (composing) reportSelection()
+        return true
+    }
 
     /**
      * Types Enter in place of the selection where Enter continues a Markdown list item or quote, as [ListContinuation] decides,
@@ -1891,6 +1947,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
 
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (!continueList()) replaceSelection("\n")
+
+            // Shift+Tab outdents a list item, and elsewhere does nothing.
+            KeyEvent.KEYCODE_TAB if !event.isCtrlPressed && !event.isAltPressed -> if (!indentList(outdent = shift) && !shift) replaceSelection("\t")
 
             KeyEvent.KEYCODE_DPAD_LEFT -> moveCursor(if (selMin != selMax && !shift) selMin else previousCharStart(selectionEnd), shift)
 
