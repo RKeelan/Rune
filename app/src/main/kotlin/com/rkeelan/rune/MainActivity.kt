@@ -198,7 +198,8 @@ class MainActivity : ComponentActivity() {
                 picker.stop()
                 navigation.closePicker()
             } else {
-                Screen.Home
+                // Started from Home's recent folder or from the editor's Open, without Rune's picker.
+                navigation.current
             }
         open(SafFile(applicationContext, uri), OpenAt.Start, from)
     }
@@ -262,8 +263,8 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * The system's picker, asked to start in the folder whose document URI it is given, as a recent folder on the phone asks. Android
- * treats the folder as a hint, which its picker may pass over.
+ * The system's picker, asked to start in the folder whose document URI it is given, as a recent folder on the phone, and the editor's
+ * Open for a file on the phone, ask. Android treats the folder as a hint, which its picker may pass over.
  */
 private class OpenDocumentIn : ActivityResultContract<Uri, Uri?>() {
     private val open = ActivityResultContracts.OpenDocument()

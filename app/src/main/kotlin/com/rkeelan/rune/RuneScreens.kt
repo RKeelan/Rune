@@ -24,6 +24,7 @@ import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.ListedDocument
 import com.rkeelan.rune.documents.OneDriveFile
 import com.rkeelan.rune.documents.OpenDocument
+import com.rkeelan.rune.documents.SafFile
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.OneDriveAccount
@@ -45,7 +46,10 @@ internal fun leaveText(host: View) {
 class ScreenActions(
     /** Starts the system's file picker, for files on the phone and in other apps, as the picker's This phone does. */
     val openOnPhone: () -> Unit,
-    /** Starts the system's file picker in the folder on the phone whose document URI it is given, as a recent folder does. */
+    /**
+     * Starts the system's file picker in the folder on the phone whose document URI it is given, as a recent folder does, and as the
+     * editor's Open does for a file in that folder.
+     */
     val openOnPhoneIn: (String) -> Unit = {},
     /** Starts the system's create-document picker, as This phone does in the picker that New shows. */
     val new: () -> Unit,
@@ -207,7 +211,11 @@ fun RuneScreens(
                             navigation.back(from = screen)
                         },
                         onClose = { close(document) },
-                        onOpen = { picker.open(from = screen) },
+                        // At the folder the file is in: on the phone, in the system's picker, and in OneDrive, in Rune's.
+                        onOpen = {
+                            val onPhone = (document.file as? SafFile)?.let { SafFile.folderOf(it.uri) }
+                            if (onPhone != null) actions.openOnPhoneIn(onPhone.uri) else picker.openBeside(screen, document)
+                        },
                         onNew = { picker.new(from = screen) },
                         onSaveAs = { picker.saveAs(screen, document) },
                         onReload = { at -> documents.reload(document, at) },

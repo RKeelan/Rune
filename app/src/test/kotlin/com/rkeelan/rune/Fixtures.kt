@@ -238,6 +238,7 @@ fun testOneDrive(
     key: TokenKey = SoftwareKey(),
     name: String = "OneDrive",
     calls: Executor = InlineExecutor(),
+    files: Executor = InlineExecutor(),
 ) = OneDriveAccount(
     File(dir, "onedrive/refresh-token"),
     key,
@@ -246,7 +247,7 @@ fun testOneDrive(
     InlineExecutor(),
     Handler(Looper.getMainLooper()),
     name,
-    files = InlineExecutor(),
+    files = files,
     calls = calls,
 )
 

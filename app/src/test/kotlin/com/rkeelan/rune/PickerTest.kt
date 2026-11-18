@@ -1,8 +1,16 @@
 package com.rkeelan.rune
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -25,6 +33,7 @@ import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.core.graph.EncryptedTokenFile
 import com.rkeelan.rune.core.graph.FakeGraph
 import com.rkeelan.rune.core.graph.ItemRef
+import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OneDriveFile
@@ -32,6 +41,7 @@ import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.RecentFolder
 import com.rkeelan.rune.documents.Recents
+import com.rkeelan.rune.documents.SafFile
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.OneDriveAccount
@@ -44,7 +54,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
@@ -83,9 +95,11 @@ class PickerTest {
     private lateinit var documents: Documents
     private lateinit var oneDrive: OneDriveAccount
     private lateinit var picker: Picker
+    private lateinit var host: DocumentHost
     private var phone = 0
     private var signIns = 0
     private var news = 0
+    private val openedOnPhoneIn = ArrayList<String>()
     private val savedOnPhone = ArrayList<String>()
 
     private lateinit var readme: String
@@ -124,19 +138,20 @@ class PickerTest {
     }
 
     /** The sign-in, signed in to the fake, which lists folders on [calls]. */
-    private fun signedIn(calls: Executor = InlineExecutor()): OneDriveAccount {
+    private fun signedIn(calls: Executor = InlineExecutor(), files: Executor = InlineExecutor()): OneDriveAccount {
         EncryptedTokenFile(File(dir, "onedrive/refresh-token"), key).save(fake.signIn())
-        return signedOut(calls)
+        return signedOut(calls, files)
     }
 
-    private fun signedOut(calls: Executor = InlineExecutor()) = testOneDrive(dir, fake.endpoints, key, calls = calls)
+    private fun signedOut(calls: Executor = InlineExecutor(), files: Executor = InlineExecutor()) =
+        testOneDrive(dir, fake.endpoints, key, calls = calls, files = files)
 
     /** Shows the screens over [account]. A file tapped opens, on threads of its own, as the app opens files. */
     private fun show(account: OneDriveAccount) {
         oneDrive = account
         val daemons = ThreadFactory { task -> Thread(task).apply { isDaemon = true } }
         val opens = CountingPool.cached(daemons).also { pools += it }
-        val host =
+        host =
             DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), opens) {
                 CountingPool.single(daemons).also { pools += it }
             }
@@ -158,6 +173,7 @@ class PickerTest {
         picker = Picker(navigation, opener) { oneDrive }
         val actions = ScreenActions(
             openOnPhone = { phone++ },
+            openOnPhoneIn = { openedOnPhoneIn += it },
             new = { news++ },
             saveAsOnPhone = { savedOnPhone += it },
             reopen = {},
@@ -1083,5 +1099,211 @@ class PickerTest {
         compose.onNodeWithTag("open").performClick()
         title("Open")
         compose.onNodeWithTag("picker-onedrive").assertTextEquals("OneDrive", "Not signed in")
+    }
+
+    /** Opens [file] as a document, and shows it in the editor. */
+    private fun showInEditor(file: DocumentFile): OpenDocument {
+        var opened: OpenDocument? = null
+        onUi { documents.open(file) { opened = it } }
+        waitUntil("the file to open") { opened != null }
+        onUi { navigation.showEditor(Screen.Editor(opened!!.key)) }
+        return opened!!
+    }
+
+    private fun openFromMenu() {
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-open").performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `Open in the editor's menu starts at the folder of the file in OneDrive, which becomes the last folder entered`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        val editor = navigation.current
+        // Another folder entered, so that the last folder entered is not the file's.
+        openFromMenu()
+        back()
+        tap("Projects")
+        tap("Rune")
+        repeat(4) { back() }
+        assertEquals(listOf(Screen.Home, editor), navigation.stack)
+
+        openFromMenu()
+        title("Notes")
+        subtitle("OneDrive › Notes")
+        assertEquals(
+            listOf("Home", "Editor", "Picker", "OneDrive", "Notes"),
+            navigation.stack.map {
+                (it as? Screen.Folder)?.folder?.name
+                    ?: it.javaClass.simpleName
+            },
+        )
+        assertTrue(openedOnPhoneIn.isEmpty())
+
+        // Back to the editor and on to Home, whose Open starts at the file's folder too.
+        repeat(4) { back() }
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        compose.onNodeWithTag("open").performClick()
+        compose.waitForIdle()
+        title("Notes")
+    }
+
+    @Test
+    fun `Open in the editor's menu starts the system's picker in the folder of a file in the phone's shared storage`() {
+        Robolectric.setupContentProvider(PhoneFiles::class.java, PhoneFiles.SHARED_STORAGE)
+        PhoneFiles.root = folder.newFolder()
+        File(PhoneFiles.root, "Download").mkdirs()
+        File(PhoneFiles.root, "Download/Log.md").writeText("one\n")
+        show(signedIn())
+        val uri = DocumentsContract.buildDocumentUri(PhoneFiles.SHARED_STORAGE, "primary:Download/Log.md")
+        val log = showInEditor(SafFile(RuntimeEnvironment.getApplication(), uri))
+
+        openFromMenu()
+        assertEquals(listOf(DocumentsContract.buildDocumentUri(PhoneFiles.SHARED_STORAGE, "primary:Download").toString()), openedOnPhoneIn)
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+        assertEquals(0, phone)
+    }
+
+    @Test
+    fun `Open in the editor's menu starts at the last folder entered for a file whose folder Rune can't tell`() {
+        Robolectric.setupContentProvider(PhoneFiles::class.java, PhoneFiles.DOWNLOADS)
+        PhoneFiles.root = folder.newFolder()
+        File(PhoneFiles.root, "31").writeText("one\n")
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Projects")
+        repeat(3) { back() }
+
+        val downloaded = showInEditor(SafFile(RuntimeEnvironment.getApplication(), DocumentsContract.buildDocumentUri(PhoneFiles.DOWNLOADS, "msf:31")))
+        openFromMenu()
+        title("Projects")
+        assertTrue(openedOnPhoneIn.isEmpty())
+        repeat(3) { back() }
+        assertEquals(listOf(Screen.Home, Screen.Editor(downloaded.key)), navigation.stack)
+
+        val local = showInEditor(PathFile(File(dir, "Log.md").apply { writeText("one\n") }))
+        openFromMenu()
+        title("Projects")
+        assertTrue(openedOnPhoneIn.isEmpty())
+        repeat(3) { back() }
+        assertEquals(listOf(Screen.Home, Screen.Editor(local.key)), navigation.stack)
+    }
+
+    /** A file in OneDrive in the folder [parent], as Rune makes one again for a tab after Android killed it: without the way there. */
+    private fun restored(ref: ItemRef, name: String, location: String, parent: ItemRef?, knownLocation: Boolean = true) =
+        OneDriveFile(ref, name, location, { oneDrive.graph }, host::journalDirectory, lastParent = parent, knownLocation = knownLocation)
+
+    @Test
+    fun `Open in the editor's menu finds the folder of a restored file by its recent folder, whose listings were never read`() {
+        val docs = fake.addFolder(projects, "Docs")
+        fake.addFile(docs, "a.md", ByteArray(10))
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Projects")
+        tap("Docs")
+        compose.onNodeWithText("a.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        val opened = documents.open.single()
+        val file = opened.file as OneDriveFile
+        // Notes becomes the last folder entered, and the document is closed, as if Android had killed Rune.
+        openFromMenu()
+        repeat(2) { back() }
+        tap("Notes")
+        repeat(4) { back() }
+        onUi {
+            documents.close(opened)
+            documents.finishClose(opened)
+        }
+        oneDrive = signedIn()
+
+        showInEditor(restored(file.ref, "a.md", "OneDrive › Projects › Docs", file.parent))
+        openFromMenu()
+        title("Docs")
+        subtitle("OneDrive › Projects › Docs")
+    }
+
+    @Test
+    fun `Open in the editor's menu never shows a folder by a name that may be out of date`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        repeat(3) { back() }
+        // A folder Rune has never listed, which the file's stand-in location calls by another name.
+        val renamed = fake.addFolder(fake.rootId, "New name")
+        val log = fake.addFile(renamed, "Log.md", ByteArray(10))
+
+        showInEditor(restored(ItemRef(fake.driveId, log), "Log.md", "OneDrive › Old name", ItemRef(fake.driveId, renamed), knownLocation = false))
+        openFromMenu()
+        title("Notes")
+    }
+
+    @Test
+    fun `an Open still finding its folder leaves the picker to Save as chosen after it`() {
+        val files = QueuedExecutor()
+        show(signedIn(files = files))
+        val plan = fake.addFile(notes, "Plan.md", ByteArray(10))
+        val document = showInEditor(restored(ItemRef(fake.driveId, plan), "Plan.md", "OneDrive › Notes", ItemRef(fake.driveId, notes)))
+        onUi {
+            document.document.replace(0, 0, "x".toByteArray(), 0)
+            document.onEdited(hasSelection = false)
+        }
+        waitUntil("the file to arrive") { document.canSaveAs }
+
+        openFromMenu()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-save-as").performClick()
+        compose.waitForIdle()
+        repeat(4) { onUi(files::runAll) }
+        assertEquals(proposed("Plan.md"), picker.savingAs?.proposed)
+        assertTrue(navigation.current.inPicker)
+    }
+}
+
+/**
+ * Files on the phone, as a provider gives them: the file a document ID names, by the part after its colon, under [root], with its
+ * name, size, and when it was last changed.
+ */
+class PhoneFiles : ContentProvider() {
+    override fun onCreate() = true
+
+    private fun fileOf(uri: Uri) = File(root, DocumentsContract.getDocumentId(uri).substringAfter(':'))
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = ParcelFileDescriptor.open(fileOf(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+        val file = fileOf(uri)
+        val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME)
+        val values = columns.map {
+            when (it) {
+                OpenableColumns.DISPLAY_NAME -> file.name
+                DocumentsContract.Document.COLUMN_SIZE -> file.length()
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED -> file.lastModified()
+                else -> null
+            }
+        }
+        return MatrixCursor(columns).apply { addRow(values) }
+    }
+
+    override fun getType(uri: Uri) = "text/markdown"
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+
+    companion object {
+        const val SHARED_STORAGE = "com.android.externalstorage.documents"
+        const val DOWNLOADS = "com.android.providers.downloads.documents"
+
+        lateinit var root: File
     }
 }

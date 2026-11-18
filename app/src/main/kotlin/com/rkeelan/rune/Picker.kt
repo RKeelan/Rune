@@ -90,6 +90,9 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     private var seen: OneDriveAccount? = null
     private var seenGeneration = 0
 
+    // Counts the times the picker has been asked to show, so that an Open still finding its folder knows if it has been overtaken.
+    private var shows = 0
+
     /** Whether the picker was shown by New, so that its top level is titled New file and This phone makes a file. */
     var forNew: Boolean by mutableStateOf(false)
         private set
@@ -154,6 +157,26 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     fun open(from: Screen = Screen.Home) = show(from, forNew = false)
 
     /**
+     * Shows the picker over [from], an editor, if it is still on top, at the folder in OneDrive that [document]'s file is in, found as
+     * [saveAs] finds it, with the folders on the way to it behind it; it becomes the last folder entered. Any other file, or one whose
+     * folder cannot be found that way, has it shown as [open] shows it. Should [from] be covered, or the picker be shown otherwise,
+     * while the folder is being found, nothing is shown.
+     */
+    fun openBeside(from: Screen, document: OpenDocument) {
+        val file = document.file as? OneDriveFile ?: return open(from)
+        if (navigation.current != from) return
+        val account = current()
+        stop()
+        val ticket = ++shows
+        account.kept.whenLoaded {
+            account.kept.load(account.kept.last.orEmpty()) {
+                if (shows != ticket || navigation.current != from) return@load
+                show(from, forNew = false, at = chainOf(account, file, document.location))
+            }
+        }
+    }
+
+    /**
      * Shows the picker over [from], Home or an editor, if it is still on top, to make a new file: at the last folder entered, as
      * [open] does, with the field that names it open if Rune is signed in, or else at its top level, titled New file. The file made
      * opens as a tab of the editor.
@@ -169,13 +192,14 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     /**
      * Shows the picker over [from], an editor, if it is still on top, to save [document] as a new file, with the field filled with
      * its name and the first word of the device's [model], as "Log-Pixel.md". A file in OneDrive has it shown at the folder the file
-     * is in, as the folders the picker has listed give the way there, with the field open if Rune is signed in. Any other file, or
+     * is in, as the recent files or the folders the picker has listed give the way there (see [chainOf]), with the field open if Rune is signed in. Any other file, or
      * one whose folder cannot be found that way, has it shown at the top level.
      */
     fun saveAs(from: Screen, document: OpenDocument, model: String? = Build.MODEL) {
         if (!document.canSaveAs || navigation.current != from) return
         val account = current()
         stop()
+        shows++
         forNew = false
         val proposed = SaveAs.proposedName(document.name, model)
         savingAs = SavingAs(document.key, document.name, proposed)
@@ -205,17 +229,19 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     }
 
     /**
-     * The way from the root to the folder [file] is in, whose way there it shows as [location]: on the way to the last folder
-     * entered, or as the listings read give it, or the root and the folder for a folder in the root, or null if none of these finds
-     * it.
+     * The way from the root to the folder [file] is in, whose way there it shows as [location]: as the recent files know it, from
+     * the picker or a recent folder (see [Recents.chainOf]); on the way to the last folder entered; as the listings read give it; or,
+     * while [location] is current, the root and the folder for a folder in the root. Null if none of these finds it.
      */
     private fun chainOf(account: OneDriveAccount, file: OneDriveFile, location: String): List<FolderStep>? {
-        if (location == FolderStep.ROOT.name) return listOf(FolderStep.ROOT)
+        opener.documents.recents.chainOf(file)?.let { return it }
         val parent = file.parent ?: return null
         val last = account.kept.last.orEmpty()
         val at = last.indexOfFirst { it.key == parent.key }
         if (at >= 0) return last.subList(0, at + 1).toList()
         account.kept.chainTo(parent.key)?.let { return it }
+        if (!file.locationIsCurrent) return null
+        if (location == FolderStep.ROOT.name) return listOf(FolderStep.ROOT)
         val names = location.split(" › ")
         return if (names.size == 2 && names[0] == FolderStep.ROOT.name) listOf(FolderStep.ROOT, FolderStep(names[1], parent.driveId, parent.itemId)) else null
     }
@@ -224,6 +250,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     private fun show(from: Screen, forNew: Boolean, at: List<FolderStep>? = null) {
         val account = current()
         stop()
+        shows++
         this.forNew = forNew
         savingAs = null
         account.kept.whenLoaded {

@@ -177,7 +177,7 @@ class Recents(
      * The way to the folder [file] is in: as the picker gave it, while that is still the file's folder, or as a recent folder that is
      * the file's folder gives it, or the root, for a file in the root.
      */
-    private fun chainOf(file: OneDriveFile): List<FolderStep>? {
+    internal fun chainOf(file: OneDriveFile): List<FolderStep>? {
         file.folder?.takeIf { file.locationIsCurrent }?.let { return it }
         val parent = file.parent
         if (parent != null) folders.firstOrNull { it.chain?.lastOrNull()?.ref?.key == parent.key }?.chain?.let { return it }
