@@ -120,6 +120,9 @@ class Closing(private val documents: Documents) {
     fun remove(recent: RecentFile) {
         val recents = documents.recents
         finish()
+        // A document with a tab, as one whose close the finish above handed back to an open still under way, keeps the recent
+        // file its name, and for a file in OneDrive its IDs, come from.
+        if (documents.tabs.any { it.key == recent.key }) return
         val index = recents.files.indexOfFirst { it.key == recent.key }
         if (index < 0) return
         recents.forget(recent.key)
@@ -174,10 +177,13 @@ class Closing(private val documents: Documents) {
     }
 }
 
+/** A recent file as Home lists it: [recent], and [document], the document of its tab, if it is open. */
+class HomeRecent(val recent: RecentFile, val document: ListedDocument?)
+
 /**
- * Home as [documents] and [closing] have it, with its sections shown or collapsed as [preferences] keep them. Tapping an open
- * document shows it with [onOpenDocument]; tapping a restored document, a kept journal, or a recent file opens it with [onReopen],
- * given its key; and tapping a recent folder shows it with [onOpenFolder].
+ * Home as [documents] and [closing] have it, with its sections shown or collapsed as [preferences] keep them. Tapping a recent file
+ * that is open shows its tab with [onOpenDocument]; tapping one that is not, a restored document's, or a kept journal opens it with
+ * [onReopen], given its key; and tapping a recent folder shows it with [onOpenFolder]. Tabs calls [onTabs].
  */
 @Composable
 fun HomeRoute(
@@ -189,14 +195,11 @@ fun HomeRoute(
     onOpenFolder: (RecentFolder) -> Unit,
     onOpen: () -> Unit,
     onNew: () -> Unit,
+    onTabs: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    // The documents in the order of their tabs, then the journals that could not be replayed. The text recovered from a kept
-    // journal is listed as the journal, whose key its document has while it is open.
     val kept = documents.kept.toList()
-    val keptKeys = kept.mapTo(HashSet()) { it.key }
-    val open: List<ListedDocument> = documents.tabs.filter { it.key !in keptKeys } + kept
-    val openKeys = open.mapTo(HashSet()) { it.key }
+    val tabs = documents.tabs.associateBy { it.key }
     // A document not swiped away because it is saving, which the line under the title explains until the save ends, or until
     // something newer is said there.
     var refused: ListedDocument? by remember(documents.error) { mutableStateOf(null) }
@@ -211,22 +214,22 @@ fun HomeRoute(
         }
     val recents = documents.recents
     HomeScreen(
-        open = open,
-        recents = recents.files.filter { it.key !in openKeys },
+        kept = kept,
+        recents = recents.files.map { HomeRecent(it, tabs[it.key]) } + unlisted(documents),
+        tabs = documents.tabs.size,
         folders = recents.folders,
         filesShown = preferences.recentFilesShown,
         foldersShown = preferences.recentFoldersShown,
         status = status,
         opening = if (cancellable) "Opening… ${formatWait(waited)}" else null,
         snackbar = closing.message,
-        onOpenDocument = { document ->
-            when (document) {
+        onOpenKept = { onReopen(it.key) },
+        onOpenRecent = { listed ->
+            when (val document = listed.document) {
                 is OpenDocument -> onOpenDocument(document)
-                is RestoredDocument -> onReopen(document.key)
-                is KeptJournal -> onReopen(document.key)
+                else -> onReopen(listed.recent.key)
             }
         },
-        onOpenRecent = { onReopen(it.key) },
         onOpenFolder = onOpenFolder,
         onToggleFiles = { preferences.recentFilesShown = !preferences.recentFilesShown },
         onToggleFolders = { preferences.recentFoldersShown = !preferences.recentFoldersShown },
@@ -235,15 +238,33 @@ fun HomeRoute(
         recentsRemovable = documents.listedRestored,
         onRemoveRecent = closing::remove,
         onRemoveFolder = closing::remove,
-        onClose = closing::close,
+        // As the editor's close does, a close stops the open of a restored document under way, so that the open, finishing, does
+        // not bring it back.
+        onClose = { document ->
+            if (document.key in documents.openingKeys) documents.cancelOpening(document.key)
+            closing.close(document)
+        },
         onCloseRefused = { refused = it },
         onUndo = { closing.undo() },
         onOpen = onOpen,
         onNew = onNew,
+        onTabs = onTabs,
         onCancelOpening = documents::cancelOpening,
         onSettings = onSettings,
         onUpdate = LocalInstallUpdate.current,
     )
+}
+
+/**
+ * The documents with tabs whose files are not among the recent files, in the order of their tabs, as rows of the recent files, so
+ * that every tab shows on Home: as after the list was cut at its length, or could not be read, or for a journal an earlier process
+ * left for a file it no longer listed. Text recovered from a kept journal is listed as the journal instead.
+ */
+private fun unlisted(documents: Documents): List<HomeRecent> {
+    val listed = documents.recents.files.mapTo(HashSet()) { it.key }
+    return documents.tabs.filter { it.key !in listed && !documents.isPrivate(it.key) }.map { document ->
+        HomeRecent(RecentFile(document.key, document.name, document.location, openedAt = 0), document)
+    }
 }
 
 /**
@@ -294,23 +315,26 @@ private fun closeRefusal(document: ListedDocument): String = if (document.isRelo
 }
 
 /**
- * The first screen: the documents open, each with whether it has unsaved edits or is being saved, above the files opened recently
- * and the folders files were opened or made in, each most recent first, with Open and New below them, within reach of the thumb. The
- * recent files and the recent folders are each a section that a tap on its label collapses to a count, or shows again, as
- * [filesShown] and [foldersShown] say. Swiping an open document away closes it, and swiping a recent file or folder away removes it
- * from its list; either way a snackbar saying so, [snackbar], offers to undo that. A document being saved stays where it is when
- * swiped, and [onCloseRefused] is called instead. While a file is slow to open, [opening] says how long it has taken, with Cancel, in
- * place of Open and New. While Play has a newer version, Update beside the menu calls [onUpdate].
+ * The first screen: the journals whose edits were not put back ([kept]), then the files opened recently and the folders files were
+ * opened or made in, each most recent first, with Open, New, and Tabs below them, within reach of the thumb. A recent file open in a
+ * tab is marked Open, with whether it has unsaved edits or is being saved. The recent files and the recent folders are each a section
+ * that a tap on its label collapses to a count, or shows again, as [filesShown] and [foldersShown] say.
+ *
+ * Swiping an open recent file away closes its tab and leaves it a recent file, and swiping one that is not open, or a recent folder,
+ * removes it from its list; swiping a kept journal away discards it. Each time a snackbar saying so, [snackbar], offers to undo that.
+ * A document being saved or reloaded stays where it is when swiped, and [onCloseRefused] is called instead. While a file is slow to
+ * open, [opening] says how long it has taken, with Cancel, in place of the buttons. Tabs, which counts the editor's [tabs], and is
+ * disabled with none, calls [onTabs]. While Play has a newer version, Update beside the menu calls [onUpdate].
  */
 @Composable
 fun HomeScreen(
-    open: List<ListedDocument>,
-    recents: List<RecentFile>,
+    kept: List<KeptJournal>,
+    recents: List<HomeRecent>,
     status: String,
     opening: String?,
     snackbar: String?,
-    onOpenDocument: (ListedDocument) -> Unit,
-    onOpenRecent: (RecentFile) -> Unit,
+    onOpenKept: (KeptJournal) -> Unit,
+    onOpenRecent: (HomeRecent) -> Unit,
     onClose: (ListedDocument) -> Unit,
     onCloseRefused: (ListedDocument) -> Unit,
     onUndo: () -> Unit,
@@ -319,6 +343,8 @@ fun HomeScreen(
     onCancelOpening: () -> Unit,
     onSettings: () -> Unit,
     onUpdate: (() -> Unit)? = null,
+    tabs: Int = 0,
+    onTabs: () -> Unit = {},
     folders: List<RecentFolder> = emptyList(),
     recentsRemovable: Boolean = true,
     filesShown: Boolean = true,
@@ -342,37 +368,13 @@ fun HomeScreen(
             HomeMenu(onSettings)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            if (open.isNotEmpty()) {
-                item(key = "open-header", contentType = "header") { SectionHeader("Open") }
-                items(open, key = { "open:" + it.key }, contentType = { "document" }) { document ->
-                    val state =
-                        when {
-                            document.isSaving -> "Saving…"
-                            document.isReloading -> "Opening…"
-                            document.overlapsOpen -> "Conflicts to resolve"
-                            document.suspect -> "Edits to check"
-                            document.dirty -> "Unsaved edits"
-                            else -> null
-                        }
-                    // The state in italic and in primary, so that it stands apart from the folder.
-                    val detail =
-                        buildAnnotatedString {
-                            append(document.location)
-                            if (state != null) {
-                                if (document.location.isNotEmpty()) append(" · ")
-                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontStyle = FontStyle.Italic)) { append(state) }
-                            }
-                        }
-                    SwipeAway("Close", enabled = !document.isSaving && !document.isReloading, onSwiped = {
-                        onClose(document)
-                    }, onRefused = { onCloseRefused(document) }) {
-                        FileRow(
-                            name = document.name,
-                            detail = detail,
-                            tag = "document",
-                            onClick = { onOpenDocument(document) },
-                        )
-                    }
+            items(kept, key = { "kept:" + it.key }, contentType = { "kept" }) { journal ->
+                SwipeAway("Close", enabled = !journal.isSaving && !journal.isReloading, onSwiped = {
+                    onClose(journal)
+                }, onRefused = { onCloseRefused(journal) }) {
+                    FileRow(journal.name, detailOf(journal.location, stateOf(journal)), "kept", open = journal.document != null, onClick = {
+                        onOpenKept(journal)
+                    })
                 }
             }
             if (recents.isNotEmpty()) {
@@ -380,9 +382,20 @@ fun HomeScreen(
                     SectionToggle("Recent files", recents.size, filesShown, "recent-files", onToggleFiles)
                 }
                 if (filesShown) {
-                    items(recents, key = { "recent:" + it.key }, contentType = { "recent" }) { recent ->
-                        SwipeAway("Remove", enabled = recentsRemovable, onSwiped = { onRemoveRecent(recent) }) {
-                            FileRow(recent.name, AnnotatedString(recent.location), "recent", onClick = { onOpenRecent(recent) })
+                    items(recents, key = { "recent:" + it.recent.key }, contentType = { "recent" }) { listed ->
+                        val recent = listed.recent
+                        val document = listed.document
+                        if (document != null) {
+                            // Closes its tab, and leaves it a recent file, which a second swipe removes.
+                            SwipeAway("Close", enabled = !document.isSaving && !document.isReloading, onSwiped = {
+                                onClose(document)
+                            }, onRefused = { onCloseRefused(document) }) {
+                                FileRow(recent.name, detailOf(recent.location, stateOf(document)), "recent", open = true, onClick = { onOpenRecent(listed) })
+                            }
+                        } else {
+                            SwipeAway("Remove", enabled = recentsRemovable, onSwiped = { onRemoveRecent(recent) }) {
+                                FileRow(recent.name, AnnotatedString(recent.location), "recent", onClick = { onOpenRecent(listed) })
+                            }
                         }
                     }
                 }
@@ -399,7 +412,7 @@ fun HomeScreen(
                     }
                 }
             }
-            if (open.isEmpty() && recents.isEmpty() && folders.isEmpty()) {
+            if (kept.isEmpty() && recents.isEmpty() && folders.isEmpty()) {
                 item(key = "empty", contentType = "note") {
                     Text(
                         "Open a file, or make a new one.",
@@ -431,6 +444,7 @@ fun HomeScreen(
                 } else {
                     ToolButton("Open", onOpen, Modifier.weight(1f).testTag("open"))
                     ToolButton("New", onNew, Modifier.weight(1f).testTag("new"))
+                    ToolButton(if (tabs > 0) "Tabs $tabs" else "Tabs", onTabs, Modifier.weight(1f).testTag("tabs-button"), enabled = tabs > 0)
                 }
             }
         }
@@ -487,14 +501,27 @@ private fun HomeMenu(onSettings: () -> Unit) {
     }
 }
 
+/** What Home says of a document's state, after where it is: whether it is saving, opening, or has edits of some kind. */
+private fun stateOf(document: ListedDocument): String? = when {
+    document.isSaving -> "Saving…"
+    document.isReloading -> "Opening…"
+    document.overlapsOpen -> "Conflicts to resolve"
+    document.suspect -> "Edits to check"
+    document.dirty -> "Unsaved edits"
+    else -> null
+}
+
+/** [location], then [state] in italic and in primary, so that it stands apart from the folder. */
 @Composable
-private fun SectionHeader(text: String) {
-    Capitals(
-        text,
-        Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-        style = MaterialTheme.typography.labelSmall,
-        colour = MaterialTheme.colorScheme.primary,
-    )
+private fun detailOf(location: String, state: String?): AnnotatedString {
+    val primary = MaterialTheme.colorScheme.primary
+    return buildAnnotatedString {
+        append(location)
+        if (state != null) {
+            if (location.isNotEmpty()) append(" · ")
+            withStyle(SpanStyle(color = primary, fontStyle = FontStyle.Italic)) { append(state) }
+        }
+    }
 }
 
 /**
@@ -560,8 +587,9 @@ private fun FolderRow(icon: ImageVector, name: String, detail: String, onClick: 
     }
 }
 
+/** A file's row: its [name], marked Open after it if it is [open] in a tab, over [detail]. */
 @Composable
-private fun FileRow(name: String, detail: AnnotatedString, tag: String, onClick: () -> Unit) {
+private fun FileRow(name: String, detail: AnnotatedString, tag: String, open: Boolean = false, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -570,7 +598,17 @@ private fun FileRow(name: String, detail: AnnotatedString, tag: String, onClick:
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .testTag(tag),
     ) {
-        Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (open) {
+                Capitals(
+                    "Open",
+                    Modifier.padding(start = 12.dp).testTag("open-mark"),
+                    style = MaterialTheme.typography.labelSmall,
+                    colour = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
         if (detail.isNotEmpty()) {
             Text(
                 detail,

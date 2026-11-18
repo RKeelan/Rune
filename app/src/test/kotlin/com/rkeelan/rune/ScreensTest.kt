@@ -17,6 +17,8 @@ import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -135,43 +137,50 @@ class ScreensTest {
         return make(storage).also { shadowOf(Looper.getMainLooper()).idle() }
     }
 
+    /** Home's rows of recent files open in tabs, marked Open. */
+    private fun openRows() = compose.onAllNodes(hasTestTag("recent").and(hasText("Open")))
+
+    private fun openRow() = compose.onNode(hasTestTag("recent").and(hasText("Open")))
+
     private fun back() {
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
     }
 
     @Test
-    fun `Home lists open documents above recent files, and leaves out of the recent files those open`() {
+    fun `Home lists the files open in tabs among the recent files, marked Open, and tapping one shows its tab`() {
         val notes = File(dir, "notes.md").apply { writeText("notes") }
         compose.runOnUiThread { documents.recents.opened(PathFile(notes), now = 1) }
         val log = openFile(documents, dir, "Log.md")
         show()
 
-        compose.onAllNodesWithTag("document").assertCountEquals(1)
-        compose.onNodeWithTag("document").assertTextContains("Log.md", substring = true)
-        compose.onAllNodesWithTag("recent").assertCountEquals(1)
-        compose.onNodeWithTag("recent").assertTextContains("notes.md", substring = true)
+        compose.onAllNodesWithTag("recent").assertCountEquals(2)
+        openRows().assertCountEquals(1)
+        openRow().assertTextContains("Log.md", substring = true)
+        compose.onAllNodesWithTag("recent")[1].assertTextContains("notes.md", substring = true)
         assertEquals("the newest recent file is the one opened", log.key, documents.recents.files.first().key)
 
-        compose.onNodeWithTag("recent").performClick()
+        compose.onAllNodesWithTag("recent")[1].performClick()
         assertEquals(listOf(notes.path), opened)
+        openRow().performClick()
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
     }
 
     @Test
-    fun `Home lists the documents open in the order of their tabs, an earlier process's first, and tapping a restored one opens its file`() {
+    fun `a document an earlier process had open is marked Open among the recent files, with its state, and tapping it opens its file`() {
         documents = restoring("notes.md")
         closing = Closing(documents)
         openFile(documents, dir, "Log.md")
         show()
 
-        val rows = compose.onAllNodesWithTag("document")
+        val rows = openRows()
         rows.assertCountEquals(2)
-        rows[0].assertTextContains("notes.md", substring = true)
-        rows[0].assertTextContains("Unsaved edits", substring = true)
-        rows[1].assertTextContains("Log.md", substring = true)
-        compose.onAllNodesWithTag("recent").assertCountEquals(0)
+        rows[0].assertTextContains("Log.md", substring = true)
+        rows[1].assertTextContains("notes.md", substring = true)
+        rows[1].assertTextContains("Unsaved edits", substring = true)
+        compose.onAllNodesWithTag("recent").assertCountEquals(2)
 
-        rows[0].performClick()
+        rows[1].performClick()
         assertEquals(listOf(File(dir, "notes.md").path), opened)
     }
 
@@ -181,38 +190,156 @@ class ScreensTest {
         closing = Closing(documents)
         show()
 
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
-        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        openRows().assertCountEquals(0)
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed notes.md and discarded its edits")
         compose.onNodeWithTag("recent").assertTextContains("notes.md", substring = true)
 
         compose.onNodeWithTag("undo").performClick()
-        compose.onAllNodesWithTag("document").assertCountEquals(1)
-        compose.onAllNodesWithTag("recent").assertCountEquals(0)
+        openRows().assertCountEquals(1)
+        compose.onAllNodesWithTag("recent").assertCountEquals(1)
     }
 
     @Test
-    fun `a kept journal is listed after the documents open, opens its recovered text, and swiping it away discards it, with Undo`() {
+    fun `a kept journal is listed at the top, opens its recovered text, and swiping it away discards it, with Undo`() {
         documents = keeping("notes.md")
         closing = Closing(documents)
         openFile(documents, dir, "Log.md")
         show()
 
-        val rows = compose.onAllNodesWithTag("document")
-        rows.assertCountEquals(2)
-        rows[0].assertTextContains("Log.md", substring = true)
-        rows[1].assertTextContains("notes.md", substring = true)
-        rows[1].assertTextContains("Edits not put back", substring = true)
-        rows[1].performClick()
+        val kept = compose.onNodeWithTag("kept")
+        kept.assertTextContains("notes.md", substring = true)
+        kept.assertTextContains("Edits not put back", substring = true)
+        assertTrue("above the recent files", kept.getUnclippedBoundsInRoot().top < compose.onNodeWithTag("recent-files").getUnclippedBoundsInRoot().top)
+        kept.performClick()
         assertEquals(listOf(documents.kept.single().key), opened)
 
-        rows[1].performTouchInput { swipeLeft() }
+        kept.performTouchInput { swipeLeft() }
         compose.waitForIdle()
-        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        compose.onAllNodesWithTag("kept").assertCountEquals(0)
         compose.onNodeWithTag("snackbar").assertTextEquals("Discarded the edits to notes.md")
         compose.onNodeWithTag("undo").performClick()
-        compose.onAllNodesWithTag("document").assertCountEquals(2)
+        compose.onAllNodesWithTag("kept").assertCountEquals(1)
+    }
+
+    @Test
+    fun `swiping an open recent file closes its tab and leaves it a recent file, which a second swipe removes`() {
+        val log = openFile(documents, dir, "Log.md")
+        show()
+        compose.onNodeWithTag("recent").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
+        openRows().assertCountEquals(0)
+        compose.onAllNodesWithTag("recent").assertCountEquals(1)
+        assertTrue(documents.isClosing(log))
+
+        compose.onNodeWithTag("recent").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Removed Log.md from Recent files")
+        compose.onAllNodesWithTag("recent").assertCountEquals(0)
+        assertFalse("removing it closed the document for good", documents.isClosing(log))
+        assertNull(documents.find(log.key))
+    }
+
+    @Test
+    fun `a document with a tab whose file is not among the recent files is listed after them, marked Open`() {
+        val log = openFile(documents, dir, "Log.md")
+        val notes = openFile(documents, dir, "Notes.md")
+        // As when the list has been cut at its length.
+        compose.runOnUiThread { documents.recents.forget(log.key) }
+        show()
+        compose.onAllNodesWithTag("recent").assertCountEquals(2)
+        openRows().assertCountEquals(2)
+        openRows()[0].assertTextContains("Notes.md", substring = true)
+        openRows()[1].assertTextContains("Log.md", substring = true)
+        openRows()[1].performClick()
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+        assertTrue(notes in documents.open)
+    }
+
+    @Test
+    fun `swiping away a restored document whose file is opening stops the open, so that the close stands and its recent file can go`() {
+        val storage = folder.newFolder()
+        val killed = openFile(testDocuments(storage), dir, "notes.md")
+        compose.runOnUiThread {
+            killed.document.replace(0, 0, "x".toByteArray(), 0)
+            killed.onEdited(hasSelection = false)
+        }
+        killed.document.journal!!.flush()
+        // Opens wait for the test to run them.
+        val opens = QueuedExecutor()
+        val host = DocumentHost(Handler(Looper.getMainLooper()), File(storage, "private"), opens) { InlineExecutor() }
+        documents = Documents(host, Recents(File(storage, "recents.json"), InlineExecutor()))
+        closing = Closing(documents)
+        fun runOpens() {
+            repeat(3) {
+                compose.runOnUiThread { opens.runAll() }
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+        runOpens()
+        val restored = documents.tabs.single()
+        show()
+        // As tapping its row does, with a provider slow to answer.
+        compose.runOnUiThread { documents.open(PathFile(File(restored.key))) {} }
+        compose.waitForIdle()
+        assertTrue(restored.key in documents.openingKeys)
+
+        openRow().performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("snackbar").assertTextEquals("Closed notes.md and discarded its edits")
+        runOpens()
+        compose.waitForIdle()
+        assertEquals("the open, finishing, does not bring it back", emptyList<Any>(), documents.tabs.toList())
+
+        compose.onNodeWithTag("recent").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        runOpens()
+        assertEquals(emptyList<Any>(), documents.tabs.toList())
+        assertTrue(documents.recents.files.none { it.key == restored.key })
+    }
+
+    @Test
+    fun `removing a recent file whose document has a tab again leaves it among the recent files`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread {
+            closing.close(log)
+            // Opened again while Undo is offered, as an open under way brings a restored document back.
+            documents.open(PathFile(File(dir, "Log.md"))) {}
+            closing.remove(documents.recents.files.single())
+        }
+        assertTrue(documents.recents.files.any { it.key == log.key })
+        assertNull(closing.removed)
+    }
+
+    @Test
+    fun `Tabs counts the tabs, is disabled with none, and shows the tab the editor showed last`() {
+        show()
+        compose.onNodeWithTag("tabs-button").assertIsNotEnabled()
+        val log = openFile(documents, dir, "Log.md")
+        val notes = openFile(documents, dir, "Notes.md")
+        openFile(documents, dir, "TODO.md")
+        compose.waitForIdle()
+        compose.onNodeWithTag("tabs-button").assertIsEnabled().assertTextEquals("Tabs 3")
+        compose.onNodeWithTag("tabs-button").performClick()
+        assertEquals("with none shown yet, the first", listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+
+        compose.runOnUiThread { navigation.showEditor(Screen.Editor(notes.key)) }
+        compose.waitForIdle()
+        back()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        compose.onNodeWithTag("tabs-button").performClick()
+        assertEquals(listOf(Screen.Home, Screen.Editor(notes.key)), navigation.stack)
+    }
+
+    @Test
+    fun `Tabs opens the tab shown last if it is not yet open again`() {
+        documents = restoring("notes.md")
+        closing = Closing(documents)
+        show()
+        compose.onNodeWithTag("tabs-button").assertTextEquals("Tabs 1").performClick()
+        assertEquals(listOf(File(dir, "notes.md").path), opened)
     }
 
     @Test
@@ -223,7 +350,7 @@ class ScreensTest {
             log.onEdited(hasSelection = false)
         }
         show()
-        compose.onNodeWithTag("document").assertTextContains("Unsaved edits", substring = true)
+        openRow().assertTextContains("Unsaved edits", substring = true)
     }
 
     @Test
@@ -235,14 +362,14 @@ class ScreensTest {
         }
         show()
 
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
-        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        openRows().assertCountEquals(0)
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md and discarded its edits")
         assertTrue("closed, it is a recent file again", documents.recents.files.any { it.key == log.key })
 
         compose.onNodeWithTag("undo").performClick()
-        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        openRows().assertCountEquals(1)
         compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
         assertSame(log, documents.find(log.key))
         assertEquals("its edits are kept", "edit # Log.md", String(log.document.tree.bytes(0, 13)))
@@ -252,7 +379,7 @@ class ScreensTest {
     fun `opening a closed document again while Undo is offered brings it back, and withdraws the offer`() {
         val log = openFile(documents, dir, "Log.md")
         show()
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("snackbar").assertExists()
 
@@ -268,7 +395,7 @@ class ScreensTest {
     fun `a closed document is closed for good once Undo is no longer offered`() {
         val log = openFile(documents, dir, "Log.md")
         show()
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(UNDO_MILLIS + 100)
         compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
@@ -286,7 +413,7 @@ class ScreensTest {
         log.document.journal!!.flush()
         val private = File(dir, "private")
         show()
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("snackbar").assertExists()
         assertTrue("the journal stays while Undo is offered", private.listFiles().orEmpty().isNotEmpty())
@@ -300,7 +427,7 @@ class ScreensTest {
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitForIdle()
         compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
-        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        openRows().assertCountEquals(0)
     }
 
     @Test
@@ -308,9 +435,10 @@ class ScreensTest {
         val log = openFile(documents, dir, "Log.md")
         openFile(documents, dir, "Notes.md")
         show()
-        compose.onAllNodesWithTag("document")[1].performTouchInput { swipeLeft() }
+        // The most recent first: Notes.md, then Log.md.
+        openRows()[0].performTouchInput { swipeLeft() }
         compose.waitForIdle()
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
         compose.onNodeWithTag("undo").performClick()
@@ -413,7 +541,7 @@ class ScreensTest {
         compose.runOnUiThread { documents.recents.opened(phoneFile("primary:a/a.md"), now = 0) }
         val log = openFile(documents, dir, "Log.md")
         show()
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onAllNodesWithTag("recent").assertCountEquals(2)
         compose.onAllNodesWithTag("recent")[1].performTouchInput { swipeLeft() }
@@ -424,11 +552,11 @@ class ScreensTest {
 
         openFile(documents, dir, "Notes.md")
         compose.waitForIdle()
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Notes.md")
         compose.onNodeWithTag("undo").performClick()
-        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        openRows().assertCountEquals(1)
         assertTrue("the file removed stays removed", documents.recents.files.none { it.name == "a.md" })
     }
 
@@ -446,12 +574,12 @@ class ScreensTest {
         compose.waitForIdle()
 
         assertEquals(listOf(Screen.Home), navigation.stack)
-        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        openRows().assertCountEquals(0)
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
         assertTrue(documents.isClosing(log))
 
         compose.onNodeWithTag("undo").performClick()
-        compose.onAllNodesWithTag("document").assertCountEquals(1)
+        openRows().assertCountEquals(1)
         compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
         assertSame(log, documents.find(log.key))
         assertEquals("its position is kept", 5L, log.position.selectionStart)
@@ -476,7 +604,7 @@ class ScreensTest {
         assertEquals("the next tab shows", Screen.Editor(notes.key), navigation.current)
         back()
 
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Notes.md and discarded its edits")
 
@@ -520,7 +648,7 @@ class ScreensTest {
     fun `tapping an open document shows its editor, and Back returns to Home with it still open`() {
         val log = openFile(documents, dir, "Log.md")
         show()
-        compose.onNodeWithTag("document").performClick()
+        openRow().performClick()
         assertEquals(Screen.Editor(log.key), navigation.current)
         compose.onNodeWithTag("title").assertTextEquals("Log.md")
         compose.onNodeWithTag("bar").assertExists()
@@ -528,7 +656,7 @@ class ScreensTest {
         back()
         assertEquals(Screen.Home, navigation.current)
         assertSame("Back never closes a document", log, documents.find(log.key))
-        compose.onNodeWithTag("document").assertExists()
+        openRow().assertExists()
     }
 
     @Test
@@ -761,8 +889,8 @@ class ScreensTest {
         assertEquals(1, reloaded.openOverlaps)
 
         back()
-        compose.onAllNodesWithTag("document").assertCountEquals(1)
-        compose.onAllNodesWithTag("document")[0].assertTextContains("Conflicts to resolve", substring = true)
+        openRows().assertCountEquals(1)
+        openRows()[0].assertTextContains("Conflicts to resolve", substring = true)
     }
 
     @Test
@@ -836,12 +964,12 @@ class ScreensTest {
             log.save()
         }
         show()
-        compose.onNodeWithTag("document").assertTextContains("Saving…", substring = true)
-        val left = compose.onNodeWithTag("document").getUnclippedBoundsInRoot().left
+        openRow().assertTextContains("Saving…", substring = true)
+        val left = openRow().getUnclippedBoundsInRoot().left
 
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
-        compose.onNodeWithTag("document").assertLeftPositionInRootIsEqualTo(left)
+        openRow().assertLeftPositionInRootIsEqualTo(left)
         compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
         assertSame(log, documents.find(log.key))
         assertFalse(documents.isClosing(log))
@@ -854,9 +982,9 @@ class ScreensTest {
         }
         assertEquals(SaveState.Idle, log.saveState)
         compose.onNodeWithTag("status").assertTextEquals("")
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
-        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        openRows().assertCountEquals(0)
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md")
     }
 
@@ -881,9 +1009,9 @@ class ScreensTest {
             text.save()
         }
         show()
-        compose.onNodeWithTag("document").assertTextContains("Edits not put back · Saving…", substring = true)
+        compose.onNodeWithTag("kept").assertTextContains("Edits not put back · Saving…", substring = true)
 
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        compose.onNodeWithTag("kept").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onAllNodesWithTag("snackbar").assertCountEquals(0)
         assertEquals(listOf(kept), documents.kept.toList())
@@ -903,16 +1031,16 @@ class ScreensTest {
             log.save()
         }
         show()
-        compose.onNodeWithTag("document").performClick()
+        openRow().performClick()
         ShadowSystemClock.advanceBy(Duration.ofSeconds(14))
         compose.mainClock.advanceTimeBy(14_000)
         compose.onNodeWithTag("cancel-save").performClick()
         back()
 
-        compose.onNodeWithTag("document").assertTextContains("Unsaved edits", substring = true)
-        compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
+        openRow().assertTextContains("Unsaved edits", substring = true)
+        openRow().performTouchInput { swipeLeft() }
         compose.waitForIdle()
-        compose.onAllNodesWithTag("document").assertCountEquals(0)
+        openRows().assertCountEquals(0)
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md and discarded its edits")
     }
 
@@ -946,6 +1074,6 @@ class ScreensTest {
         compose.waitForIdle()
         assertEquals(listOf(Screen.Home), navigation.stack)
         assertTrue(documents.find(log.key)!!.overlapsOpen)
-        compose.onAllNodesWithTag("document")[0].assertTextContains("Conflicts to resolve", substring = true)
+        openRows()[0].assertTextContains("Conflicts to resolve", substring = true)
     }
 }

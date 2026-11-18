@@ -107,7 +107,14 @@ fun RuneScreens(
     val host = LocalView.current
     BackHandler(enabled = navigation.canGoBack) {
         val top = navigation.current
-        if (top.inPicker) picker.back(top) else navigation.back()
+        when {
+            top.inPicker -> picker.back(top)
+
+            else -> {
+                if (top is Screen.Editor) leaveText(host)
+                navigation.back()
+            }
+        }
     }
     when (val screen = navigation.current) {
         Screen.Home -> {
@@ -131,6 +138,16 @@ fun RuneScreens(
                 },
                 onOpen = picker::open,
                 onNew = picker::new,
+                onTabs = {
+                    // The tab the editor showed last, if it is still open, or else the first; one not yet opened again opens.
+                    val tabs = documents.tabs
+                    val tab = tabs.firstOrNull { it.key == navigation.lastEditor } ?: tabs.firstOrNull()
+                    when (tab) {
+                        null -> Unit
+                        is OpenDocument -> navigation.showEditor(Screen.Editor(tab.key), from = screen)
+                        else -> actions.reopen(tab.key)
+                    }
+                },
                 onSettings = { navigation.open(Screen.Settings, from = screen) },
             )
         }

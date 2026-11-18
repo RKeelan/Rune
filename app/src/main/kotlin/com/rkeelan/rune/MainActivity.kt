@@ -72,7 +72,8 @@ class MainActivity : ComponentActivity() {
         val followed = saved?.map { if (it is Screen.Editor) Screen.Editor(documents.currentKey(it.key)) else it }
         val recreated = followed?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         val savingAs = savedInstanceState?.getSerializable(SAVING_AS, Picker.SavingAs::class.java)
-        navigation = Navigation(recreated?.screens ?: listOf(Screen.Home))
+        val lastEditor = savedInstanceState?.getString(LAST_EDITOR)?.let(documents::currentKey)
+        navigation = Navigation(recreated?.screens ?: listOf(Screen.Home), lastEditor)
         followMoves = navigation::rekey
         documents.onKeyMoved = followMoves
         val closing = app.closing
@@ -151,6 +152,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putSerializable(SCREENS, ArrayList(navigation.stack))
+        outState.putString(LAST_EDITOR, navigation.lastEditor)
         outState.putSerializable(SAVING_AS, picker.savingAs)
     }
 
@@ -243,6 +245,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val SCREENS = "screens"
+        private const val LAST_EDITOR = "lastEditor"
 
         /** The types the system's picker offers to open. */
         val OPENABLE_TYPES = arrayOf("text/*", "application/octet-stream")

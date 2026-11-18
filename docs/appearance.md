@@ -159,7 +159,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Buttons
 
-* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Create, New file here, the picker's Sign in, the Cancel beside a slow open, and Home's Update are tooled buttons.
+* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Tabs, Create, New file here, the picker's Sign in, the Cancel beside a slow open, and Home's Update are tooled buttons. Home's bar holds three, Open, New, and Tabs, sharing its width.
 * A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in and Sign out are cloth buttons.
 * A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. The editor's Cancel, Save as, Reload, Resolve, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`. A text button that cannot be used now, as Resolve can be, keeps its place, its label stamped in `burnished`.
 * Pressed, a button sinks. Disabled, its label and border are stamped in `burnished`, and it keeps its place.
@@ -171,7 +171,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### List rows
 
-* A row on Home has the name, in `bodyLarge` and `onSurface`, over the detail, in `bodySmall` and `onSurfaceVariant`. A document's state within the detail, such as Unsaved edits or Saving…, is in `primary` italic, so that it stands apart from the folder.
+* A row on Home has the name, in `bodyLarge` and `onSurface`, over the detail, in `bodySmall` and `onSurfaceVariant`. A document's state within the detail, such as Unsaved edits or Saving…, is in `primary` italic, so that it stands apart from the folder. A file open in a tab has Open after its name, 12 dp from it, in capitals in `labelSmall` and `primary`; a long name is cut short before it, so that Open always shows.
 * A row in the picker has a 24 dp icon in `onSurfaceVariant`, then the name over a detail of up to two lines. A recent folder's row on Home is drawn the same way, with a folder icon for a folder in OneDrive and a phone for one on the phone, and a detail of one line.
 * Rows have no dividers. A pressed row, and a row being opened or listed, is drawn on `shade`.
 
@@ -184,7 +184,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Section labels
 
-* Home's section labels, Open, Recent files, and Recent folders, are in `labelSmall` and `primary`.
+* Home's section labels, Recent files and Recent folders, are in `labelSmall` and `primary`. The kept journals above them have no label, since each row says "Edits not put back".
 * Recent files and Recent folders can be collapsed, so a tap anywhere along the label's row, at least 48 dp high, collapses or shows the section. The row ends with a 24 dp chevron in `onSurfaceVariant`, pointing up while the section is shown and down while it is collapsed. A collapsed section's label is followed by its count, 6 dp after it, in `labelSmall` and `onSurfaceVariant`, with lining figures and without the label's letter spacing. A pressed label's row is drawn on `shade`.
 
 ### Text field

@@ -172,6 +172,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     fun find(key: String): OpenDocument? = open.firstOrNull { it.key == key }
 
+    /** Whether [key] names a file in Rune's own storage, as the text recovered from a kept journal is, rather than a file of the user's. */
+    fun isPrivate(key: String): Boolean = host.isPrivate(key)
+
     /**
      * Records that Rune renamed the file [key] names to [name], in the recent files, the open document of it, which [before] and
      * [after] restamp (see [OpenDocument.renamed]), and the restored document of it, whether listed or closing while Undo is offered.

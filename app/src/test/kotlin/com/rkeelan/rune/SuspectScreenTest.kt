@@ -98,7 +98,7 @@ class SuspectScreenTest {
     @Test
     fun `Home says a suspect document's edits are to be checked`() {
         show(listOf(Screen.Home))
-        compose.onNodeWithTag("document").assertTextContains("Edits to check", substring = true)
+        compose.onNodeWithTag("recent").assertTextContains("Edits to check", substring = true)
     }
 
     @Test

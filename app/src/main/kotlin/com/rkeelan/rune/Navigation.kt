@@ -1,6 +1,9 @@
 package com.rkeelan.rune
 
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import com.rkeelan.rune.onedrive.FolderStep
 import java.io.Serializable
@@ -51,14 +54,27 @@ class RecreatedScreens(val screens: List<Screen>, val reopen: String?) {
     }
 }
 
-/** The screens open, with Home at the bottom and the one showing on top. Back closes the top one, and never closes a document. */
+/**
+ * The screens open, with Home at the bottom and the one showing on top. Back closes the top one, and never closes a document. It
+ * remembers the key of the document the editor last showed, [lastEditor], from [lastEditor] given, as the activity saves it, or from
+ * [screens].
+ */
 @Stable
-class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
+class Navigation(screens: List<Screen> = listOf(Screen.Home), lastEditor: String? = null) {
     init {
         requireHomeAtBottom(screens)
     }
 
     private val screens = screens.toMutableStateList()
+
+    /** The key of the document the editor showed last, which Home's Tabs shows again, if it has shown one. */
+    var lastEditor: String? by mutableStateOf(screens.filterIsInstance<Screen.Editor>().lastOrNull()?.key ?: lastEditor)
+        private set
+
+    /** Notes the editor in [shown], if one is, as the one shown last. */
+    private fun noted(shown: Collection<Screen>) {
+        shown.filterIsInstance<Screen.Editor>().lastOrNull()?.let { lastEditor = it.key }
+    }
 
     val current: Screen get() = screens.last()
 
@@ -71,6 +87,7 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
     fun open(screen: Screen) {
         require(screen != Screen.Home) { "Home is always open, at the bottom" }
         screens += screen
+        noted(listOf(screen))
     }
 
     /**
@@ -86,6 +103,7 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
         if (current != from) return
         require(Screen.Home !in opened) { "Home is always open, at the bottom" }
         screens.addAll(opened)
+        noted(opened)
     }
 
     /** Closes the screen showing, unless it is Home, where Back leaves the app instead. */
@@ -103,6 +121,7 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
         requireHomeAtBottom(stack)
         screens.clear()
         screens.addAll(stack)
+        noted(stack)
     }
 
     /** Closes every screen above the lowest [count], in a single frame. */
@@ -136,6 +155,7 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
     /** Has each editor of the document whose key was [from] show it under [to], the key it has been moved to. */
     fun rekey(from: String, to: String) {
         for (i in screens.indices) if (screens[i] == Screen.Editor(from)) screens[i] = Screen.Editor(to)
+        if (lastEditor == from) lastEditor = to
     }
 
     /** Closes the editors of documents that are no longer open, as after the process has been restarted. */
