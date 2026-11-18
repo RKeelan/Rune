@@ -655,14 +655,14 @@ private fun BarMenu(
                     onCheckEdits()
                 }
             }
-            // The file items follow the editing ones. Open and New are never disabled: they leave this document open, as Back does.
-            MenuItem("Open", "menu-open") {
-                open = false
-                onOpen()
-            }
+            // The file items follow the editing ones. New and Open are never disabled: they leave this document open, as Back does.
             MenuItem("New", "menu-new") {
                 open = false
                 onNew()
+            }
+            MenuItem("Open", "menu-open") {
+                open = false
+                onOpen()
             }
             // Only for a file in OneDrive, and disabled while saving or reloading, as Reload is.
             if (canRename != null) {
