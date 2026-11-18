@@ -120,9 +120,6 @@ class Closing(private val documents: Documents) {
     fun remove(recent: RecentFile) {
         val recents = documents.recents
         finish()
-        // A document with a tab, as one whose close the finish above handed back to an open still under way, keeps the recent
-        // file its name, and for a file in OneDrive its IDs, come from.
-        if (documents.tabs.any { it.key == recent.key }) return
         val index = recents.files.indexOfFirst { it.key == recent.key }
         if (index < 0) return
         recents.forget(recent.key)
@@ -234,7 +231,8 @@ fun HomeRoute(
         onToggleFiles = { preferences.recentFilesShown = !preferences.recentFilesShown },
         onToggleFolders = { preferences.recentFoldersShown = !preferences.recentFoldersShown },
         // Not until the documents an earlier process had open are listed, since until then a recent file may be one whose restored
-        // document is still to be listed, and takes its name and its IDs in OneDrive from the recent file.
+        // document is still to be listed, and, should the record of the tabs be missing, takes its name and its IDs in OneDrive from
+        // the recent file. Once listed, a tab keeps its file's identity itself.
         recentsRemovable = documents.listedRestored,
         onRemoveRecent = closing::remove,
         onRemoveFolder = closing::remove,

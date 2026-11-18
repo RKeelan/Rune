@@ -100,6 +100,8 @@ fun RuneScreens(
         if (activity?.isChangingConfigurations != true) closing.finish()
     }
     UndoOffers(documents, closing)
+    // So that the record of the tabs keeps the one the editor showed last.
+    SideEffect { navigation.lastEditor?.let { documents.shown = it } }
     // Outside the editor's screen, which is made afresh for each tab, so that the tabs keep their scroll as the shown one changes.
     val tabStrip = rememberLazyListState()
     // Why the tab last tapped could not be opened, or that its open was cancelled, which the editor says until another tab shows.
@@ -141,7 +143,8 @@ fun RuneScreens(
                 onTabs = {
                     // The tab the editor showed last, if it is still open, or else the first; one not yet opened again opens.
                     val tabs = documents.tabs
-                    val tab = tabs.firstOrNull { it.key == navigation.lastEditor } ?: tabs.firstOrNull()
+                    val last = navigation.lastEditor ?: documents.shown
+                    val tab = tabs.firstOrNull { it.key == last } ?: tabs.firstOrNull()
                     when (tab) {
                         null -> Unit
                         is OpenDocument -> navigation.showEditor(Screen.Editor(tab.key), from = screen)

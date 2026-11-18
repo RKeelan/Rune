@@ -12,6 +12,7 @@ import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.PathFile
 import com.rkeelan.rune.documents.Recents
+import com.rkeelan.rune.documents.TabsRecord
 import com.rkeelan.rune.onedrive.OneDriveAccount
 import org.junit.rules.ExternalResource
 import org.robolectric.RuntimeEnvironment
@@ -161,12 +162,14 @@ fun testPreferences(dir: File, applyTheme: (Theme) -> Unit = {}) = Preferences(F
 
 /**
  * Documents whose files are in [dir], opened, copied, and saved on the calling thread, with what the main thread runs left to the
- * test. Files up to [copyLimit] bytes are copied on opening.
+ * test. Files up to [copyLimit] bytes are copied on opening. With [recordTabs], the tabs are kept in `tabs.json` in [dir], as the
+ * app keeps them.
  */
-fun testDocuments(dir: File, copyLimit: Long = DocumentHost.DEFAULT_COPY_LIMIT): Documents {
+fun testDocuments(dir: File, copyLimit: Long = DocumentHost.DEFAULT_COPY_LIMIT, recordTabs: Boolean = false): Documents {
     val host = DocumentHost(Handler(Looper.getMainLooper()), File(dir, "private"), InlineExecutor()) { InlineExecutor() }
     host.copyLimit = copyLimit
-    return Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()))
+    val record = if (recordTabs) TabsRecord(File(dir, "tabs.json"), InlineExecutor()) else null
+    return Documents(host, Recents(File(dir, "recents.json"), InlineExecutor()), record)
 }
 
 /**

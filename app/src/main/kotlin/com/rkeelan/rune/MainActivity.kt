@@ -72,7 +72,8 @@ class MainActivity : ComponentActivity() {
         val followed = saved?.map { if (it is Screen.Editor) Screen.Editor(documents.currentKey(it.key)) else it }
         val recreated = followed?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         val savingAs = savedInstanceState?.getSerializable(SAVING_AS, Picker.SavingAs::class.java)
-        val lastEditor = savedInstanceState?.getString(LAST_EDITOR)?.let(documents::currentKey)
+        // As the activity saved it, or else as the documents know it: from this process, or from the record an earlier one left.
+        val lastEditor = (savedInstanceState?.getString(LAST_EDITOR) ?: documents.shown)?.let(documents::currentKey)
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home), lastEditor)
         followMoves = navigation::rekey
         documents.onKeyMoved = followMoves
@@ -183,7 +184,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun fileFor(key: String): DocumentFile {
         val documents = app.documents
-        return documents.recoveredFile(key) ?: DocumentFile.of(applicationContext, key, documents.recents.files.firstOrNull { it.key == key })
+        return documents.recoveredFile(key) ?: DocumentFile.of(applicationContext, key, documents.identityOf(key))
     }
 
     /**

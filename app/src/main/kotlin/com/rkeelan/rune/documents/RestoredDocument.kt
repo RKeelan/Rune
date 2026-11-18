@@ -38,19 +38,29 @@ sealed interface ListedDocument {
 }
 
 /**
- * A document an earlier process had open, whose journal holds its edits and undo history. Home lists it among the open documents
- * until it is opened, which replays the journal, or closed, which deletes the journal. It holds no file, so nothing asks its
- * provider anything until it is opened, and opening it opens the file only if the journal needs it: a journal that records a copy
- * of the file or a save replays from Rune's own files.
+ * A document an earlier process had open, with a tab, until it is opened, or closed. One [journalled] has a journal that holds its
+ * edits and undo history, which opening it replays and closing it deletes; one that is not was never edited, and opening it opens
+ * its file afresh. It holds no file, so nothing asks its provider anything until it is opened, and opening it opens the file only if
+ * there is no journal or the journal needs it: a journal that records a copy of the file or a save replays from Rune's own files.
+ * [identity] is its file as its tab or the recent files last knew it, which opening it reaches it by.
  */
 @Stable
-class RestoredDocument internal constructor(override val key: String, name: String, override val location: String) : ListedDocument {
+class RestoredDocument internal constructor(
+    override val key: String,
+    name: String,
+    override val location: String,
+    internal val identity: RecentFile? = null,
+    internal val journalled: Boolean = true,
+) : ListedDocument {
     /** The name the recent files remember, or one Rune has renamed the file to since. */
     override var name by mutableStateOf(name)
         internal set
 
-    /** Assumed until the journal has been read, so that Home never says a document has no unsaved edits when it has. */
-    override var dirty by mutableStateOf(true)
+    /**
+     * Assumed for one with a journal until the journal has been read, so that Home never says a document has no unsaved edits when it
+     * has.
+     */
+    override var dirty by mutableStateOf(journalled)
         internal set
 
     /** Never, since it holds no file. */

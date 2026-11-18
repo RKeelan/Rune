@@ -15,6 +15,7 @@ import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OneDriveFile
 import com.rkeelan.rune.documents.RecentFile
 import com.rkeelan.rune.documents.Recents
+import com.rkeelan.rune.documents.TabsRecord
 import com.rkeelan.rune.editor.EditorFaces
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
@@ -80,7 +81,8 @@ class RuneApplication : Application() {
         val opened = AtomicInteger()
         val opens = Executors.newCachedThreadPool { Thread(it, "open-${opened.incrementAndGet()}").apply { isDaemon = true } }
         host = DocumentHost(Handler(Looper.getMainLooper()), privateDir, opens) { name -> singleThread("file-$name") }
-        documents = Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")))
+        documents =
+            Documents(host, Recents(File(filesDir, "recents.json"), singleThread("recents")), TabsRecord(File(filesDir, "tabs.json"), singleThread("tabs")))
         closing = Closing(documents)
         val uiModes = getSystemService(UiModeManager::class.java)
         preferences = Preferences(File(filesDir, "preferences.json"), singleThread("preferences")) { theme ->

@@ -301,7 +301,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `removing a recent file whose document has a tab again leaves it among the recent files`() {
+    fun `removing a recent file whose document has a tab leaves the tab knowing its file`() {
         val log = openFile(documents, dir, "Log.md")
         compose.runOnUiThread {
             closing.close(log)
@@ -309,8 +309,9 @@ class ScreensTest {
             documents.open(PathFile(File(dir, "Log.md"))) {}
             closing.remove(documents.recents.files.single())
         }
-        assertTrue(documents.recents.files.any { it.key == log.key })
-        assertNull(closing.removed)
+        assertTrue(documents.recents.files.none { it.key == log.key })
+        assertSame(log, documents.find(log.key))
+        assertEquals("Log.md", documents.identityOf(log.key)?.name)
     }
 
     @Test
