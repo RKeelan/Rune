@@ -840,7 +840,7 @@ class PickerTest {
     }
 
     @Test
-    fun `New in the editor's menu opens the picker over the editor, and Create opens the new file over it, so that Back returns`() {
+    fun `New in the editor's menu opens the picker over the editor, and Create opens the new file as another tab`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
@@ -870,17 +870,14 @@ class PickerTest {
         compose.onNodeWithTag("menu-new").performClick()
         compose.waitForIdle()
         create("Plan.md")
-        waitUntil("the new file to open") { navigation.stack.size == 3 }
+        waitUntil("the new file to open") { navigation.current != first && navigation.current is Screen.Editor }
         val plan = documents.open.single { it.name == "Plan.md" }
-        assertEquals(listOf(Screen.Home, first, Screen.Editor(plan.key)), navigation.stack)
+        assertEquals(listOf(Screen.Home, Screen.Editor(plan.key)), navigation.stack)
+        assertEquals("the new file's tab follows the others", listOf(ideas, plan), documents.tabs.toList())
         title("Plan.md")
         assertTrue("Plan.md" in fake.childNames(notes))
-
-        back()
-        assertEquals(listOf(Screen.Home, first), navigation.stack)
-        title("ideas.md")
         assertTrue(ideas.dirty)
-        assertTrue(ideas in documents.open)
+
         back()
         assertEquals(listOf(Screen.Home), navigation.stack)
     }

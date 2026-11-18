@@ -289,7 +289,8 @@ class OpenDocumentTest {
         documents.open(PathFile(file)) {}
         io.runAll()
         main.idle()
-        assertEquals(listOf(other.path, file.path), documents.open.map { it.key })
+        assertEquals(listOf(file.path, other.path), documents.open.map { it.key })
+        assertEquals("each is a tab, in the order asked for", listOf(file.path, other.path), documents.tabs.map { it.key })
     }
 
     @Test

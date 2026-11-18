@@ -35,9 +35,11 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -254,20 +256,22 @@ private fun OnCloth(content: @Composable () -> Unit) {
 
 /**
  * The top of a screen: cloth, with its edge and fillet along its bottom, at least [TOP_HEIGHT] high below the status bar, which the
- * cloth runs behind. What it says is in cream, and what is pressed on it sinks.
+ * cloth runs behind, and [below], if given, under it, on the same cloth and above the edge, as the editor's tabs are. What it says is
+ * in cream, and what is pressed on it sinks.
  */
 @Composable
-internal fun ClothTop(content: @Composable RowScope.() -> Unit) {
-    Row(
+internal fun ClothTop(below: (@Composable () -> Unit)? = null, content: @Composable RowScope.() -> Unit) {
+    Column(
         Modifier
             .fillMaxWidth()
             .cloth()
             .barEdge(LocalRuneColours.current.gilt, top = false)
-            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
-            .heightIn(min = TOP_HEIGHT),
-        verticalAlignment = Alignment.CenterVertically,
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)),
     ) {
-        OnCloth { content() }
+        Row(Modifier.fillMaxWidth().heightIn(min = TOP_HEIGHT), verticalAlignment = Alignment.CenterVertically) {
+            OnCloth { content() }
+        }
+        if (below != null) OnCloth(below)
     }
 }
 
@@ -474,6 +478,8 @@ internal fun Menu(
                     .border(1.dp, colours.outlineVariant, shape)
                     .widthIn(min = 112.dp, max = 280.dp)
                     .width(IntrinsicSize.Max)
+                    // A menu taller than the window, as the editor's list of tabs can be, scrolls.
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 8.dp),
                 content = content,
             )

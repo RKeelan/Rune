@@ -178,14 +178,17 @@ class ReloadTest {
     @Test
     fun `reloading a changed file without edits opens the new version in place, with nothing kept`() {
         val documents = testDocuments(dir)
+        val before = open(documents, PathFile(File(dir, "before.md").apply { writeText("before\n") }))
         val document = open(documents, PathFile(notes))
+        val after = open(documents, PathFile(File(dir, "after.md").apply { writeText("after\n") }))
         notes.writeText("changed elsewhere\n")
 
         documents.reload(document)
         main.idle()
         val reloaded = documents.find(notes.path)!!
         assertNotSame(document, reloaded)
-        assertEquals(listOf(reloaded), documents.open.toList())
+        assertEquals(listOf(before, reloaded, after), documents.open.toList())
+        assertEquals("the new version takes the old one's tab", listOf(before, reloaded, after), documents.tabs.toList())
         assertEquals("changed elsewhere\n", text(reloaded))
         assertFalse(reloaded.dirty)
         assertEquals("Reloaded notes.md", reloaded.notice)

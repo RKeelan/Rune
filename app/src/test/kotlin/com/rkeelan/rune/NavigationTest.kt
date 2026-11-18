@@ -105,7 +105,7 @@ class NavigationTest {
     }
 
     @Test
-    fun `a file opened in the picker shows over the screen the picker was shown over, Home or an editor, in its place`() {
+    fun `a file opened in the picker shows as a tab of the one editor, over Home, in the picker's place`() {
         val root = Screen.Folder(listOf(FolderStep.ROOT))
         val plan = Screen.Editor("onedrive:d!2")
         navigation.open(listOf(Screen.Picker, root), from = Screen.Home)
@@ -114,9 +114,10 @@ class NavigationTest {
 
         navigation.open(listOf(Screen.Picker, root), from = log)
         navigation.showOverPicker(plan)
-        assertEquals(listOf(Screen.Home, log, plan), navigation.stack)
+        assertEquals("the editor shows the new tab in place of the one the picker was shown over", listOf(Screen.Home, plan), navigation.stack)
         navigation.back()
-        assertEquals(listOf(Screen.Home, log), navigation.stack)
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        navigation.showEditor(log, from = Screen.Home)
 
         navigation.open(listOf(Screen.Picker, root), from = log)
         navigation.showOverPicker(log)
@@ -126,6 +127,19 @@ class NavigationTest {
         assertEquals(log, navigation.closePicker())
         assertEquals(listOf(Screen.Home, log), navigation.stack)
         assertEquals("with no picker open, nothing closes", log, navigation.closePicker())
+    }
+
+    @Test
+    fun `showing a tab replaces the editor shown, only if the screen it was asked from is still on top`() {
+        val other = Screen.Editor("content://docs/Other.md")
+        navigation.showEditor(log, from = Screen.Home)
+        navigation.showEditor(other, from = log)
+        assertEquals(listOf(Screen.Home, other), navigation.stack)
+        navigation.showEditor(log, from = Screen.Home)
+        assertEquals("asked from a screen no longer on top", listOf(Screen.Home, other), navigation.stack)
+        navigation.open(Screen.Picker)
+        navigation.showEditor(log)
+        assertEquals("asked from no screen, it shows whatever is on top", listOf(Screen.Home, log), navigation.stack)
     }
 
     @Test

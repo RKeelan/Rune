@@ -175,6 +175,13 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * A row in the picker has a 24 dp icon in `onSurfaceVariant`, then the name over a detail of up to two lines. A recent folder's row on Home is drawn the same way, with a folder icon for a folder in OneDrive and a phone for one on the phone, and a detail of one line.
 * Rows have no dividers. A pressed row, and a row being opened or listed, is drawn on `shade`.
 
+### Tabs
+
+* The editor's tabs are a row 48 dp high under its title, on the same cloth, above the cloth's edge. The tab shown is paper: from 8 dp below the top of the row to the page, with corners of 3 dp at its top and a 1 dp border in `onSurfaceVariant` along its top and sides, and no edge between it and the page. Its name is in `onSurface`, its mark in `primary`, and its × in `onSurfaceVariant`, or `outline` while disabled. Every other tab is cloth, with its name, mark, and × stamped in `gilt`, its × `burnished` while disabled, and a 1 dp hairline of `gilt` at 32%, 16 dp high, between two such tabs.
+* A tab has, from its start, 8 dp in, a mark 14 dp wide whether or not there is one: a dot 7 dp across for unsaved edits, a diamond 6 dp across drawn in a 1.5 dp line for edits to check, or a 14 dp hourglass while the document opens or reloads. Then the name, in `bodyMedium`, at most 136 dp wide and cut short with an ellipsis, in italic for a document not yet opened again after Android killed Rune; then an 18 dp ×, centred in the tab's face, in a target 48 dp square, the full height of the row.
+* A tab whose document is being saved has a 3 dp line along its top, 11 dp below the top of the row and 10 dp in from each side: on cloth, `burnished` filled with `gilt` as far as the save has come; on the tab shown, `outlineVariant` filled with `primary`.
+* After the tabs, a 24 dp square with corners of 3 dp, in a 1.5 dp line of `gilt`, holds their count in `labelMedium` with lining figures, in a 48 dp target. Its menu is a menu as any is, its rows 48 dp high: the mark in `primary`, the name in `bodyLarge`, and the state in `bodySmall` italic `primary` after it. The tab shown is drawn on `shade`.
+
 ### Section labels
 
 * Home's section labels, Open, Recent files, and Recent folders, are in `labelSmall` and `primary`.
@@ -205,7 +212,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Snackbar
 
-* The snackbar is `inverseSurface`, with a shadow, 8 dp above the bottom bar and 12 dp in from each side. Its message is in `bodyMedium` and `inverseOnSurface`, and its action a text button in `inversePrimary`, unstamped, which sinks when pressed as a button on the cloth does.
+* The snackbar is `inverseSurface`, with a shadow, 8 dp above the bottom bar and 12 dp in from each side. In the editor it lies over the foot of the text, which keeps its size. Its message is in `bodyMedium` and `inverseOnSurface`, and its action a text button in `inversePrimary`, unstamped, which sinks when pressed as a button on the cloth does.
 
 ### Swiped row
 

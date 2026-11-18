@@ -37,7 +37,8 @@ sealed interface OpenAt {
 }
 
 /**
- * The documents open, most recently opened first, and the files opened before ([recents]). Opening reads the file's first screen
+ * The documents open, in no order that means anything, the editor's [tabs], which order them, and the files opened before
+ * ([recents]). Opening reads the file's first screen
  * before the document is listed, so that the editor shows text in its first frame, and restores the unsaved edits an earlier
  * process kept for the file in its journal. The documents an earlier process had open with a journal are listed as [restored]
  * from the start, and each is opened only when asked for. Journals that could not be replayed are listed as [kept], and each
@@ -65,6 +66,16 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     val restored = mutableStateListOf<RestoredDocument>()
 
     /**
+     * The tabs of the editor, in their order: each document in [open] and in [restored], one tab each. A document opened is added at
+     * the end, and one put back, as Undo puts back one closed, returns to the place it had. Opening a restored document, reloading a
+     * document, and moving it to another key put the new document in the old one's place.
+     */
+    val tabs = mutableStateListOf<ListedDocument>()
+
+    /** Where each document taken off [tabs] by [close] was, for [undoClose] and [finishClose] to put it back there. */
+    private val tabPlaces = HashMap<ListedDocument, Int>()
+
+    /**
      * The journals that could not be replayed, newest first, each set aside where nothing deletes it but [finishClose]. Home lists
      * them after [restored]. Each opens as its [RecoveredFile], whose document is in [open] while it is open.
      */
@@ -72,6 +83,10 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     /** When the oldest open still waited for was asked for, in [SystemClock.elapsedRealtime] milliseconds, or null if none is. */
     var openingSince: Long? by mutableStateOf(null)
+        private set
+
+    /** The keys of the files whose opens are still waited for, as a restored document's tab shows while it opens. */
+    var openingKeys: Set<String> by mutableStateOf(emptySet())
         private set
 
     /**
@@ -200,6 +215,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             val file = recent[journal.key]?.let(recents.files::get)
             RestoredDocument(journal.key, file?.name ?: DocumentFile.nameOf(journal.key), file?.location.orEmpty())
         }
+        restored.filterTo(tabs) { it !in tabs }
         found.kept.mapTo(kept) { journal ->
             val file = recent[journal.key]?.let(recents.files::get)
             KeptJournal(journal.directory, file?.name ?: DocumentFile.nameOf(journal.key), journal.recovered)
@@ -224,7 +240,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         reclaim(file.key)
         closing.firstOrNull { it.key == file.key }?.let { document ->
             closing.remove(document)
-            open.add(0, document)
+            open.add(document)
+            putBackTab(document)
             if (!host.isPrivate(document.key)) recents.opened(document.file)
         }
         find(file.key)?.let { document ->
@@ -251,7 +268,8 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     private fun reclaim(key: String) {
         closingRestored.firstOrNull { it.key == key }?.let { document ->
             closingRestored.remove(document)
-            restored.add(0, document)
+            restored.add(document)
+            putBackTab(document)
         }
         closingKept.firstOrNull { it.key == key }?.let { journal ->
             closingKept.remove(journal)
@@ -371,10 +389,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             }
             opening.remove(file.key)
             openingChanged()
-            open.add(0, document)
+            open.add(document)
             // One closed since this open was asked for, while Undo is still offered, would otherwise have its journal deleted
             // under the document.
             reclaim(file.key)
+            // In its restored document's place among the tabs, if it had one, or else at the end.
+            replaceTab(restored.firstOrNull { it.key == file.key }, document)
             restored.removeAll { it.key == file.key }
             // Text recovered from a kept journal is reached through the journal, not among the recent files.
             if (!host.isPrivate(file.key)) recents.opened(file)
@@ -400,7 +420,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         runeLog("could not open ${file.key} after ${attempt.waitedMillis()} ms, since its journal was set aside in ${e.directory}: ${e.message}")
         host.main.post {
             restored.removeAll { it.key == file.key }
+            tabs.removeAll { it is RestoredDocument && it.key == file.key }
             // One closed since the open was asked for has no journal left to delete, or to bring back with Undo.
+            closingRestored.filter { it.key == file.key }.forEach { tabPlaces.remove(it) }
             closingRestored.removeAll { it.key == file.key }
             kept.add(0, KeptJournal(e.directory, file.name))
             if (opening[file.key] !== attempt) return@post
@@ -439,6 +461,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
 
     private fun openingChanged() {
         openingSince = opening.values.minOfOrNull { it.requested }?.let { it / 1_000_000 }
+        openingKeys = opening.keys.toSet()
     }
 
     /** Makes [work] the last on [key]'s journal directory, and drops it once done, unless later work has followed it. */
@@ -472,6 +495,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 if (index >= 0) {
                     open.removeAt(index)
                     closing.add(document)
+                    takeTab(document)
                 }
                 index
             }
@@ -481,6 +505,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 if (index >= 0) {
                     restored.removeAt(index)
                     closingRestored.add(document)
+                    takeTab(document)
                 }
                 index
             }
@@ -491,7 +516,12 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 if (index >= 0) {
                     kept.removeAt(index)
                     closingKept.add(document)
-                    document.document?.let { if (open.remove(it)) closing.add(it) }
+                    document.document?.let {
+                        if (open.remove(it)) {
+                            closing.add(it)
+                            takeTab(it)
+                        }
+                    }
                 }
                 index
             }
@@ -502,13 +532,19 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
     fun undoClose(document: ListedDocument, index: Int) {
         when (document) {
             // A document whose close was refused, as one being moved is, was never taken off the list.
-            is OpenDocument -> if (closing.remove(document) && document !in open) open.add(index.coerceIn(0, open.size), document)
+            is OpenDocument -> if (closing.remove(document) && document !in open) {
+                open.add(index.coerceIn(0, open.size), document)
+                putBackTab(document)
+            }
 
-            is RestoredDocument -> if (closingRestored.remove(document)) restored.add(index.coerceIn(0, restored.size), document)
+            is RestoredDocument -> if (closingRestored.remove(document)) {
+                restored.add(index.coerceIn(0, restored.size), document)
+                putBackTab(document)
+            }
 
             is KeptJournal -> if (closingKept.remove(document)) {
                 kept.add(index.coerceIn(0, kept.size), document)
-                document.document?.let { if (closing.remove(it)) open.add(0, it) }
+                document.document?.let { if (closing.remove(it)) putBack(it) }
             }
         }
     }
@@ -534,9 +570,10 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 if (!closing.remove(document) || document in open) return
                 if (document.isSaving || document.isReloading) {
                     runeLog("${document.name} was not closed, since it is saving or reloading")
-                    open.add(0, document)
+                    putBack(document)
                     return
                 }
+                tabPlaces.remove(document)
                 runeLog("closed ${document.name}")
                 // The row of the kept journal whose recovered text it showed, if it did, no longer reads it, and the text's own
                 // edits go with their journal.
@@ -554,6 +591,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 // the open takes it off as it lists its document, or leaves it, with its journal, if it fails.
                 if (document.key in opening) return reclaim(document.key)
                 if (!closingRestored.remove(document)) return
+                tabPlaces.remove(document)
                 runeLog("closed ${document.name}, restored and never opened")
                 val key = document.key
                 val after = journalWork[key] ?: cleaned
@@ -569,12 +607,13 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 if (document.isSaving) {
                     runeLog("the journal of ${document.name} kept in ${document.directory.name} was not discarded, since its text is saving")
                     kept.add(0, document)
-                    document.document?.let { if (closing.remove(it)) open.add(0, it) }
+                    document.document?.let { if (closing.remove(it)) putBack(it) }
                     return
                 }
                 runeLog("discarded the journal of ${document.name} kept in ${document.directory.name}")
                 val key = document.key
                 val recovered = document.document?.takeIf { closing.remove(it) }
+                recovered?.let { tabPlaces.remove(it) }
                 document.document = null
                 val after = recovered?.release() ?: journalWork[key] ?: cleaned
                 val deleted =
@@ -922,6 +961,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
             return
         }
         open[index] = fresh
+        replaceTab(document, fresh)
         // Text recovered from a kept journal is listed as the journal, whose row reads the document open on the text.
         keptFor(fresh.key)?.let { if (it.document === document) it.document = fresh }
         kept?.let { this.kept.add(0, KeptJournal(it, fresh.name)) }
@@ -954,6 +994,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         reloads.remove(document.key)
         runeLog("could not reload ${document.key} after it was closed: $e")
         open.remove(document)
+        tabs.remove(document)
         kept?.let { this.kept.add(0, KeptJournal(it, document.name)) }
         forgetRecovered(document)
         val why = document.file.failureMessage(e) ?: e.message ?: e::class.java.simpleName
@@ -1193,6 +1234,7 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         }
         fresh.takeOver(document, at, restamped)
         open[index] = fresh
+        replaceTab(document, fresh)
         // Text recovered from a kept journal is listed as the journal, whose row reads the document open on the text. Saved as a
         // new file, the document has left the text, and taken the journal of its edits with it.
         keptFor(from)?.let { journal ->
@@ -1248,6 +1290,9 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
         moves.remove(document.key)
         moves.remove(attempt.to.key)
         open.remove(document)
+        // Its tab goes to the restored document of its journal, if that is listed in its place.
+        val tab = tabs.indexOf(document)
+        tabs.remove(document)
         forgetRecovered(document)
         val name = if (key == document.key) document.name else attempt.to.name
         if (key != document.key) rekeyed(document.key, attempt.to, attempt.savingAs)
@@ -1256,15 +1301,46 @@ class Documents(private val host: DocumentHost, val recents: Recents) {
                 kept.add(0, KeptJournal(e.directory, name))
                 e.message.orEmpty()
             } else {
-                if (restoredFor(key) ==
-                    null
-                ) {
-                    restored.add(0, RestoredDocument(key, name, if (key == attempt.to.key) attempt.to.location else document.location))
+                if (restoredFor(key) == null) {
+                    val listed = RestoredDocument(key, name, if (key == attempt.to.key) attempt.to.location else document.location)
+                    restored.add(0, listed)
+                    tabs.add(if (tab < 0) tabs.size else tab.coerceAtMost(tabs.size), listed)
                 }
                 "Couldn't move ${document.name}: ${e.message ?: e::class.java.simpleName}. $EDITS_KEPT"
             }
         error = why
         attempt.onFailed(why)
+    }
+
+    /** Takes [document] off [tabs], remembering its place there for [putBackTab]. */
+    private fun takeTab(document: ListedDocument) {
+        val index = tabs.indexOf(document)
+        if (index < 0) return
+        tabs.removeAt(index)
+        tabPlaces[document] = index
+    }
+
+    /** Puts [document] back among [tabs] where [takeTab] found it, or at the end if it never had a place, unless it is there already. */
+    private fun putBackTab(document: ListedDocument) {
+        val place = tabPlaces.remove(document)
+        if (document in tabs) return
+        tabs.add(place?.coerceIn(0, tabs.size) ?: tabs.size, document)
+    }
+
+    /** Puts [document], an open document closed with [close], back among the open documents and in its place among [tabs]. */
+    private fun putBack(document: OpenDocument) {
+        if (document !in open) open.add(document)
+        putBackTab(document)
+    }
+
+    /** Puts [new] in [old]'s place among [tabs], or at the end if [old] is not among them. */
+    private fun replaceTab(old: ListedDocument?, new: ListedDocument) {
+        if (new in tabs) {
+            old?.let(tabs::remove)
+            return
+        }
+        val index = old?.let(tabs::indexOf) ?: -1
+        if (index >= 0) tabs[index] = new else tabs.add(new)
     }
 
     /** Checks each open document's file for changes made elsewhere, as on returning to the foreground. */

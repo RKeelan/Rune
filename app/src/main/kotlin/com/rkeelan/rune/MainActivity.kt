@@ -94,6 +94,10 @@ class MainActivity : ComponentActivity() {
                     opening = interactions.startPending("open-file")
                     open(fileFor(key), OpenAt.Start, from = Screen.Home)
                 },
+                reopenTab = { key, from, failed ->
+                    opening = interactions.startPending("open-file")
+                    open(fileFor(key), OpenAt.Start, from, failed)
+                },
                 createEditor = { context ->
                     EditorView(context, app.editorFaces(EDITOR_TEXT_SP * context.resources.configuration.fontScale)).apply {
                         id = R.id.editor
@@ -182,8 +186,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Opens a file from the system's pickers, keeping access to it so that it reopens from Home after a restart. The picker closes,
-     * and the file's editor shows over the screen it was shown over, Home or the editor New was chosen in; Home shows how long the
-     * file takes to open.
+     * and the file opens as a tab of the editor; the screen the picker was shown over, Home or the editor, shows how long it takes.
      */
     private fun openPicked(uri: Uri) {
         keepAccess(uri)
@@ -221,17 +224,18 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Opens [file] at [at], and shows its editor once its first page is in: over [from], the screen it was opened from, if that is
-     * still on top, or with [from] null, as the only screen above Home, so that Back goes Home.
+     * Opens [file] at [at], and once its first page is in shows it as a tab of the editor, the only screen above Home, so that Back
+     * goes Home: if [from], the screen it was opened from, is still on top, or whatever is on top if [from] is null. Why it could not
+     * be opened goes to [failed], if given, and otherwise Home says it.
      */
-    private fun open(file: DocumentFile, at: OpenAt, from: Screen?) {
-        app.documents.open(file, at) { document ->
+    private fun open(file: DocumentFile, at: OpenAt, from: Screen?, failed: ((String) -> Unit)? = null) {
+        app.documents.open(file, at, onFailed = failed) { document ->
             val editor = Screen.Editor(document.key)
-            if (from != null) {
-                if (from != editor) navigation.open(editor, from)
-            } else {
-                navigation.reset(listOf(Screen.Home, editor))
+            // Another tab's text leaves the screen, as when a restored tab finishes opening.
+            if (navigation.current is Screen.Editor && navigation.current != editor && (from == null || navigation.current == from)) {
+                leaveText(window.decorView)
             }
+            navigation.showEditor(editor, from)
             opening?.shown()
             opening = null
         }

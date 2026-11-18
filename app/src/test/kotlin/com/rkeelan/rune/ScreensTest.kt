@@ -158,7 +158,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `Home lists the documents an earlier process had open after those opened since, and tapping one opens its file`() {
+    fun `Home lists the documents open in the order of their tabs, an earlier process's first, and tapping a restored one opens its file`() {
         documents = restoring("notes.md")
         closing = Closing(documents)
         openFile(documents, dir, "Log.md")
@@ -166,12 +166,12 @@ class ScreensTest {
 
         val rows = compose.onAllNodesWithTag("document")
         rows.assertCountEquals(2)
-        rows[0].assertTextContains("Log.md", substring = true)
-        rows[1].assertTextContains("notes.md", substring = true)
-        rows[1].assertTextContains("Unsaved edits", substring = true)
+        rows[0].assertTextContains("notes.md", substring = true)
+        rows[0].assertTextContains("Unsaved edits", substring = true)
+        rows[1].assertTextContains("Log.md", substring = true)
         compose.onAllNodesWithTag("recent").assertCountEquals(0)
 
-        rows[1].performClick()
+        rows[0].performClick()
         assertEquals(listOf(File(dir, "notes.md").path), opened)
     }
 
@@ -308,7 +308,7 @@ class ScreensTest {
         val log = openFile(documents, dir, "Log.md")
         openFile(documents, dir, "Notes.md")
         show()
-        compose.onAllNodesWithTag("document")[0].performTouchInput { swipeLeft() }
+        compose.onAllNodesWithTag("document")[1].performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
         compose.waitForIdle()
@@ -473,6 +473,8 @@ class ScreensTest {
         compose.onNodeWithTag("menu-close").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("snackbar").assertTextEquals("Closed Log.md and discarded its edits")
+        assertEquals("the next tab shows", Screen.Editor(notes.key), navigation.current)
+        back()
 
         compose.onNodeWithTag("document").performTouchInput { swipeLeft() }
         compose.waitForIdle()

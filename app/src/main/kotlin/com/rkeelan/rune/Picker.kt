@@ -148,15 +148,15 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     fun refreshOf(folder: FolderStep): Refresh? = refreshes[folder.key]
 
     /**
-     * Shows the picker over Home, which is on top: at the last folder entered, with the folders on the way to it behind it, or else at
-     * its top level.
+     * Shows the picker over [from], Home or an editor, if it is still on top: at the last folder entered, with the folders on the way
+     * to it behind it, or else at its top level. A file opened from it opens as a tab of the editor.
      */
-    fun open() = show(Screen.Home, forNew = false)
+    fun open(from: Screen = Screen.Home) = show(from, forNew = false)
 
     /**
      * Shows the picker over [from], Home or an editor, if it is still on top, to make a new file: at the last folder entered, as
      * [open] does, with the field that names it open if Rune is signed in, or else at its top level, titled New file. The file made
-     * opens over [from], so that Back from its editor returns there.
+     * opens as a tab of the editor.
      */
     fun new(from: Screen = Screen.Home) = show(from, forNew = true)
 
@@ -279,8 +279,9 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     }
 
     /**
-     * Opens [item], a file tapped in [screen], and once its first page has been read, shows its editor in the picker's place, so that
-     * Back returns to the screen the picker was shown over. A file that cannot be opened says why under the title, and its folder is listed again, in case it is gone.
+     * Opens [item], a file tapped in [screen], and once its first page has been read, shows it as a tab of the editor in the picker's
+     * place, so that Back goes Home. A file that cannot be opened says why under the title, and its folder is listed again, in case it
+     * is gone.
      */
     fun tapFile(screen: Screen.Folder, item: ListedItem) {
         current()

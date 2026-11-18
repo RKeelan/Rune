@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -45,9 +46,15 @@ import java.text.NumberFormat
 /**
  * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
  * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
- * screen shows [document] in. Close in the bar's menu calls [onClose], except while the document is saving or reloading. New in the
- * bar's menu calls [onNew], which leaves the document open with its edits, as Back does. Save as in the bar's menu calls
- * [onSaveAs], while the document can be saved as a new file ([OpenDocument.canSaveAs]).
+ * screen shows [document] in. [tabs], under the name, are the editor's tabs. Close in the bar's menu calls [onClose], except while the
+ * document is saving or reloading. Open and New in the bar's menu call [onOpen] and [onNew], which leave the document open with its
+ * edits, as Back does. Save as in the bar's menu calls [onSaveAs], while the document can be saved as a new file
+ * ([OpenDocument.canSaveAs]).
+ *
+ * While another tab's file opens, as one not yet opened again since Android killed Rune does when tapped, the line under the name
+ * says "Opening…", and once it has waited [opening] a second or more the bar says how long, with Cancel, which calls
+ * [onCancelOpening]. [notice], if given, takes the line under the name, as for why such a file could not be opened. [snackbar], if
+ * given, lies over the foot of the text, saying what was closed, with Undo, which calls [onUndo].
  *
  * Reload in the bar's menu calls [onReload]. In the bar that asks about a change to the file, Resolve calls [onResolve], for a
  * document that can put its edits back on the new version ([OpenDocument.canResolve]), and is disabled for any other; Save as calls
@@ -77,6 +84,7 @@ fun EditorScreen(
     onReleased: (EditorView) -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit = {},
+    onOpen: () -> Unit = {},
     onNew: () -> Unit = {},
     onSaveAs: () -> Unit = {},
     onReload: (Long?) -> Unit = {},
@@ -86,8 +94,15 @@ fun EditorScreen(
     onRename: ((String, (Renamer.Outcome) -> Unit) -> Unit)? = null,
     onSaveIn: ((String, (Recreator.Outcome) -> Unit) -> Unit)? = null,
     saveInFolder: () -> String? = { null },
+    tabs: (@Composable () -> Unit)? = null,
+    opening: Long? = null,
+    onCancelOpening: () -> Unit = {},
+    notice: String? = null,
+    snackbar: String? = null,
+    onUndo: () -> Unit = {},
 ) {
     val interactions = LocalInteractions.current
+    val host = LocalView.current
     var editor by remember { mutableStateOf<EditorView?>(null) }
     // Whether the changes to a document whose edits were put back on a changed file are being stepped through, and which. A
     // reload's new version starts afresh.
@@ -184,22 +199,33 @@ fun EditorScreen(
     NavigationHandle(overCloth = true)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets(typing = true))) {
         // Back, by the gesture or the arrow, closes the field that renames the file before it leaves the editor.
-        ScreenTop(document.name, subtitle = editorStatus(document), onBack = { if (renaming) stopRenaming() else onBack() })
-        AndroidView(
-            factory = { context -> createEditor(context).also { editor = it } },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            onRelease = { view ->
-                view.context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
-                view.show(null)
-                onReleased(view)
-            },
-            update = { view ->
-                view.setColours(editorColours)
-                // Before the document is shown, so that it is laid out once, at the gutter's width.
-                view.lineNumbers = lineNumbers
-                view.show(document)
-            },
-        )
+        val subtitle =
+            when {
+                opening != null && opening < OFFER_CANCEL_MILLIS -> "Opening…"
+                notice != null -> notice
+                else -> editorStatus(document)
+            }
+        ScreenTop(document.name, subtitle = subtitle, onBack = { if (renaming) stopRenaming() else onBack() }, below = tabs)
+        // The snackbar lies over the foot of the text, so that the text keeps its size while it shows.
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                factory = { context -> createEditor(context).also { editor = it } },
+                modifier = Modifier.fillMaxSize(),
+                onRelease = { view ->
+                    // Through the screen's own view, since this one has left the window by now, and has no token.
+                    view.context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(host.windowToken, 0)
+                    view.show(null)
+                    onReleased(view)
+                },
+                update = { view ->
+                    view.setColours(editorColours)
+                    // Before the document is shown, so that it is laid out once, at the gutter's width.
+                    view.lineNumbers = lineNumbers
+                    view.show(document)
+                },
+            )
+            if (snackbar != null) Box(Modifier.align(Alignment.BottomCenter)) { UndoSnackbar(snackbar, onUndo, undoTag = "snackbar-undo") }
+        }
         val save = document.saveState
         // A save shows its progress, with Cancel, only once it has taken a second, as a slow open does on Home, and so does a reload.
         val waited = waitedFor((save as? SaveState.Saving)?.since)
@@ -208,6 +234,8 @@ fun EditorScreen(
         val reloading = document.isReloading
         ClothBar(EDITOR_BAR_HEIGHT) {
             when {
+                opening != null && opening >= OFFER_CANCEL_MILLIS -> OpeningBar(opening, onCancel = onCancelOpening)
+
                 reloading && document.canCancelReload && reloadWaited != null && reloadWaited >= OFFER_CANCEL_MILLIS -> ReloadingBar(
                     reloadWaited,
                     onCancel = onCancelReload,
@@ -342,6 +370,7 @@ fun EditorScreen(
                             onGoToEnd = { editor?.goToEnd() },
                             canCheckEdits = false,
                             onCheckEdits = {},
+                            onOpen = onOpen,
                             onNew = onNew,
                             canRename = if (onRename != null) false else null,
                             onRename = {},
@@ -394,6 +423,7 @@ fun EditorScreen(
                         renameRefused = false
                         renaming = true
                     },
+                    onOpen = onOpen,
                     onNew = onNew,
                     canSaveAs = document.canSaveAs,
                     onSaveAs = onSaveAs,
@@ -514,7 +544,7 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
  * closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always
  * disabled. Tab types a tab, which Gboard has no key for; it and Paste are enabled while [canInsert] is.
  * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file,
- * New, Rename unless [canRename] is null, as it is for a file not in OneDrive, Save as, Reload, and Close, last; Rename, Save as,
+ * Open, New, Rename unless [canRename] is null, as it is for a file not in OneDrive, Save as, Reload, and Close, last; Rename, Save as,
  * Reload, and Close are disabled while the document is saving or reloading.
  */
 @Composable
@@ -534,6 +564,7 @@ fun EditorBar(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
+    onOpen: () -> Unit = {},
     onNew: () -> Unit = {},
     canRename: Boolean? = null,
     onRename: () -> Unit = {},
@@ -563,6 +594,7 @@ fun EditorBar(
             onGoToEnd,
             canCheckEdits,
             onCheckEdits,
+            onOpen,
             onNew,
             canRename,
             onRename,
@@ -588,6 +620,7 @@ private fun BarMenu(
     onGoToEnd: () -> Unit,
     canCheckEdits: Boolean,
     onCheckEdits: () -> Unit,
+    onOpen: () -> Unit,
     onNew: () -> Unit,
     canRename: Boolean?,
     onRename: () -> Unit,
@@ -622,7 +655,11 @@ private fun BarMenu(
                     onCheckEdits()
                 }
             }
-            // The file items follow the editing ones. New is never disabled: it leaves this document open, as Back does.
+            // The file items follow the editing ones. Open and New are never disabled: they leave this document open, as Back does.
+            MenuItem("Open", "menu-open") {
+                open = false
+                onOpen()
+            }
             MenuItem("New", "menu-new") {
                 open = false
                 onNew()
@@ -773,6 +810,15 @@ internal fun DeletedBar(folderName: String?, onCancel: () -> Unit, onSaveIn: (()
 
 /** The most characters of a folder's name that Save in shows. */
 private const val FOLDER_NAME_SHOWN = 14
+
+/** In place of the bar while another tab's file has taken more than a second to open: how long, and Cancel. */
+@Composable
+internal fun OpeningBar(waited: Long, onCancel: () -> Unit) {
+    Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarText("Opening… ${formatWait(waited)}", Modifier.weight(1f).testTag("opening"))
+        BarTextButton("Cancel", onCancel, Modifier.padding(start = 8.dp).focusProperties { canFocus = false }.testTag("cancel-opening"))
+    }
+}
 
 /** In place of the bar while a reload has waited on the file's provider for more than a second: how long, and Cancel. */
 @Composable

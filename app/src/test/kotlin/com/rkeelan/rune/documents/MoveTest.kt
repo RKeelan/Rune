@@ -128,6 +128,7 @@ class MoveTest {
         documents.onKeyMoved = navigation::rekey
         val recentKeys = documents.recents.files.map { it.key }
         val index = documents.open.indexOf(document)
+        val tab = documents.tabs.indexOf(document)
 
         val moved = move(documents, document, NeverOpened(renamed))
         assertNotSame(document, moved)
@@ -136,6 +137,8 @@ class MoveTest {
         assertSame(moved, documents.find(renamed.path))
         assertNull(documents.find(notes.path))
         assertEquals("it keeps its place among the open documents", index, documents.open.indexOf(moved))
+        assertEquals("and among the tabs", tab, documents.tabs.indexOf(moved))
+        assertEquals(3, documents.tabs.size)
         assertEquals(place, moved.position)
         assertTrue(moved.dirty)
         assertFalse(moved.isReloading)

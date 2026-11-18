@@ -10,10 +10,13 @@ import java.io.Serializable
  * returns to the one before. Screens are serializable, so the screens open survive the activity being recreated.
  */
 sealed interface Screen : Serializable {
-    /** Open documents above recent files, and Open and New. Always at the bottom of the stack. */
+    /** Open documents above recent files and folders, and Open and New. Always at the bottom of the stack. */
     data object Home : Screen
 
-    /** The open document whose key ([com.rkeelan.rune.documents.DocumentFile.key]) is [key]. */
+    /**
+     * The editor, showing the tab of the open document whose key ([com.rkeelan.rune.documents.DocumentFile.key]) is [key]. The stack
+     * holds at most one, just above Home, so that Back from it always goes Home.
+     */
     data class Editor(val key: String) : Screen
 
     data object Settings : Screen
@@ -119,12 +122,16 @@ class Navigation(screens: List<Screen> = listOf(Screen.Home)) {
     }
 
     /**
-     * Closes the picker's screens and shows [editor] over the screen the picker was shown over, in a single frame, so that Back
-     * returns there: Home, or the editor New was chosen in. An editor shown already stays as it is.
+     * Shows [editor], the editor on the tab of the document it names, as the only screen above Home, in a single frame, in place of
+     * any editor and of the picker, so that Back goes Home: if [from] is still on top, or whatever is on top if [from] is null.
      */
-    fun showOverPicker(editor: Screen.Editor) {
-        if (closePicker() != editor) open(editor)
+    fun showEditor(editor: Screen.Editor, from: Screen? = null) {
+        if (from != null && current != from) return
+        if (stack != listOf(Screen.Home, editor)) reset(listOf(Screen.Home, editor))
     }
+
+    /** Closes the picker's screens and shows [editor] in their place, and in place of the editor the picker was shown over, if any. */
+    fun showOverPicker(editor: Screen.Editor) = showEditor(editor)
 
     /** Has each editor of the document whose key was [from] show it under [to], the key it has been moved to. */
     fun rekey(from: String, to: String) {

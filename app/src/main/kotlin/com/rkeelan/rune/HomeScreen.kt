@@ -71,7 +71,7 @@ import kotlinx.coroutines.delay
 internal const val UNDO_MILLIS = 4_000L
 
 /**
- * The document closed last, by a swipe on Home or by Close in its editor's menu, which Undo can bring back until the offer expires,
+ * The document closed last, by a swipe on Home, by its tab's ×, or by Close in the editor's menu, which Undo can bring back until the offer expires,
  * another is closed, a recent file or folder is removed, or Rune leaves the screen. Only then is its file closed and its journal and
  * private copies deleted. Or else the recent file or folder swiped off Home last, which Undo puts back on the same terms. One offer
  * stands at a time, as the snackbar shows one. It outlives the activity, as [Documents] does, so that an activity made again for a
@@ -136,13 +136,25 @@ class Closing(private val documents: Documents) {
         removed = Removal.Folder(folder, index)
     }
 
-    /** Takes back what was offered: brings back the document closed, or puts back the recent file or folder removed. */
-    fun undo() {
+    /**
+     * Takes back what was offered: brings back the document closed, which it returns, or puts back the recent file or folder
+     * removed.
+     */
+    fun undo(): ListedDocument? {
         removed?.undo(documents.recents)
         removed = null
+        val undone = closed?.document
         closed?.let { documents.undoClose(it.document, it.index) }
         closed = null
+        return undone
     }
+
+    /**
+     * What the snackbar says while Undo is offered: what was removed, or what was closed, unless that document has since been opened
+     * again, which made the offer moot.
+     */
+    val message: String?
+        get() = removed?.message ?: closed?.takeIf { documents.isClosing(it.document) }?.let(::closedMessage)
 
     /** Closes the document for good, unless it has been brought back, and ends any offer to put back what was removed. */
     fun finish() {
@@ -179,26 +191,11 @@ fun HomeRoute(
     onNew: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    // An offer to undo closing a document that has since been opened again is moot.
-    val offer = closing.closed?.takeIf { documents.isClosing(it.document) }
-    if (offer != null) {
-        LaunchedEffect(offer) {
-            delay(UNDO_MILLIS)
-            closing.expire(offer)
-        }
-    }
-    val removed = closing.removed
-    if (removed != null) {
-        LaunchedEffect(removed) {
-            delay(UNDO_MILLIS)
-            closing.expire(removed)
-        }
-    }
-    // Those this process opened, most recent first, then those an earlier process had open, then the journals that could not be
-    // replayed. The text recovered from a kept journal is listed as the journal, whose key its document has while it is open.
+    // The documents in the order of their tabs, then the journals that could not be replayed. The text recovered from a kept
+    // journal is listed as the journal, whose key its document has while it is open.
     val kept = documents.kept.toList()
     val keptKeys = kept.mapTo(HashSet()) { it.key }
-    val open: List<ListedDocument> = documents.open.filter { it.key !in keptKeys } + documents.restored.toList() + kept
+    val open: List<ListedDocument> = documents.tabs.filter { it.key !in keptKeys } + kept
     val openKeys = open.mapTo(HashSet()) { it.key }
     // A document not swiped away because it is saving, which the line under the title explains until the save ends, or until
     // something newer is said there.
@@ -221,7 +218,7 @@ fun HomeRoute(
         foldersShown = preferences.recentFoldersShown,
         status = status,
         opening = if (cancellable) "Opening… ${formatWait(waited)}" else null,
-        snackbar = removed?.message ?: offer?.let(::closedMessage),
+        snackbar = closing.message,
         onOpenDocument = { document ->
             when (document) {
                 is OpenDocument -> onOpenDocument(document)
@@ -240,13 +237,35 @@ fun HomeRoute(
         onRemoveFolder = closing::remove,
         onClose = closing::close,
         onCloseRefused = { refused = it },
-        onUndo = closing::undo,
+        onUndo = { closing.undo() },
         onOpen = onOpen,
         onNew = onNew,
         onCancelOpening = documents::cancelOpening,
         onSettings = onSettings,
         onUpdate = LocalInstallUpdate.current,
     )
+}
+
+/**
+ * Ends each offer [closing] makes once it has been shown for [UNDO_MILLIS], on whichever screen shows it, Home or the editor. An offer
+ * to undo closing a document that has since been opened again is moot, and is left to end with the next.
+ */
+@Composable
+internal fun UndoOffers(documents: Documents, closing: Closing) {
+    val offer = closing.closed?.takeIf { documents.isClosing(it.document) }
+    if (offer != null) {
+        LaunchedEffect(offer) {
+            delay(UNDO_MILLIS)
+            closing.expire(offer)
+        }
+    }
+    val removed = closing.removed
+    if (removed != null) {
+        LaunchedEffect(removed) {
+            delay(UNDO_MILLIS)
+            closing.expire(removed)
+        }
+    }
 }
 
 /**
@@ -418,9 +437,12 @@ fun HomeScreen(
     }
 }
 
-/** The snackbar that says a document was closed, as [message] does, and offers to undo it: 8 dp above the bar, with a shadow. */
+/**
+ * The snackbar that says what was closed or removed, as [message] does, and offers to undo it with an action tagged [undoTag]: 8 dp
+ * above the bar, with a shadow.
+ */
 @Composable
-private fun UndoSnackbar(message: String, onUndo: () -> Unit) {
+internal fun UndoSnackbar(message: String, onUndo: () -> Unit, undoTag: String = "undo") {
     val colours = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.extraSmall
     Row(
@@ -442,7 +464,7 @@ private fun UndoSnackbar(message: String, onUndo: () -> Unit) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        BarTextButton("Undo", onUndo, Modifier.testTag("undo"), colour = colours.inversePrimary, stamped = false)
+        BarTextButton("Undo", onUndo, Modifier.testTag(undoTag), colour = colours.inversePrimary, stamped = false)
     }
 }
 
