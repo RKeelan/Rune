@@ -64,7 +64,7 @@ class AppUpdates(
     }
 
     private fun startFlow(info: AppUpdateInfo) {
-        // Play's update is started over the activity, so only while it is in front of the maintainer. Its result is not needed: a cancelled
+        // Play's update is started over the activity, so only while it is in front of the user. Its result is not needed: a cancelled
         // update stays on offer, and one that succeeds restarts Rune.
         if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         try {

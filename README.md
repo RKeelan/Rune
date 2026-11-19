@@ -33,7 +33,7 @@ $env:ANDROID_SERIAL = "emulator-5554"
 
 ## Signing
 
-Release builds are signed with one stable key, so that each installs over the last without losing Rune's data. The key lives in a keystore kept in 1Password, attached to the Secure Note "Rune" in the Private vault. Gradle reads the keystore's location and passwords from the first of these that exists:
+Release builds are signed with one stable key, so that each installs over the last without losing Rune's data. The key lives in a keystore, with a copy kept in 1Password. Gradle reads the keystore's location and passwords from the first of these that exists:
 
 * `keystore.properties` at the repository's root, which Git ignores. It serves that one checkout.
 * `~/.android/rune-keystore.properties`, which every checkout and worktree on the PC shares, so a worktree signs with the release key without anything copied into it.
@@ -43,7 +43,7 @@ Without either, release builds are signed with the debug key, which is how CI bu
 The keystore and its properties file are kept in `~/.android`, outside any checkout. To create the keystore once, with the JDK's `keytool`:
 
 ```powershell
-& "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -v -keystore $HOME\.android\rune-release.jks -alias rune -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=RKeelan"
+& "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -v -keystore $HOME\.android\rune-release.jks -alias rune -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=<name>"
 ```
 
 Then write `~/.android/rune-keystore.properties`. A PKCS12 keystore, keytool's default, uses its password for the key too. `storeFile` is absolute, with forward slashes, since a backslash is an escape in a properties file:
@@ -55,7 +55,7 @@ keyAlias=rune
 keyPassword=<the keystore's password>
 ```
 
-A relative `storeFile` is relative to the repository's root. On another PC, download the keystore from the 1Password item into `~/.android` and write the properties file again.
+A relative `storeFile` is relative to the repository's root. On another PC, download the keystore from 1Password into `~/.android` and write the properties file again.
 
 Android refuses to install a build over one signed with a different key. A device holding such a build must have it uninstalled first, which deletes Rune's unsaved edits, open and recent files, settings, and folder permissions.
 
@@ -65,7 +65,7 @@ The phone gets Rune's prod flavour from Google Play's internal testing track, wh
 
 Rune's version is Major.Minor.Revision, set as `rune.version` in `version.properties` at the repository's root. Settings shows it. It is kept out of `gradle.properties`, which keys CI's Gradle cache, so that a new version neither invalidates the cache nor runs CI on `main` to save a new one. The version code is major × 1,000,000 + minor × 1,000 + revision, so a newer version always has the greater code; the build refuses a minor or revision above 999.
 
-To publish, run `./scripts/publish.ps1` from a clean working tree on the publishing PC, where only Markdown files at the root (such as `TODO.md`) and `.claude/` may be untracked. It builds the prod flavour's release App Bundle, which is signed with the release key and carries R8's mapping file, and uploads it through the [Gradle Play Publisher](https://github.com/Triple-T/gradle-play-publisher) plugin's `:app:publishProdReleaseBundle` task, as a completed release on the internal track. The dev flavour is never published: the build disables publishing for it, and Play knows only `com.rkeelan.rune`. Measurements use the dev flavour, so no build that is measured reaches Play.
+To publish, run `./scripts/publish.ps1` on the publishing PC, from a clean working tree where only Markdown files at the root (such as `TODO.md`) and `.claude/` may be untracked. It builds the prod flavour's release App Bundle, which is signed with the release key and carries R8's mapping file, and uploads it through the [Gradle Play Publisher](https://github.com/Triple-T/gradle-play-publisher) plugin's `:app:publishProdReleaseBundle` task, as a completed release on the internal track. The dev flavour is never published: the build disables publishing for it, and Play knows only `com.rkeelan.rune`. Measurements use the dev flavour, so no build that is measured reaches Play.
 
 Play accepts each version code only once, so each upload needs a greater `rune.version` than the last. The script tags each version it publishes `play/<version>`, and refuses, before building anything, a `rune.version` that is not above every such tag. It also refuses uncommitted changes and any other untracked file, so each tag names the commit uploaded, and a missing release key's properties file (see Signing), without which the bundle would be signed with the debug key. Should a version reach Play without its tag, Play refuses the upload, and the plugin fails with "Version code is too low or has already been used".
 
@@ -78,7 +78,7 @@ The script uploads as a Google Cloud service account, whose JSON key is attached
 * `%LOCALAPPDATA%\RunePublish\play-service-account.dpapi`, a copy of the key encrypted with Windows DPAPI. The script decrypts it into the variable for the Gradle run alone and clears the variable afterwards.
 * 1Password: the script runs Gradle under `op run` with the variable set to `op://Private/Google Play Publisher/play-service-account/json`, so 1Password asks for approval and hands the key to Gradle alone.
 
-The DPAPI copy exists so that the script can publish while the maintainer is away from the publishing PC, with nobody there to approve a 1Password prompt. DPAPI ties the encryption to the maintainer's Windows account on the publishing PC, so only processes running as that account on that PC can decrypt the file. To create the file, or refresh it after the key changes in 1Password, run `./scripts/publish.ps1 -SaveCredentials`. It fetches the key through `op run` once, checks that its `client_email` is a service account's address, saves the encrypted copy, and publishes nothing.
+The DPAPI copy exists so that the script can publish while the maintainer is away from the publishing PC, with nobody there to approve a 1Password prompt. DPAPI ties the encryption to the Windows account that saved the copy, on the PC where it was saved, so only processes running as that account on that PC can decrypt the file. To create the file, or refresh it after the key changes in 1Password, run `./scripts/publish.ps1 -SaveCredentials`. It fetches the key through `op run` once, checks that its `client_email` is a service account's address, saves the encrypted copy, and publishes nothing.
 
 The script never writes the decrypted key to disk or prints it, and Gradle runs without a daemon, so the key does not outlive the build. Building and `./gradlew check` need neither the key nor the keystore.
 
@@ -87,7 +87,7 @@ The script never writes the decrypted key to disk or prints it, and Gradle runs 
 This is done once, in Play Console, in Google Cloud, and on the publishing PC.
 
 * In [Play Console](https://play.google.com/console), choose Create app. Name it Rune, make it an app rather than a game and free, and accept the declarations. Once a bundle has been uploaded, the package name, `com.rkeelan.rune`, cannot change.
-* Under Test and release > Testing > Internal testing, on the Testers tab, select the email list holding the maintainer's Google account, creating it if it does not exist, and save.
+* Under Test and release > Testing > Internal testing, on the Testers tab, select the email list holding the testers' Google accounts, creating it if it does not exist, and save.
 * Before uploading any bundle, make Rune's release key the app signing key. Play Console generates a key of its own when the app is created, and App signing shows it in use; a release signed with it would not install over a copy installed with adb. Under Test and release > App integrity, on the App signing tab, choose Change key, then "Export and upload a key from Java keystore". Download `pepk.jar` and the encryption public key it offers into `~\Downloads`, then run PEPK with JDK 17, since a newer JDK fails with "NoSuchAlgorithmException: RSA/NONE/OAEPWithSHA1AndMGF1Padding". Gradle's toolchain JDK 17 is under `~/.gradle/jdks`. The keystore's password is `storePassword` in `~/.android/rune-keystore.properties`, and the key's password defaults to it:
 
   ```powershell
