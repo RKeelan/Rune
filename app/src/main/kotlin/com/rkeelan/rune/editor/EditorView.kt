@@ -73,7 +73,9 @@ import java.time.Clock
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.withSign
 
 private const val NEWLINE = '\n'.code.toByte()
 
@@ -312,6 +314,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private var scrolledSinceAsked = 0
     private val scroller = OverScroller(context)
     private var flingY = 0
+
+    // A drag scrolls by whole pixels and carries the fraction of a pixel left over to its next move, so that the text keeps up with
+    // the finger. Its first move scrolls by the distance past the touch slop, so the text does not jump when it starts.
+    private var dragRemainder = 0f
+    private var dragStarted = false
 
     private var open: OpenDocument? = null
     private val document: Document? get() = open?.document
@@ -891,7 +898,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         reading(Unit) { fill() }
         dropHidden()
         afterLayout()
-        if (anchor == before) scroller.forceFinished(true)
+        // A step that moves nothing has met the start or end of the document, which ends a fling.
+        if (dy != 0 && anchor == before) scroller.forceFinished(true)
     }
 
     /** Shows the part of the document at [fraction] of the way through by bytes, as dragging the scrollbar's thumb does. */
@@ -2068,19 +2076,25 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDown(e: MotionEvent): Boolean {
                     scroller.forceFinished(true)
+                    dragRemainder = 0f
+                    dragStarted = false
                     return true
                 }
 
                 override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
                     taps.cancel()
-                    scrollByPixels(distanceY.toInt())
+                    // The detector's first scroll of a drag spans the whole touch slop.
+                    val slop = if (dragStarted) 0f else min(abs(distanceY), touchSlop).withSign(distanceY)
+                    dragStarted = true
+                    dragRemainder += distanceY - slop
+                    val step = dragRemainder.toInt()
+                    dragRemainder -= step
+                    if (step != 0) scrollByPixels(step)
                     return true
                 }
 
                 override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                    flingY = 0
-                    scroller.fling(0, 0, 0, -velocityY.toInt(), 0, 0, Int.MIN_VALUE / 2, Int.MAX_VALUE / 2)
-                    postInvalidateOnAnimation()
+                    fling(-velocityY.toInt())
                     return true
                 }
 
@@ -2707,6 +2721,13 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             return true
         }
         return gestures.onTouchEvent(event)
+    }
+
+    /** Scrolls the text on at [velocity] pixels a second, positive towards the end, slowing until it stops. */
+    internal fun fling(velocity: Int) {
+        flingY = 0
+        scroller.fling(0, 0, 0, velocity, 0, 0, Int.MIN_VALUE / 2, Int.MAX_VALUE / 2)
+        postInvalidateOnAnimation()
     }
 
     override fun computeScroll() {

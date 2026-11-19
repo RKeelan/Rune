@@ -1,11 +1,15 @@
 package com.rkeelan.rune.editor
 
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import com.rkeelan.rune.documents.SaveState
 import com.rkeelan.rune.openFile
 import com.rkeelan.rune.testDocuments
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -15,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowLooper
+import java.time.Duration
 
 /** The editor view's scroll position, kept as an anchor of block, row, and pixel, and its jumps by byte position. */
 @RunWith(RobolectricTestRunner::class)
@@ -60,6 +65,57 @@ class EditorViewTest {
         val (view, _) = editor()
         view.scrollByPixels(-500)
         assertEquals(ScrollAnchor(0), view.position().anchor)
+    }
+
+    /** Drags a finger up from [y] by each of [steps] in turn, 8 ms apart, and lifts it after a pause, so that it does not fling. */
+    private fun dragUp(view: EditorView, y: Float, steps: List<Float>) {
+        val down = SystemClock.uptimeMillis()
+        var time = down
+        var at = y
+        fun send(action: Int) {
+            val event = MotionEvent.obtain(down, time, action, 500f, at, 0)
+            view.onTouchEvent(event)
+            event.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN)
+        for (step in steps) {
+            time += 8
+            at -= step
+            send(MotionEvent.ACTION_MOVE)
+        }
+        time += 500
+        send(MotionEvent.ACTION_MOVE)
+        send(MotionEvent.ACTION_UP)
+    }
+
+    @Test
+    fun `a drag moves the text as far as the finger moves past the touch slop, fractions of a pixel included`() {
+        val (view, _) = editor()
+        val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+        dragUp(view, 1_000f, listOf(slop + 2f) + List(20) { 1.5f })
+        val (scrolled, _) = editor()
+        scrolled.scrollByPixels(32)
+        assertEquals(scrolled.position().anchor, view.position().anchor)
+    }
+
+    @Test
+    fun `a fling goes on through a frame in which it does not move, and stops at the start of the document`() {
+        val (view, _) = editor()
+        view.scrollByPixels(600)
+        view.fling(-5_000)
+        assertTrue("flinging", view.flinging)
+        // The clock stands still, so the scroller has not moved since the fling began.
+        view.computeScroll()
+        view.computeScroll()
+        assertTrue("still flinging", view.flinging)
+        repeat(1_000) {
+            if (view.flinging) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                view.computeScroll()
+            }
+        }
+        assertEquals(ScrollAnchor(0), view.position().anchor)
+        assertFalse("the fling stopped at the start", view.flinging)
     }
 
     @Test
