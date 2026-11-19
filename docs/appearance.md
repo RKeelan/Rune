@@ -160,7 +160,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Buttons
 
 * A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Tabs, Create, New file here, the picker's Sign in, the Cancel beside a slow open, and Home's Update are tooled buttons. Home's bar holds three, Open, New, and Tabs, sharing its width.
-* A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in and Sign out are cloth buttons.
+* A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in, Sign out, and Check are cloth buttons.
 * A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. The editor's Cancel, Save as, Reload, Resolve, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`. A text button that cannot be used now, as Resolve can be, keeps its place, its label stamped in `burnished`.
 * Pressed, a button sinks. Disabled, its label and border are stamped in `burnished`, and it keeps its place.
 

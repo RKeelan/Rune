@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 },
                 editorReleased = { view -> if (app.editor === view) app.editor = null },
                 signIn = { app.oneDrive.signIn(this) },
+                checkForUpdates = { updates.checkNow() },
             )
         setContent(parent = window.decorView.createLifecycleAwareWindowRecomposer(NoMotion, lifecycle)) {
             RuneTheme {

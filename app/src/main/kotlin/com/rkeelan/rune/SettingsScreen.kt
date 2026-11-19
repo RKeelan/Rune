@@ -22,11 +22,11 @@ import androidx.compose.ui.unit.dp
 import com.rkeelan.rune.onedrive.OneDriveAccount
 
 /**
- * Settings, which Home's overflow menu opens: which build this is, whether the editor numbers lines, Rune's theme, and the sign-in to
- * OneDrive.
+ * Settings, which Home's overflow menu opens: which build this is, whether the editor numbers lines, Rune's theme, Updates, whose
+ * Check calls [onCheckForUpdates], and the sign-in to OneDrive.
  */
 @Composable
-fun SettingsScreen(oneDrive: OneDriveAccount, preferences: Preferences, onSignIn: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(oneDrive: OneDriveAccount, preferences: Preferences, onSignIn: () -> Unit, onBack: () -> Unit, onCheckForUpdates: () -> Unit = {}) {
     // Settings has no bar at the bottom, so the paper runs behind the navigation handle.
     NavigationHandle(overCloth = false)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets()).navigationBarsPadding()) {
@@ -35,7 +35,21 @@ fun SettingsScreen(oneDrive: OneDriveAccount, preferences: Preferences, onSignIn
         ScreenTop("Settings", subtitle = "Rune ${BuildConfig.VERSION_NAME}$flavour", onBack = onBack)
         LineNumbersRow(preferences)
         ThemeRow(preferences)
+        UpdatesRow(onCheckForUpdates)
+        // Last, since it keeps a line below it for why a sign-in failed, which would otherwise leave a gap above the next row.
         OneDriveRow(oneDrive, onSignIn)
+    }
+}
+
+/**
+ * Updates, with Check, which calls [onCheck]. Play can be hours behind a release in saying so, so Check is there for when Home has
+ * no Update and a newer version should exist (see [AppUpdates.checkNow]).
+ */
+@Composable
+private fun UpdatesRow(onCheck: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Updates", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        ClothButton("Check", onCheck, Modifier.testTag("check-for-updates"))
     }
 }
 

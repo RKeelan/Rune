@@ -75,6 +75,8 @@ class ScreenActions(
     val editorReleased: (EditorView) -> Unit = {},
     /** Opens Microsoft's sign-in page over the activity (see [OneDriveAccount.signIn]). */
     val signIn: () -> Unit = {},
+    /** Asks Play for a newer version, and starts it or opens Rune's page in the Play Store (see [AppUpdates.checkNow]). */
+    val checkForUpdates: () -> Unit = {},
 )
 
 /**
@@ -263,7 +265,14 @@ fun RuneScreens(
             }
         }
 
-        Screen.Settings -> SettingsScreen(oneDrive, preferences, onSignIn = actions.signIn, onBack = { navigation.back(from = screen) })
+        Screen.Settings ->
+            SettingsScreen(
+                oneDrive,
+                preferences,
+                onSignIn = actions.signIn,
+                onCheckForUpdates = actions.checkForUpdates,
+                onBack = { navigation.back(from = screen) },
+            )
 
         Screen.Picker -> PickerScreen(
             picker,

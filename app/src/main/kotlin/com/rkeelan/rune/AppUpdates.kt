@@ -1,11 +1,14 @@
 package com.rkeelan.rune
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import com.google.android.play.core.appupdate.AppUpdateInfo
 import com.google.android.play.core.appupdate.AppUpdateManager
@@ -26,6 +29,10 @@ val LocalInstallUpdate = compositionLocalOf<(() -> Unit)?> { null }
  *
  * A copy installed any other way, as with adb, and the dev flavour, which Play does not know, never ask Play, and so are never
  * offered an update. Failures are logged and otherwise ignored.
+ *
+ * Play answers from what the Play Store app last learned, which can lag a release by hours, so asking again soon after gets the same
+ * answer. [checkNow], which Settings' Check calls, therefore opens Rune's page in the Play Store whenever Play offers
+ * nothing: visiting the page refreshes what the Play Store app knows, and offers the update there.
  */
 class AppUpdates(
     private val activity: ComponentActivity,
@@ -40,14 +47,32 @@ class AppUpdates(
         private set
 
     /** Asks Play whether it has a newer version, unless a request is already under way. Main thread only. */
-    fun check() = ask(starting = { it == UpdateAction.Resume })
+    fun check() {
+        if (!fromPlay || asking) return
+        ask { info, action -> if (info != null && action == UpdateAction.Resume) startFlow(info) }
+    }
 
     // Each AppUpdateInfo starts at most one update, so a tap asks Play again for a fresh one.
-    private val start: () -> Unit = { ask(starting = { it != UpdateAction.None }) }
+    private val start: () -> Unit = {
+        if (fromPlay && !asking) ask { info, action -> if (info != null && action != UpdateAction.None) startFlow(info) }
+    }
 
-    /** Asks Play about an update, offers it if there is one, and starts it if [starting] says to. */
-    private fun ask(starting: (UpdateAction) -> Boolean) {
-        if (!fromPlay || asking) return
+    /**
+     * Asks Play, even while [check]'s request is under way, and then does what [checkStep] says: starts the update Play has, as
+     * [install] does, or opens Rune's page in the Play Store. Main thread only.
+     */
+    fun checkNow() {
+        if (!fromPlay) return openStorePage(activity, PLAY_ID)
+        ask { info, action ->
+            if (info != null && checkStep(action) == CheckStep.Update) startFlow(info) else openStorePage(activity, PLAY_ID)
+        }
+    }
+
+    /**
+     * Asks Play about an update, offers it if there is one, and hands [then] what Play said and what to do about it, or two nulls if
+     * the request failed.
+     */
+    private fun ask(then: (AppUpdateInfo?, UpdateAction?) -> Unit) {
         asking = true
         manager.appUpdateInfo
             .addOnSuccessListener { info ->
@@ -55,11 +80,12 @@ class AppUpdates(
                 val action = updateAction(info.updateAvailability(), info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE))
                 if (action != UpdateAction.None) runeLog("update: version ${info.availableVersionCode()} $action")
                 install = if (action == UpdateAction.None) null else start
-                if (starting(action)) startFlow(info)
+                then(info, action)
             }
             .addOnFailureListener { e ->
                 asking = false
                 runeLog("update: asking Play failed: ${e::class.simpleName}: ${e.message}")
+                then(null, null)
             }
     }
 
@@ -77,7 +103,7 @@ class AppUpdates(
     companion object {
         /**
          * Updates that Play's fake says are waiting, as if Play had installed this copy and had a newer version, so that the dev
-         * flavour can show Update (see [fakesUpdate]). Tapping Update starts nothing.
+         * flavour can show Update (see [fakesUpdate]). Tapping Update, or Settings' Check, starts nothing.
          */
         fun faked(activity: ComponentActivity): AppUpdates {
             val fake = FakeAppUpdateManager(activity).apply { setUpdateAvailable(BuildConfig.VERSION_CODE + 1, AppUpdateType.IMMEDIATE) }
@@ -107,6 +133,46 @@ internal fun updateAction(availability: Int, immediateAllowed: Boolean): UpdateA
     UpdateAvailability.UPDATE_AVAILABLE -> if (immediateAllowed) UpdateAction.Offer else UpdateAction.None
     else -> UpdateAction.None
 }
+
+/** What Settings' Check does once it has asked Play. */
+internal enum class CheckStep {
+    /** Start Play's update, as Home's Update does. */
+    Update,
+
+    /** Open Rune's page in the Play Store. */
+    StorePage,
+}
+
+/**
+ * What Settings' Check does given what Play said, [action], which is null if Play was not asked, because it did not install this
+ * copy, or if the request failed. An update Play offers, or has under way, is started. Anything else opens the store page, since
+ * Play's answer that it has nothing newer may be out of date.
+ */
+internal fun checkStep(action: UpdateAction?): CheckStep = when (action) {
+    UpdateAction.Offer, UpdateAction.Resume -> CheckStep.Update
+    UpdateAction.None, null -> CheckStep.StorePage
+}
+
+/** The addresses of the app [id]'s page in the Play Store app, then on Play's website, for a phone without the Play Store app. */
+internal fun storePages(id: String): List<String> = listOf("market://details?id=$id", "https://play.google.com/store/apps/details?id=$id")
+
+/** Opens the first of [storePages] that something on the phone handles. */
+internal fun openStorePage(context: Context, id: String) {
+    for (page in storePages(id)) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, page.toUri()))
+            return
+        } catch (e: ActivityNotFoundException) {
+            runeLog("update: nothing opens $page")
+        }
+    }
+}
+
+/**
+ * The id Play lists Rune under. The dev flavour's id adds `.dev` to it, which Play does not know, so Check in dev opens
+ * this page too.
+ */
+internal const val PLAY_ID = "com.rkeelan.rune"
 
 /** Whether Google Play installed this copy of the app. */
 internal fun installedByPlay(context: Context): Boolean = runCatching {

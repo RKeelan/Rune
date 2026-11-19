@@ -3,6 +3,8 @@ package com.rkeelan.rune
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
@@ -65,8 +67,27 @@ class SettingsScreenTest {
     @After
     fun tearDown() = endpoint.close()
 
+    private var checks = 0
+
     private fun show(oneDrive: OneDriveAccount, preferences: Preferences = testPreferences(dir)) {
-        compose.setContent { MaterialTheme { SettingsScreen(oneDrive, preferences, onSignIn = { signIns++ }, onBack = {}) } }
+        compose.setContent {
+            MaterialTheme { SettingsScreen(oneDrive, preferences, onSignIn = { signIns++ }, onBack = {}, onCheckForUpdates = { checks++ }) }
+        }
+    }
+
+    @Test
+    fun `Updates' Check checks, and only the button takes the tap`() {
+        show(testOneDrive(dir, endpoint.endpoints, key))
+        compose.onNodeWithText("Updates").assertHasNoClickAction()
+        compose.onNodeWithTag("check-for-updates").assertHasClickAction().performClick()
+        assertEquals(1, checks)
+    }
+
+    @Test
+    fun `Updates lies above OneDrive, so that the line kept for a failed sign-in is last`() {
+        show(testOneDrive(dir, endpoint.endpoints, key))
+        val updates = compose.onNodeWithTag("check-for-updates").getBoundsInRoot()
+        assertTrue(updates.bottom <= compose.onNodeWithTag("sign-in").getBoundsInRoot().top)
     }
 
     /** A sign-in that an earlier process kept, whose refresh token the endpoint never issued, and so refuses. */
