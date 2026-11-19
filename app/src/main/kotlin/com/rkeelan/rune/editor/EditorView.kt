@@ -952,19 +952,21 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     /**
-     * Readies the text to be laid out again at a new width, keeping the top row's first character at the top, so that the text
-     * stays where it was.
+     * Readies the text to be laid out again at a new width, keeping the top row's first character at the top, as far off the top
+     * as it was, so that the text stays where it was.
      */
     private fun rewrap() {
         val first = blocks.firstOrNull()
         if (first != null) {
-            val row = first.layout.getLineForVertical((scrollPx - first.textTop).coerceAtLeast(0))
-            val char = first.layout.getLineStart(row)
+            val layout = first.layout
+            val row = layout.getLineForVertical((scrollPx - first.textTop).coerceAtLeast(0))
+            val char = layout.getLineStart(row)
+            val pixel = (scrollPx - first.textTop - layout.getLineTop(row)).coerceIn(0, maxOf(0, layout.getLineBottom(row) - layout.getLineTop(row) - 1))
             layoutCache.evictAll()
             theirsLaidOut.clear()
             val relaid = layoutFor(first.decoded.text, first.spans)
             val newRow = relaid.getLineForOffset(char)
-            anchor = ScrollAnchor(first.start, newRow, 0)
+            anchor = ScrollAnchor(first.start, newRow, pixel)
         } else {
             layoutCache.evictAll()
             theirsLaidOut.clear()

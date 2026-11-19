@@ -277,6 +277,34 @@ class EditorGutterTest {
     }
 
     @Test
+    fun `the gutter narrowing keeps the text where it was, to the pixel`() {
+        val file = unindexed(lines)
+        val document = open(file)
+        val view = view(document)
+        assertNull(document.lineCount)
+        view.scrollByPixels(32)
+        val anchor = view.position().anchor
+        assertTrue("the top row is part way off the screen: $anchor", anchor.pixel > 0)
+
+        file.answer()
+        waitFor("the line index") { document.lineCount == 2_001L }
+        assertEquals(Gutter.digitsFor(2_001), view.gutterDigits)
+        assertEquals(anchor, view.position().anchor)
+    }
+
+    @Test
+    fun `turning line numbers off and on keeps the text where it was, to the pixel`() {
+        val view = view(indexed(lines))
+        view.scrollByPixels(32)
+        val anchor = view.position().anchor
+        assertTrue("the top row is part way off the screen: $anchor", anchor.pixel > 0)
+        view.lineNumbers = false
+        assertEquals(anchor, view.position().anchor)
+        view.lineNumbers = true
+        assertEquals(anchor, view.position().anchor)
+    }
+
+    @Test
     fun `a gutter sized by a line count known when the document is shown never narrows`() {
         val document = indexed(lines)
         val view = view(document)
