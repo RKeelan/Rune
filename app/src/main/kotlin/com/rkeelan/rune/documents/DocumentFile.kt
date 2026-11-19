@@ -291,7 +291,7 @@ class SafFile(context: Context, val uri: Uri, private val lastName: String? = nu
 }
 
 /** A folder in the phone's shared storage: its document [uri], its [name], and [path], the way to it from its volume's root. */
-data class PhoneFolder(val uri: String, val name: String, val path: String)
+data class PhoneFolder(val uri: String, val name: String, val path: String) : java.io.Serializable
 
 /** A file named by its path, which the dev flavour opens from its launch extras and debug commands. */
 class PathFile(private val file: File) : DocumentFile {

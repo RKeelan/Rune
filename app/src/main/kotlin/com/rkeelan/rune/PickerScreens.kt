@@ -71,16 +71,24 @@ import java.util.Locale
 /** What This phone's row says it does. */
 internal const val THIS_PHONE_DETAIL = "Opens Android's picker, for files on the phone and in other apps"
 
+/** What New file on this phone's row says it does. */
+internal const val NEW_ON_PHONE_DETAIL = "Makes a file with Android's picker"
+
+/** What the line under the top level's title says while it is titled Open. */
+internal const val OPEN_SUBTITLE = "Choose a file, or make one"
+
 /** What a folder screen says while Rune is not signed in and has no listing of the folder to show. */
 internal const val SIGN_IN_NOTE = "Sign in to OneDrive to see your folders and files here."
 
 /**
  * The picker's top level, which Open shows when no folder has been entered: OneDrive, with whether Rune is signed in, which
- * [onOneDrive] enters, and This phone, which [onPhone] hands off to the system's picker. Shown by New, it is titled New file,
- * and [onPhone] starts the system's create-document picker instead, as it does shown by Save as, when it is titled Save as.
+ * [onOneDrive] enters; This phone, which [onPhone] hands off to the system's picker; and New file on this phone, which
+ * [onNewOnPhone] hands off to the system's create-document picker. Both of the phone's rows say which folder they start in, if
+ * the picker has one for them ([Picker.phoneStart]). Shown by New, it is titled New file, and [onPhone] starts the system's
+ * create-document picker instead, as it does shown by Save as, when it is titled Save as; neither has New file on this phone.
  */
 @Composable
-fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Unit, onPhone: () -> Unit, onBack: () -> Unit) {
+fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Unit, onPhone: () -> Unit, onNewOnPhone: () -> Unit, onBack: () -> Unit) {
     val waited = waitedFor(picker.waiting?.since)
     val status = when {
         oneDrive.signingIn -> "Signing in…"
@@ -88,13 +96,15 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
         oneDrive.expired -> "Sign-in expired"
         else -> "Not signed in"
     }
+    val opening = picker.savingAs == null && !picker.forNew
+    val folder = picker.phoneStart?.folder?.name
     PickerLayout(
         title = when {
             picker.savingAs != null -> "Save as"
             picker.forNew -> "New file"
             else -> "Open"
         },
-        subtitle = subtitle(picker, Screen.Picker, usual = "", waited),
+        subtitle = subtitle(picker, Screen.Picker, usual = if (opening) OPEN_SUBTITLE else "", waited),
         onBack = onBack,
         picker = picker,
         waited = waited,
@@ -103,7 +113,14 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
         item(key = "onedrive") {
             PickerRow(Icons.Cloud, "OneDrive", status, "picker-onedrive", picker.waiting?.key == FolderStep.ROOT.key, onClick = onOneDrive)
         }
-        item(key = "phone") { PickerRow(Icons.Phone, "This phone", THIS_PHONE_DETAIL, "picker-phone", waiting = false, onClick = onPhone) }
+        val phoneDetail = if (folder != null && opening) "Opens Android's picker in $folder" else THIS_PHONE_DETAIL
+        item(key = "phone") { PickerRow(Icons.Phone, "This phone", phoneDetail, "picker-phone", waiting = false, onClick = onPhone) }
+        if (opening) {
+            val newDetail = if (folder != null) "Makes a file in $folder with Android's picker" else NEW_ON_PHONE_DETAIL
+            item(key = "phone-new") {
+                PickerRow(Icons.NoteAdd, "New file on this phone", newDetail, "picker-phone-new", waiting = false, onClick = onNewOnPhone)
+            }
+        }
     }
 }
 

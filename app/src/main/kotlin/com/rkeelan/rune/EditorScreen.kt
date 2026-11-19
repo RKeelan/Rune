@@ -49,8 +49,7 @@ import java.text.NumberFormat
  * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
  * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
  * screen shows [document] in. [tabs], under the name, are the editor's tabs. Close in the bar's menu calls [onClose], except while the
- * document is saving or reloading. Open and New in the bar's menu call [onOpen] and [onNew], which leave the document open with its
- * edits, as Back does. Save as in the bar's menu calls [onSaveAs], while the document can be saved as a new file
+ * document is saving or reloading. Save as in the bar's menu calls [onSaveAs], while the document can be saved as a new file
  * ([OpenDocument.canSaveAs]).
  *
  * While another tab's file opens, as one not yet opened again since Android killed Rune does when tapped, the line under the name
@@ -86,8 +85,6 @@ fun EditorScreen(
     onReleased: (EditorView) -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit = {},
-    onOpen: () -> Unit = {},
-    onNew: () -> Unit = {},
     onSaveAs: () -> Unit = {},
     onReload: (Long?) -> Unit = {},
     onReloadSettingAside: (Long?) -> Unit = {},
@@ -388,8 +385,6 @@ fun EditorScreen(
                             onWordCount = ::countWords,
                             canCheckEdits = false,
                             onCheckEdits = {},
-                            onOpen = onOpen,
-                            onNew = onNew,
                             canRename = if (onRename != null) false else null,
                             onRename = {},
                             canSaveAs = false,
@@ -442,8 +437,6 @@ fun EditorScreen(
                         renameRefused = false
                         renaming = true
                     },
-                    onOpen = onOpen,
-                    onNew = onNew,
                     canSaveAs = document.canSaveAs,
                     onSaveAs = onSaveAs,
                     canReload = !document.isSaving && !reloading && !document.overlapsOpen,
@@ -584,8 +577,6 @@ fun EditorBar(
     onWordCount: () -> Unit = {},
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
-    onOpen: () -> Unit = {},
-    onNew: () -> Unit = {},
     canRename: Boolean? = null,
     onRename: () -> Unit = {},
     canSaveAs: Boolean = false,
@@ -615,8 +606,6 @@ fun EditorBar(
             onWordCount,
             canCheckEdits,
             onCheckEdits,
-            onOpen,
-            onNew,
             canRename,
             onRename,
             canSaveAs,
@@ -642,8 +631,6 @@ private fun BarMenu(
     onWordCount: () -> Unit,
     canCheckEdits: Boolean,
     onCheckEdits: () -> Unit,
-    onOpen: () -> Unit,
-    onNew: () -> Unit,
     canRename: Boolean?,
     onRename: () -> Unit,
     canSaveAs: Boolean,
@@ -680,15 +667,6 @@ private fun BarMenu(
                     open = false
                     onCheckEdits()
                 }
-            }
-            // The file items follow the editing ones. New and Open are never disabled: they leave this document open, as Back does.
-            MenuItem("New", "menu-new") {
-                open = false
-                onNew()
-            }
-            MenuItem("Open", "menu-open") {
-                open = false
-                onOpen()
             }
             // Only for a file in OneDrive, and disabled while saving or reloading, as Reload is.
             if (canRename != null) {

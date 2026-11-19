@@ -24,7 +24,6 @@ import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.ListedDocument
 import com.rkeelan.rune.documents.OneDriveFile
 import com.rkeelan.rune.documents.OpenDocument
-import com.rkeelan.rune.documents.SafFile
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.OneDriveAccount
@@ -47,12 +46,17 @@ class ScreenActions(
     /** Starts the system's file picker, for files on the phone and in other apps, as the picker's This phone does. */
     val openOnPhone: () -> Unit,
     /**
-     * Starts the system's file picker in the folder on the phone whose document URI it is given, as a recent folder does, and as the
-     * editor's Open does for a file in that folder.
+     * Starts the system's file picker in the folder on the phone whose document URI it is given, as a recent folder does, and as This
+     * phone does for a file in that folder.
      */
     val openOnPhoneIn: (String) -> Unit = {},
     /** Starts the system's create-document picker, as This phone does in the picker that New shows. */
     val new: () -> Unit,
+    /**
+     * Starts the system's create-document picker in the folder on the phone whose document URI it is given, offering the name given
+     * with the type its extension has, as New file on this phone does for a file in that folder.
+     */
+    val newOnPhoneIn: (String, String) -> Unit = { _, _ -> },
     /** Starts the system's create-document picker with the name given, as This phone does in the picker that Save as shows. */
     val saveAsOnPhone: (String) -> Unit = {},
     /** Opens a file opened before, a recent file or a restored document, by its key, and shows it once its first page is in. */
@@ -211,12 +215,6 @@ fun RuneScreens(
                             navigation.back(from = screen)
                         },
                         onClose = { close(document) },
-                        // At the folder the file is in: on the phone, in the system's picker, and in OneDrive, in Rune's.
-                        onOpen = {
-                            val onPhone = (document.file as? SafFile)?.let { SafFile.folderOf(it.uri) }
-                            if (onPhone != null) actions.openOnPhoneIn(onPhone.uri) else picker.openBeside(screen, document)
-                        },
-                        onNew = { picker.new(from = screen) },
                         onSaveAs = { picker.saveAs(screen, document) },
                         onReload = { at -> documents.reload(document, at) },
                         onReloadSettingAside = { at -> documents.reloadSettingAside(document, at) },
@@ -231,7 +229,15 @@ fun RuneScreens(
                         onSaveIn = if (document.file is OneDriveFile) ({ name, done -> picker.recreator.saveIn(document, name, done) }) else null,
                         saveInFolder = { picker.recreator.folderOf(document)?.name },
                         tabs = {
-                            TabStrip(documents.tabs, screen.key, documents.openingKeys, tabStrip, onSelect = ::select, onClose = ::close)
+                            TabStrip(
+                                documents.tabs,
+                                screen.key,
+                                documents.openingKeys,
+                                tabStrip,
+                                onSelect = ::select,
+                                onClose = ::close,
+                                onPlus = { picker.openBeside(screen, document) },
+                            )
                         },
                         opening = opening,
                         onCancelOpening = {
@@ -265,8 +271,12 @@ fun RuneScreens(
                 when {
                     savingAs != null -> actions.saveAsOnPhone(savingAs.proposed)
                     picker.forNew -> actions.new()
-                    else -> actions.openOnPhone()
+                    else -> picker.phoneStart?.let { actions.openOnPhoneIn(it.folder.uri) } ?: actions.openOnPhone()
                 }
+            },
+            onNewOnPhone = {
+                picker.stop()
+                picker.phoneStart?.let { actions.newOnPhoneIn(it.folder.uri, it.newName) } ?: actions.new()
             },
             onBack = { picker.back(screen) },
         )

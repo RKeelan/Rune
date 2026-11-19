@@ -166,7 +166,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Stamped icon buttons
 
-* A stamped icon button is a 24 dp icon stamped in `gilt`, in a 48 dp target. Back, Home's overflow menu, the editor's bar's actions, and the previous and next arrows beside a search are stamped icon buttons.
+* A stamped icon button is a 24 dp icon stamped in `gilt`, in a 48 dp target. Back, Home's overflow menu, the editor's bar's actions, the + after its tabs, and the previous and next arrows beside a search are stamped icon buttons.
 * Pressed, it sinks within a 48 dp circle. Disabled, it is stamped in `burnished`, in its place.
 
 ### List rows
@@ -180,7 +180,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * The editor's tabs are a row 48 dp high under its title, on the same cloth, above the cloth's edge. The tab shown is paper: from 8 dp below the top of the row to the page, with corners of 3 dp at its top and a 1 dp border in `onSurfaceVariant` along its top and sides, and no edge between it and the page. Its name is in `onSurface`, its mark in `primary`, and its × in `onSurfaceVariant`, or `outline` while disabled. Every other tab is cloth, with its name, mark, and × stamped in `gilt`, its × `burnished` while disabled, and a 1 dp hairline of `gilt` at 32%, 16 dp high, between two such tabs.
 * A tab has, from its start, 8 dp in, a mark 14 dp wide whether or not there is one: a dot 7 dp across for unsaved edits, a diamond 6 dp across drawn in a 1.5 dp line for edits to check, or a 14 dp hourglass while the document opens or reloads. Then the name, in `bodyMedium`, at most 136 dp wide and cut short with an ellipsis, in italic for a document not yet opened again after Android killed Rune; then an 18 dp ×, centred in the tab's face, in a target 48 dp square, the full height of the row.
 * A tab whose document is being saved has a 3 dp line along its top, 11 dp below the top of the row and 10 dp in from each side: on cloth, `burnished` filled with `gilt` as far as the save has come; on the tab shown, `outlineVariant` filled with `primary`.
-* After the tabs, a 24 dp square with corners of 3 dp, in a 1.5 dp line of `gilt`, holds their count in `labelMedium` with lining figures, in a 48 dp target. Its menu is a menu as any is, its rows 48 dp high: the mark in `primary`, the name in `bodyLarge`, and the state in `bodySmall` italic `primary` after it. The tab shown is drawn on `shade`.
+* After the tabs, fixed at the row's end while the tabs scroll beside it, + is a stamped icon button, the 24 dp plus stamped in `gilt` in a 48 dp target.
 
 ### Section labels
 

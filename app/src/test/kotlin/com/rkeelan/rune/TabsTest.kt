@@ -12,7 +12,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -266,30 +266,31 @@ class TabsTest {
     }
 
     @Test
-    fun `the square counts the tabs, and its menu lists them all, showing the one chosen`() {
+    fun `the + after the tabs stays at the strip's end while the tabs scroll beside it`() {
         val log = openFile(documents, dir, "Log.md")
-        val names = (1..9).map { "File $it.md" }
-        val others = names.map { openFile(documents, dir, it) }
+        (1..9).forEach { openFile(documents, dir, "File $it.md") }
         show(log)
-        compose.onNodeWithTag("tabs-menu").performClick()
-        compose.waitForIdle()
-        val items = compose.onAllNodes(hasTestTag("tabs-menu-item"))
-        items.assertCountEquals(10)
-        items[7].performClick()
-        compose.waitForIdle()
-        assertEquals(others[6].key, shown())
-        compose.onAllNodes(hasTestTag("tabs-menu-item")).assertCountEquals(0)
+        val strip = compose.onNodeWithTag("tabs").getUnclippedBoundsInRoot()
+        val plus = compose.onNodeWithTag("tabs-plus").getUnclippedBoundsInRoot()
+        assertEquals(strip.right.value, plus.right.value, 0.5f)
+        assertEquals(48f, (plus.right - plus.left).value, 0.5f)
     }
 
     @Test
-    fun `Open and New in the editor's menu show the picker over the editor`() {
+    fun `the + after the tabs shows the picker over the editor, and the menu holds neither New nor Open`() {
         val log = openFile(documents, dir, "Log.md")
         show(log)
-        compose.onNodeWithTag("menu").performClick()
-        compose.onNodeWithTag("menu-open").performClick()
+        compose.onNodeWithTag("tabs-plus").performClick()
         compose.waitForIdle()
         assertEquals(listOf(Screen.Home, Screen.Editor(log.key), Screen.Picker), navigation.stack)
         compose.onNodeWithTag("title").assertTextEquals("Open")
+        compose.runOnUiThread { navigation.back() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("menu-close").assertExists()
+        compose.onNodeWithTag("menu-new").assertDoesNotExist()
+        compose.onNodeWithTag("menu-open").assertDoesNotExist()
     }
 
     @Test

@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
     private val createFile =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri -> uri?.let { openPicked(it) } }
 
+    private val createFileIn = registerForActivityResult(CreateDocumentIn()) { uri -> uri?.let { openPicked(it) } }
+
     private val saveAsFile = registerForActivityResult(CreateTyped()) { uri -> uri?.let { savePicked(it) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
         val followed = saved?.map { if (it is Screen.Editor) Screen.Editor(documents.currentKey(it.key)) else it }
         val recreated = followed?.let { RecreatedScreens.of(it) { key -> documents.find(key) != null } }
         val savingAs = savedInstanceState?.getSerializable(SAVING_AS, Picker.SavingAs::class.java)
+        val phoneStart = savedInstanceState?.getSerializable(PHONE_START, Picker.PhoneStart::class.java)
         // As the activity saved it, or else as the documents know it: from this process, or from the record an earlier one left.
         val lastEditor = (savedInstanceState?.getString(LAST_EDITOR) ?: documents.shown)?.let(documents::currentKey)
         navigation = Navigation(recreated?.screens ?: listOf(Screen.Home), lastEditor)
@@ -83,7 +86,7 @@ class MainActivity : ComponentActivity() {
                 app.oneDriveFile(ItemRef(item.driveId, item.itemId), item.name, Picker.pathOf(chain), chain.lastOrNull()?.ref, chain)
             }
         picker = Picker(navigation, opener) { app.oneDrive }
-        picker.restore(savingAs)
+        picker.restore(savingAs, phoneStart)
         interactions = InteractionTimer(FrameCommits.forWindow(window.decorView))
         updates = if (fakesUpdate(intent)) AppUpdates.faked(this) else AppUpdates(this)
         val actions =
@@ -91,6 +94,7 @@ class MainActivity : ComponentActivity() {
                 openOnPhone = { pickFile.launch(OPENABLE_TYPES) },
                 openOnPhoneIn = { folder -> pickFileIn.launch(folder.toUri()) },
                 new = { createFile.launch("Untitled.md") },
+                newOnPhoneIn = { folder, name -> createFileIn.launch(folder.toUri() to name) },
                 saveAsOnPhone = { name -> saveAsFile.launch(name) },
                 reopen = { key ->
                     opening = interactions.startPending("open-file")
@@ -155,6 +159,7 @@ class MainActivity : ComponentActivity() {
         outState.putSerializable(SCREENS, ArrayList(navigation.stack))
         outState.putString(LAST_EDITOR, navigation.lastEditor)
         outState.putSerializable(SAVING_AS, picker.savingAs)
+        outState.putSerializable(PHONE_START, picker.phoneStart)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean = interactions.dispatching(ev) { super.dispatchTouchEvent(ev) }
@@ -198,7 +203,7 @@ class MainActivity : ComponentActivity() {
                 picker.stop()
                 navigation.closePicker()
             } else {
-                // Started from Home's recent folder or from the editor's Open, without Rune's picker.
+                // Started from Home's recent folder, without Rune's picker.
                 navigation.current
             }
         open(SafFile(applicationContext, uri), OpenAt.Start, from)
@@ -252,6 +257,7 @@ class MainActivity : ComponentActivity() {
         /** The types the system's picker offers to open. */
         val OPENABLE_TYPES = arrayOf("text/*", "application/octet-stream")
         private const val SAVING_AS = "savingAs"
+        private const val PHONE_START = "phoneStart"
 
         /**
          * How long the activity waits as it starts for the journals earlier processes left to be found. Finding them starts as the
@@ -263,8 +269,8 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * The system's picker, asked to start in the folder whose document URI it is given, as a recent folder on the phone, and the editor's
- * Open for a file on the phone, ask. Android treats the folder as a hint, which its picker may pass over.
+ * The system's picker, asked to start in the folder whose document URI it is given, as a recent folder on the phone, and This phone
+ * for a file on the phone, ask. Android treats the folder as a hint, which its picker may pass over.
  */
 private class OpenDocumentIn : ActivityResultContract<Uri, Uri?>() {
     private val open = ActivityResultContracts.OpenDocument()
@@ -273,6 +279,22 @@ private class OpenDocumentIn : ActivityResultContract<Uri, Uri?>() {
         open.createIntent(context, MainActivity.OPENABLE_TYPES).putExtra(DocumentsContract.EXTRA_INITIAL_URI, input)
 
     override fun parseResult(resultCode: Int, intent: Intent?): Uri? = open.parseResult(resultCode, intent)
+}
+
+/**
+ * The system's create-document picker, asked to start in the folder whose document URI it is given, offering the name given with
+ * the type its extension has (see [SaveAs.mimeTypeOf]), as New file on this phone asks for a file on the phone. Android treats the
+ * folder as a hint, as it does for [OpenDocumentIn].
+ */
+private class CreateDocumentIn : ActivityResultContract<Pair<Uri, String>, Uri?>() {
+    private val create = ActivityResultContracts.CreateDocument("application/octet-stream")
+
+    override fun createIntent(context: Context, input: Pair<Uri, String>): Intent = create
+        .createIntent(context, input.second)
+        .setType(SaveAs.mimeTypeOf(input.second))
+        .putExtra(DocumentsContract.EXTRA_INITIAL_URI, input.first)
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? = create.parseResult(resultCode, intent)
 }
 
 /** The system's create-document picker, given the name to offer, with the type its extension has (see [SaveAs.mimeTypeOf]). */

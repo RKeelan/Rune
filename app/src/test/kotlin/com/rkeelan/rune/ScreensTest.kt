@@ -920,7 +920,6 @@ class ScreensTest {
         compose.onNodeWithTag("menu-reload").assertIsNotEnabled()
         compose.onNodeWithTag("menu-save-as").assertIsNotEnabled()
         compose.onNodeWithTag("menu-close").assertIsEnabled()
-        compose.onNodeWithTag("menu-new").assertIsEnabled()
         compose.onNodeWithTag("menu-start").performClick()
 
         compose.runOnUiThread { reloaded.listener.let { it as EditorView }.settle(1, com.rkeelan.rune.core.Choice.THEIRS) }

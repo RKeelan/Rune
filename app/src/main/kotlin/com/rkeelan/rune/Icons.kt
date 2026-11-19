@@ -100,6 +100,12 @@ object Icons {
 
     val Check: ImageVector by lazy { icon("Check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z") }
 
+    val Plus: ImageVector by lazy { icon("Plus", "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z") }
+
+    val NoteAdd: ImageVector by lazy {
+        icon("NoteAdd", "M13,11h-2v3H8v2h3v3h2v-3h3v-2h-3V11zM14,2H6C4.9,2 4,2.9 4,4v16c0,1.1 0.89,2 1.99,2H18c1.1,0 2,-0.9 2,-2V8L14,2zM18,20H6V4h7v5h5V20z")
+    }
+
     // Outlined, as the picker's rows have them.
     val Folder: ImageVector by lazy {
         icon("Folder", "M9.17,6l2,2H20v10H4V6H9.17M10,4H4C2.9,4 2.01,4.9 2.01,6L2,18c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2h-8L10,4z")

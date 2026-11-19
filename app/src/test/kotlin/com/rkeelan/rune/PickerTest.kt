@@ -62,7 +62,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowSystemClock
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.ObjectInputStream
+import java.io.ObjectOutputStream
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -99,6 +103,7 @@ class PickerTest {
     private var phone = 0
     private var signIns = 0
     private var news = 0
+    private val newOnPhoneIn = ArrayList<Pair<String, String>>()
     private val openedOnPhoneIn = ArrayList<String>()
     private val savedOnPhone = ArrayList<String>()
 
@@ -175,6 +180,7 @@ class PickerTest {
             openOnPhone = { phone++ },
             openOnPhoneIn = { openedOnPhoneIn += it },
             new = { news++ },
+            newOnPhoneIn = { folder, name -> newOnPhoneIn += folder to name },
             saveAsOnPhone = { savedOnPhone += it },
             reopen = {},
             createEditor = { EditorView(it) },
@@ -228,12 +234,16 @@ class PickerTest {
     }
 
     @Test
-    fun `Open shows OneDrive and This phone, which hands off to the system's picker, and Back returns Home`() {
+    fun `Open shows OneDrive, This phone, and New file on this phone, which hand off to the system's pickers, and Back returns Home`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()
         title("Open")
+        subtitle(OPEN_SUBTITLE)
         compose.onNodeWithTag("picker-onedrive").assertTextEquals("OneDrive", "Signed in")
         compose.onNodeWithTag("picker-phone").assertTextEquals("This phone", THIS_PHONE_DETAIL)
+        compose.onNodeWithTag("picker-phone-new").assertTextEquals("New file on this phone", NEW_ON_PHONE_DETAIL)
+        compose.onNodeWithTag("picker-phone-new").performClick()
+        assertEquals("New file on this phone starts the system's create-document picker where it last was", 1, news)
         compose.onNodeWithTag("picker-phone").performClick()
         assertEquals(1, phone)
         back()
@@ -328,7 +338,7 @@ class PickerTest {
 
         waitFor(3)
         compose.onNodeWithTag("opening").assertTextEquals("Opening OneDrive… 3 s")
-        subtitle("")
+        subtitle(OPEN_SUBTITLE)
         compose.onNodeWithTag("cancel-opening").performClick()
         subtitle("Stopped opening OneDrive after 3 s")
         compose.onNodeWithTag("opening").assertDoesNotExist()
@@ -827,6 +837,7 @@ class PickerTest {
         show(signedIn())
         compose.onNodeWithTag("new").performClick()
         title("New file")
+        compose.onNodeWithTag("picker-phone-new").assertDoesNotExist()
         compose.onNodeWithTag("picker-phone").performClick()
         assertEquals("This phone makes the file on the phone", 1, news)
         tap("OneDrive")
@@ -856,7 +867,7 @@ class PickerTest {
     }
 
     @Test
-    fun `New in the editor's menu opens the picker over the editor, and Create opens the new file as another tab`() {
+    fun `+ after the tabs opens the picker over the editor, where New file here makes a file that opens as another tab`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
@@ -870,11 +881,11 @@ class PickerTest {
             ideas.onEdited(hasSelection = false)
         }
 
-        // Back out of the picker, a level at a time, returns to the editor New was chosen in.
-        compose.onNodeWithTag("menu").performClick()
-        compose.onNodeWithTag("menu-new").performClick()
-        compose.waitForIdle()
+        // Back out of the picker, a level at a time, returns to the editor + was tapped in.
+        plus()
         title("Notes")
+        compose.onNodeWithTag("new-file").performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag("name-field").assertTextEquals("Untitled.md")
         subtitle("New file in OneDrive › Notes")
         repeat(4) { back() }
@@ -882,8 +893,8 @@ class PickerTest {
         title("ideas.md")
         assertTrue(ideas.dirty)
 
-        compose.onNodeWithTag("menu").performClick()
-        compose.onNodeWithTag("menu-new").performClick()
+        plus()
+        compose.onNodeWithTag("new-file").performClick()
         compose.waitForIdle()
         create("Plan.md")
         waitUntil("the new file to open") { navigation.current != first && navigation.current is Screen.Editor }
@@ -1110,14 +1121,14 @@ class PickerTest {
         return opened!!
     }
 
-    private fun openFromMenu() {
-        compose.onNodeWithTag("menu").performClick()
-        compose.onNodeWithTag("menu-open").performClick()
+    /** Taps the + after the editor's tabs. */
+    private fun plus() {
+        compose.onNodeWithTag("tabs-plus").performClick()
         compose.waitForIdle()
     }
 
     @Test
-    fun `Open in the editor's menu starts at the folder of the file in OneDrive, which becomes the last folder entered`() {
+    fun `+ after the tabs starts at the folder of the file in OneDrive, which becomes the last folder entered`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
@@ -1126,14 +1137,14 @@ class PickerTest {
         waitUntil("the file to open") { navigation.current is Screen.Editor }
         val editor = navigation.current
         // Another folder entered, so that the last folder entered is not the file's.
-        openFromMenu()
+        plus()
         back()
         tap("Projects")
         tap("Rune")
         repeat(4) { back() }
         assertEquals(listOf(Screen.Home, editor), navigation.stack)
 
-        openFromMenu()
+        plus()
         title("Notes")
         subtitle("OneDrive › Notes")
         assertEquals(
@@ -1154,23 +1165,62 @@ class PickerTest {
     }
 
     @Test
-    fun `Open in the editor's menu starts the system's picker in the folder of a file in the phone's shared storage`() {
+    fun `+ after the tabs shows the top level, whose phone rows start in the folder of a file in the phone's shared storage`() {
         Robolectric.setupContentProvider(PhoneFiles::class.java, PhoneFiles.SHARED_STORAGE)
         PhoneFiles.root = folder.newFolder()
         File(PhoneFiles.root, "Download").mkdirs()
-        File(PhoneFiles.root, "Download/Log.md").writeText("one\n")
+        File(PhoneFiles.root, "Download/log.txt").writeText("one\n")
         show(signedIn())
-        val uri = DocumentsContract.buildDocumentUri(PhoneFiles.SHARED_STORAGE, "primary:Download/Log.md")
+        val uri = DocumentsContract.buildDocumentUri(PhoneFiles.SHARED_STORAGE, "primary:Download/log.txt")
         val log = showInEditor(SafFile(RuntimeEnvironment.getApplication(), uri))
 
-        openFromMenu()
-        assertEquals(listOf(DocumentsContract.buildDocumentUri(PhoneFiles.SHARED_STORAGE, "primary:Download").toString()), openedOnPhoneIn)
-        assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+        plus()
+        assertEquals(listOf(Screen.Home, Screen.Editor(log.key), Screen.Picker), navigation.stack)
+        title("Open")
+        compose.onNodeWithTag("picker-phone").assertTextEquals("This phone", "Opens Android's picker in Download")
+        compose.onNodeWithTag("picker-phone-new").assertTextEquals("New file on this phone", "Makes a file in Download with Android's picker")
+        val download = DocumentsContract.buildDocumentUri(PhoneFiles.SHARED_STORAGE, "primary:Download").toString()
+        compose.onNodeWithTag("picker-phone").performClick()
+        assertEquals(listOf(download), openedOnPhoneIn)
+        compose.onNodeWithTag("picker-phone-new").performClick()
+        assertEquals("New file on this phone offers the file's type", listOf(download to "Untitled.txt"), newOnPhoneIn)
         assertEquals(0, phone)
+        assertEquals(0, news)
+
+        // Kept as the activity is made again, as when the theme changes while the top level is up.
+        val start = picker.phoneStart
+        assertEquals(
+            start,
+            ObjectInputStream(
+                ByteArrayInputStream(
+                    ByteArrayOutputStream().also {
+                        ObjectOutputStream(it).writeObject(start)
+                    }.toByteArray(),
+                ),
+            ).readObject(),
+        )
+        onUi { picker.restore(null, null) }
+        compose.onNodeWithTag("picker-phone").assertTextEquals("This phone", THIS_PHONE_DETAIL)
+        onUi { picker.restore(null, start) }
+        compose.onNodeWithTag("picker-phone").assertTextEquals("This phone", "Opens Android's picker in Download")
+
+        // Shown otherwise, as by Home's Open, the top level's phone rows start where Android's pickers last were.
+        back()
+        compose.onNodeWithTag("menu").assertExists()
+        compose.onNodeWithTag("tabs-plus").assertExists()
+        onUi { navigation.back() }
+        compose.onNodeWithTag("open").performClick()
+        compose.waitForIdle()
+        title("Open")
+        compose.onNodeWithTag("picker-phone").assertTextEquals("This phone", THIS_PHONE_DETAIL)
+        compose.onNodeWithTag("picker-phone-new").assertTextEquals("New file on this phone", NEW_ON_PHONE_DETAIL)
+        compose.onNodeWithTag("picker-phone").performClick()
+        assertEquals(listOf(download), openedOnPhoneIn)
+        assertEquals(1, phone)
     }
 
     @Test
-    fun `Open in the editor's menu starts at the last folder entered for a file whose folder Rune can't tell`() {
+    fun `+ after the tabs starts at the last folder entered for a file whose folder Rune can't tell`() {
         Robolectric.setupContentProvider(PhoneFiles::class.java, PhoneFiles.DOWNLOADS)
         PhoneFiles.root = folder.newFolder()
         File(PhoneFiles.root, "31").writeText("one\n")
@@ -1181,14 +1231,14 @@ class PickerTest {
         repeat(3) { back() }
 
         val downloaded = showInEditor(SafFile(RuntimeEnvironment.getApplication(), DocumentsContract.buildDocumentUri(PhoneFiles.DOWNLOADS, "msf:31")))
-        openFromMenu()
+        plus()
         title("Projects")
         assertTrue(openedOnPhoneIn.isEmpty())
         repeat(3) { back() }
         assertEquals(listOf(Screen.Home, Screen.Editor(downloaded.key)), navigation.stack)
 
         val local = showInEditor(PathFile(File(dir, "Log.md").apply { writeText("one\n") }))
-        openFromMenu()
+        plus()
         title("Projects")
         assertTrue(openedOnPhoneIn.isEmpty())
         repeat(3) { back() }
@@ -1200,7 +1250,7 @@ class PickerTest {
         OneDriveFile(ref, name, location, { oneDrive.graph }, host::journalDirectory, lastParent = parent, knownLocation = knownLocation)
 
     @Test
-    fun `Open in the editor's menu finds the folder of a restored file by its recent folder, whose listings were never read`() {
+    fun `+ after the tabs finds the folder of a restored file by its recent folder, whose listings were never read`() {
         val docs = fake.addFolder(projects, "Docs")
         fake.addFile(docs, "a.md", ByteArray(10))
         show(signedIn())
@@ -1213,7 +1263,7 @@ class PickerTest {
         val opened = documents.open.single()
         val file = opened.file as OneDriveFile
         // Notes becomes the last folder entered, and the document is closed, as if Android had killed Rune.
-        openFromMenu()
+        plus()
         repeat(2) { back() }
         tap("Notes")
         repeat(4) { back() }
@@ -1224,13 +1274,13 @@ class PickerTest {
         oneDrive = signedIn()
 
         showInEditor(restored(file.ref, "a.md", "OneDrive › Projects › Docs", file.parent))
-        openFromMenu()
+        plus()
         title("Docs")
         subtitle("OneDrive › Projects › Docs")
     }
 
     @Test
-    fun `Open in the editor's menu never shows a folder by a name that may be out of date`() {
+    fun `+ after the tabs never shows a folder by a name that may be out of date`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()
         tap("OneDrive")
@@ -1241,7 +1291,7 @@ class PickerTest {
         val log = fake.addFile(renamed, "Log.md", ByteArray(10))
 
         showInEditor(restored(ItemRef(fake.driveId, log), "Log.md", "OneDrive › Old name", ItemRef(fake.driveId, renamed), knownLocation = false))
-        openFromMenu()
+        plus()
         title("Notes")
     }
 
@@ -1257,7 +1307,7 @@ class PickerTest {
         }
         waitUntil("the file to arrive") { document.canSaveAs }
 
-        openFromMenu()
+        plus()
         compose.onNodeWithTag("menu").performClick()
         compose.onNodeWithTag("menu-save-as").performClick()
         compose.waitForIdle()

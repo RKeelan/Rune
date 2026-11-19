@@ -17,6 +17,8 @@ import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OneDriveFile
 import com.rkeelan.rune.documents.OpenDocument
+import com.rkeelan.rune.documents.PhoneFolder
+import com.rkeelan.rune.documents.SafFile
 import com.rkeelan.rune.documents.formatWait
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.onedrive.ListedItem
@@ -70,6 +72,12 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
      */
     data class SavingAs(val key: String, val original: String, val proposed: String) : java.io.Serializable
 
+    /**
+     * Where the top level's This phone and New file on this phone start Android's pickers, for a file on the phone that + was
+     * tapped over: its [folder], and the name New file on this phone offers there, [newName], "Untitled" with the file's extension.
+     */
+    data class PhoneStart(val folder: PhoneFolder, val newName: String) : java.io.Serializable
+
     /** What the picker opens a file in OneDrive with: [documents], and the file each listed item is, given the way to its folder. */
     class FileOpener(val documents: Documents, val fileOf: (ListedItem, List<FolderStep>) -> DocumentFile)
 
@@ -97,6 +105,14 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     var forNew: Boolean by mutableStateOf(false)
         private set
 
+    /**
+     * Where the top level's This phone and New file on this phone start Android's pickers: beside the file shown when + was tapped
+     * over a file in the phone's storage ([openBeside]), or null, when Android's pickers start where they last were. Kept as the
+     * activity is made again.
+     */
+    var phoneStart: PhoneStart? by mutableStateOf(null)
+        private set
+
     /** The folder whose bar holds the field that names a new file, or renames [renaming], if any. */
     var naming: Screen.Folder? by mutableStateOf(null)
         private set
@@ -114,8 +130,9 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
      * that is not, as after Android killed the process, leaves the picker as Open shows it, and a file the system's
      * create-document picker then makes opens as New's does ([saveToFile]).
      */
-    fun restore(saved: SavingAs?) {
+    fun restore(saved: SavingAs?, start: PhoneStart? = null) {
         savingAs = saved?.takeIf { opener.documents.find(it.key) != null }
+        phoneStart = start
     }
 
     /** The document [savingAs] names, if it is still open; if it is not, the picker stops saving as a new file. */
@@ -157,12 +174,27 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     fun open(from: Screen = Screen.Home) = show(from, forNew = false)
 
     /**
-     * Shows the picker over [from], an editor, if it is still on top, at the folder in OneDrive that [document]'s file is in, found as
-     * [saveAs] finds it, with the folders on the way to it behind it; it becomes the last folder entered. Any other file, or one whose
-     * folder cannot be found that way, has it shown as [open] shows it. Should [from] be covered, or the picker be shown otherwise,
-     * while the folder is being found, nothing is shown.
+     * Shows the picker over [from], an editor, if it is still on top, where [document]'s file is, as the + after the editor's tabs
+     * does. A file in OneDrive has it shown at the folder the file is in, found as [saveAs] finds it, with the folders on the way to
+     * it behind it; it becomes the last folder entered. A file in the phone's storage has it shown at its top level, with This phone
+     * and New file on this phone starting Android's pickers in the file's folder ([phoneStart]). Any other file, or one in OneDrive
+     * whose folder cannot be found that way, has it shown as [open] shows it. Should [from] be covered, or the picker be shown
+     * otherwise, while the folder is being found, nothing is shown.
      */
     fun openBeside(from: Screen, document: OpenDocument) {
+        val onPhone = (document.file as? SafFile)?.let { SafFile.folderOf(it.uri) }
+        if (onPhone != null) {
+            if (navigation.current != from) return
+            current()
+            stop()
+            shows++
+            forNew = false
+            savingAs = null
+            val extension = document.name.substringAfterLast('.', "")
+            phoneStart = PhoneStart(onPhone, if (extension.isEmpty()) "Untitled" else "Untitled.$extension")
+            navigation.open(listOf(Screen.Picker), from)
+            return
+        }
         val file = document.file as? OneDriveFile ?: return open(from)
         if (navigation.current != from) return
         val account = current()
@@ -203,6 +235,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         forNew = false
         val proposed = SaveAs.proposedName(document.name, model)
         savingAs = SavingAs(document.key, document.name, proposed)
+        phoneStart = null
         field = proposed to field.second + 1
         val file = document.file as? OneDriveFile
         if (file == null) {
@@ -253,6 +286,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         shows++
         this.forNew = forNew
         savingAs = null
+        phoneStart = null
         account.kept.whenLoaded {
             val chain = at ?: account.kept.last.orEmpty()
             // Read from storage first, so that the folder on top appears with its listing, and those behind it have theirs for Back.
