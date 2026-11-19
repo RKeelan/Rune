@@ -41,7 +41,8 @@ import com.rkeelan.rune.onedrive.OneDriveAccount
  *
  * Each folder can also make a new, empty file, named in a field in place of its bar ([naming]), which opens once made, as a tapped
  * file does. New, on Home or in an editor's menu, shows the picker for that ([new]): at the last folder entered, with the field
- * open. The same field renames a file long pressed in the folder ([startRenaming]), through [renamer].
+ * open. The same field renames a file long pressed in the folder ([startRenaming]), through [renamer], and names a new, empty folder
+ * ([startNamingFolder]), which is entered once made.
  *
  * Save as, in an editor's menu, shows the picker to save its document as a new file ([saveAs]): at the folder its file is in, with
  * the field open and filled with a name of the device's, and Save; or, for a file not in OneDrive, at the top level, titled Save
@@ -118,8 +119,12 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
     var naming: Screen.Folder? by mutableStateOf(null)
         private set
 
-    /** The file the field in [naming]'s bar renames, or null for a field that names a new file. */
+    /** The file the field in [naming]'s bar renames, or null for a field that names a new file or folder. */
     var renaming: ListedItem? by mutableStateOf(null)
+        private set
+
+    /** Whether the field in [naming]'s bar names a new folder, rather than a file. */
+    var namingFolder: Boolean by mutableStateOf(false)
         private set
 
     /** The document the picker saves as a new file, while it is shown for that ([saveAs]). Kept as the activity is made again. */
@@ -142,6 +147,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         return opener.documents.find(saving.key) ?: run {
             savingAs = null
             naming = null
+            namingFolder = false
             null
         }
     }
@@ -352,6 +358,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
             if (waiting != null || navigation.current != screen) return
             message = null
             renaming = null
+            namingFolder = false
             naming = screen
             field = item.name to field.second + 1
             return
@@ -387,7 +394,17 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         message = null
         naming = screen
         renaming = null
+        namingFolder = false
         savingAs?.let { field = it.proposed to field.second + 1 }
+    }
+
+    /** Puts the field that names a new folder in [screen]'s bar, in place of New folder. */
+    fun startNamingFolder(screen: Screen.Folder) {
+        if (navigation.current != screen) return
+        message = null
+        naming = screen
+        renaming = null
+        namingFolder = true
     }
 
     /**
@@ -397,7 +414,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
      */
     fun saveHere(screen: Screen.Folder, name: String) {
         val account = current()
-        if (naming != screen || navigation.current != screen || waiting != null) return
+        if (naming != screen || namingFolder || navigation.current != screen || waiting != null) return
         val document = savingDocument() ?: return
         message = null
         val cancellation = Cancellation()
@@ -456,6 +473,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         message = null
         naming = screen
         renaming = item
+        namingFolder = false
     }
 
     /**
@@ -513,37 +531,18 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
      */
     fun create(screen: Screen.Folder, name: String) {
         val account = current()
-        if (naming != screen || renaming != null || navigation.current != screen || waiting != null) return
+        if (naming != screen || renaming != null || namingFolder || navigation.current != screen || waiting != null) return
         val wanted = name.trim()
         val folder = screen.folder
-        val refusal =
-            when {
-                wanted.isEmpty() -> NO_NAME
-                wanted.any { it in FORBIDDEN } -> FORBIDDEN_CHARACTERS
-                account.kept[folder]?.holds(wanted) == true -> taken(wanted, folder.name)
-                else -> null
-            }
-        if (refusal != null) {
-            message = screen to refusal
+        refusal(account, folder, wanted, NO_NAME)?.let {
+            message = screen to it
             return
         }
         message = null
         val cancellation = Cancellation()
         val waiting = Waiting(wanted, "", screen, SystemClock.elapsedRealtime(), Act.CREATE, cancellation::cancel)
         this.waiting = waiting
-        fun failed(result: GraphResult<*>) {
-            this.waiting = null
-            when (result) {
-                is GraphResult.Conflict -> message = screen to taken(wanted, folder.name)
-
-                GraphResult.NotFound -> gone(account, screen.chain)
-
-                is GraphResult.Failed -> message = screen to (if (result.offline) cannotCreateOffline(wanted) else cannotCreate(wanted))
-
-                // Without a sign-in, the screens ask for one; and Cancel has said what it stopped.
-                else -> Unit
-            }
-        }
+        fun failed(result: GraphResult<*>) = createFailed(account, screen, wanted, result)
         list(account, folder, cancellation) { listed ->
             if (this.waiting !== waiting) return@list
             if (listed !is GraphResult.Success) return@list failed(listed)
@@ -561,6 +560,83 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
                     ListedItem(item.name, item.ref.driveId, item.ref.itemId, isFolder = false, item.stamp.size ?: 0, item.stamp.lastModified),
                 )
             }
+        }
+    }
+
+    /**
+     * Makes an empty folder called [name] in [screen]'s folder, and enters it, with the field that names a new file open there if the
+     * picker was shown by New or for Save as. A name is refused as [create] refuses one, and the folder is listed again first, as
+     * [create] lists it, so that only a name it lacks is sent. A creation whose answer was lost may have been made all the same (see
+     * [OneDriveAccount.createFolder]); one that Cancel stopped is not entered, but the folder is listed again so that it shows there
+     * if it was made.
+     */
+    fun createFolder(screen: Screen.Folder, name: String) {
+        val account = current()
+        if (naming != screen || !namingFolder || navigation.current != screen || waiting != null) return
+        val wanted = name.trim()
+        val folder = screen.folder
+        refusal(account, folder, wanted, NO_FOLDER_NAME)?.let {
+            message = screen to it
+            return
+        }
+        message = null
+        val cancellation = Cancellation()
+        val waiting = Waiting(wanted, "", screen, SystemClock.elapsedRealtime(), Act.CREATE, cancellation::cancel)
+        this.waiting = waiting
+        fun failed(result: GraphResult<*>) = createFailed(account, screen, wanted, result)
+        list(account, folder, cancellation) { listed ->
+            if (this.waiting !== waiting) return@list
+            if (listed !is GraphResult.Success) return@list failed(listed)
+            if (listed.value.any { it.name.equals(wanted, ignoreCase = true) }) return@list failed(GraphResult.Conflict(NAME_TAKEN))
+            account.createFolder(folder, wanted, cancellation) { created ->
+                if (this.waiting !== waiting) {
+                    if (created is GraphResult.Success) refresh(screen)
+                    return@createFolder
+                }
+                if (created !is GraphResult.Success) return@createFolder failed(created)
+                this.waiting = null
+                naming = null
+                namingFolder = false
+                // So that the folder's listing holds the new folder, for Back.
+                refresh(screen)
+                enterMade(screen, created.value)
+            }
+        }
+    }
+
+    /**
+     * Enters [made], a folder just made in [from]'s folder, which holds nothing, so its listing is kept as empty and it shows at
+     * once. It becomes the last folder entered. Shown by New or for Save as, the picker opens the field that names a new file there.
+     */
+    private fun enterMade(from: Screen.Folder, made: GraphItem) {
+        val account = current()
+        val step = FolderStep(made.name, made.ref.driveId, made.ref.itemId)
+        if (account.kept[step] == null) account.kept.keep(step, Listing(emptyList(), System.currentTimeMillis()))
+        val screen = Screen.Folder(from.chain + step)
+        show(screen, from, refresh = true)
+        if ((forNew || savingAs != null) && account.signedIn) startNaming(screen)
+    }
+
+    /** Why [wanted], a name for a new file or folder in [folder], is refused, if it is: [noName] for an empty one. */
+    private fun refusal(account: OneDriveAccount, folder: FolderStep, wanted: String, noName: String): String? = when {
+        wanted.isEmpty() -> noName
+        wanted.any { it in FORBIDDEN } -> FORBIDDEN_CHARACTERS
+        account.kept[folder]?.holds(wanted) == true -> taken(wanted, folder.name)
+        else -> null
+    }
+
+    /** Says why making [wanted], a file or folder in [screen]'s folder, failed with [result], and stops waiting for it. */
+    private fun createFailed(account: OneDriveAccount, screen: Screen.Folder, wanted: String, result: GraphResult<*>) {
+        waiting = null
+        when (result) {
+            is GraphResult.Conflict -> message = screen to taken(wanted, screen.folder.name)
+
+            GraphResult.NotFound -> gone(account, screen.chain)
+
+            is GraphResult.Failed -> message = screen to (if (result.offline) cannotCreateOffline(wanted) else cannotCreate(wanted))
+
+            // Without a sign-in, the screens ask for one; and Cancel has said what it stopped.
+            else -> Unit
         }
     }
 
@@ -587,6 +663,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         message = null
         naming = null
         renaming = null
+        namingFolder = false
     }
 
     /**
@@ -600,6 +677,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
             message = null
             naming = null
             renaming = null
+            namingFolder = false
             return
         }
         stop()
@@ -682,6 +760,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         if (naming?.chain?.startsWith(keys) == true) {
             naming = null
             renaming = null
+            namingFolder = false
         }
         val top = navigation.current
         if (top.inPicker) message = top to "${folder.name} is no longer in OneDrive"
@@ -707,7 +786,11 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         /** The characters OneDrive refuses in a name. */
         const val FORBIDDEN = "\\/:*?\"<>|"
 
+        /** What the field that names a new folder holds when it opens, all of it selected. */
+        const val NEW_FOLDER = "New folder"
+
         const val NO_NAME = "Give the new file a name"
+        const val NO_FOLDER_NAME = "Give the new folder a name"
         const val FORBIDDEN_CHARACTERS = "A name can't hold \\ / : * ? \" < > or |"
 
         // Graph's code for a name already taken in a folder, as its 409 gives it.

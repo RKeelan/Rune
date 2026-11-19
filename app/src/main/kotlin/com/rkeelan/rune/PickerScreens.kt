@@ -130,8 +130,9 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
  * in the bar, and once a sign-in succeeds it is listed again. Tapping a folder calls [onFolder], and tapping a file [onFile].
  *
  * With a sign-in, the bar holds New file here, which puts a field that names a new file in the bar, with Create (see
- * [Picker.create]). It is disabled while the folder cannot be listed for want of a network. A long press on a file opens a menu
- * with Rename, which puts the same field in the bar, filled with the file's name, with Rename (see [Picker.rename]).
+ * [Picker.create]), and beside it New folder, which puts the same field in the bar, filled with "New folder", with Create (see
+ * [Picker.createFolder]). Both are disabled while the folder cannot be listed for want of a network. A long press on a file opens
+ * a menu with Rename, which puts the same field in the bar, filled with the file's name, with Rename (see [Picker.rename]).
  *
  * While the picker saves a document as a new file ([Picker.savingAs]), the bar holds Save here in place of New file here, and the
  * field it opens holds the name Save as offers, with Save (see [Picker.saveHere]); tapping a file fills the field with its name.
@@ -155,6 +156,7 @@ fun FolderScreen(
     val refresh = picker.refreshOf(folder)
     val naming = picker.naming == screen && oneDrive.signedIn
     val renaming = picker.renaming.takeIf { naming }
+    val namingFolder = naming && renaming == null && picker.namingFolder
     val savingAs = picker.savingAs
     val usual = when {
         oneDrive.signingIn -> "Signing in…"
@@ -176,6 +178,8 @@ fun FolderScreen(
         refresh == Picker.Refresh.FAILED -> "Couldn't refresh · as listed ${formatListedAt(listing.listedAt, now)}"
 
         renaming != null -> "Rename ${renaming.name}"
+
+        namingFolder -> "New folder in ${Picker.pathOf(screen.chain)}"
 
         naming && savingAs != null -> "Save as a new file in ${Picker.pathOf(screen.chain)}"
 
@@ -206,6 +210,17 @@ fun FolderScreen(
                     onDone = { picker.rename(screen, it) },
                 )
 
+                namingFolder -> NameField(
+                    initial = Picker.NEW_FOLDER,
+                    key = screen to Picker.NEW_FOLDER,
+                    refused = picker.messageFor(screen) != null,
+                    action = "Create",
+                    actionTag = "create-folder",
+                    enabled = picker.waiting == null,
+                    onEdited = { picker.clearMessage(screen) },
+                    onDone = { picker.createFolder(screen, it) },
+                )
+
                 naming && savingAs != null -> NameField(
                     initial = picker.field.first,
                     key = screen to picker.field.second,
@@ -228,12 +243,20 @@ fun FolderScreen(
                     onDone = { picker.create(screen, it) },
                 )
 
-                else -> ToolButton(
-                    if (savingAs != null) "Save here" else "New file here",
-                    onClick = { picker.startNaming(screen) },
-                    modifier = Modifier.weight(1f).testTag(if (savingAs != null) "save-here" else "new-file"),
-                    enabled = refresh != Picker.Refresh.OFFLINE,
-                )
+                else -> {
+                    ToolButton(
+                        if (savingAs != null) "Save here" else "New file here",
+                        onClick = { picker.startNaming(screen) },
+                        modifier = Modifier.weight(1f).testTag(if (savingAs != null) "save-here" else "new-file"),
+                        enabled = refresh != Picker.Refresh.OFFLINE,
+                    )
+                    ToolButton(
+                        "New folder",
+                        onClick = { picker.startNamingFolder(screen) },
+                        modifier = Modifier.weight(1f).testTag("new-folder"),
+                        enabled = refresh != Picker.Refresh.OFFLINE,
+                    )
+                }
             }
         },
     ) {

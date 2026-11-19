@@ -75,8 +75,8 @@ import java.util.concurrent.ThreadFactory
 
 /**
  * Rune's file picker against the fake Graph: its top level, folders listed and entered, the last folder entered, a folder that is
- * slow to list, unreachable, deleted, or reached without a sign-in, a file tapped, which opens, and a new file made in a folder,
- * there or from Home's New. After every test, the log holds no token and no URL.
+ * slow to list, unreachable, deleted, or reached without a sign-in, a file tapped, which opens, a new file made in a folder,
+ * there or from Home's New, and a new folder made in one. After every test, the log holds no token and no URL.
  */
 @RunWith(RobolectricTestRunner::class)
 // Robolectric puts Conscrypt first among the security providers, and the JDK refuses to load a cipher from it.
@@ -377,6 +377,8 @@ class PickerTest {
         title("OneDrive")
         subtitle("Not signed in")
         compose.onNodeWithTag("note").assertTextEquals(SIGN_IN_NOTE)
+        compose.onNodeWithTag("new-file").assertDoesNotExist()
+        compose.onNodeWithTag("new-folder").assertDoesNotExist()
         compose.onNodeWithTag("sign-in").assertIsEnabled().performClick()
         assertEquals(1, signIns)
 
@@ -670,6 +672,186 @@ class PickerTest {
         onUi(calls::runAll)
         title("Notes")
         assertTrue(creations().isEmpty())
+    }
+
+    /** The requests that made a folder, as `createFolder` does. */
+    private fun folderCreations() = fake.graphRequests.filter { it.method == "POST" && it.path.endsWith("/children") }
+
+    /** Opens the picker at Notes, and opens the field that names a new folder. */
+    private fun namingFolder(calls: Executor = InlineExecutor()) {
+        show(signedIn(calls))
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        if (calls is QueuedExecutor) onUi(calls::runAll)
+        tap("Notes")
+        if (calls is QueuedExecutor) onUi(calls::runAll)
+        compose.onNodeWithTag("new-folder").performClick()
+        compose.waitForIdle()
+    }
+
+    /** Names the new folder [name] and taps Create. */
+    private fun createFolder(name: String) {
+        compose.onNodeWithTag("name-field").performTextReplacement(name)
+        compose.onNodeWithTag("create-folder").performClick()
+        compose.waitForIdle()
+    }
+
+    /** The names on the way to the last folder entered. */
+    private fun lastFolder() = oneDrive.kept.last?.map { it.name }
+
+    @Test
+    fun `each folder's bar holds New folder beside New file here, which opens a field named New folder, and Back closes it`() {
+        namingFolder()
+        compose.onNodeWithTag("name-field").assertTextEquals("New folder")
+        compose.onNodeWithTag("name-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(0, 10)))
+        compose.onNodeWithTag("create-folder").assertTextEquals("Create")
+        subtitle("New folder in OneDrive › Notes")
+        compose.onNodeWithTag("new-file").assertDoesNotExist()
+        compose.onNodeWithTag("new-folder").assertDoesNotExist()
+
+        back()
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        compose.onNodeWithTag("new-file").assertTextEquals("New file here")
+        compose.onNodeWithTag("new-folder").assertTextEquals("New folder")
+        subtitle("OneDrive › Notes")
+        assertTrue(folderCreations().isEmpty())
+    }
+
+    @Test
+    fun `Create makes an empty folder and enters it, as the last folder entered, and its parent's listing holds it`() {
+        namingFolder()
+        createFolder("Plan")
+        title("Plan")
+        subtitle("OneDrive › Notes › Plan")
+        compose.onNodeWithText("Plan is empty.").assertExists()
+        compose.onNodeWithTag("name-field").assertDoesNotExist()
+        assertEquals(listOf("OneDrive", "Notes", "Plan"), (navigation.current as Screen.Folder).chain.map { it.name })
+        assertEquals(listOf("OneDrive", "Notes", "Plan"), lastFolder())
+        val plan = fake.itemAt("Notes/Plan")!!
+        assertTrue(plan.isFolder)
+        val body = folderCreations().single().body.decodeToString()
+        assertTrue(body, body.contains("\"@microsoft.graph.conflictBehavior\":\"fail\""))
+        assertTrue(documents.open.isEmpty())
+
+        back()
+        title("Notes")
+        assertTrue(rows().any { it.startsWith("Plan | ") })
+    }
+
+    @Test
+    fun `a folder name that is empty, holds a character OneDrive refuses, or is taken, whatever its case, is refused`() {
+        namingFolder()
+        createFolder("  ")
+        subtitle(Picker.NO_FOLDER_NAME)
+        createFolder("a:b")
+        subtitle(Picker.FORBIDDEN_CHARACTERS)
+        createFolder("old")
+        subtitle("old is already in Notes, so choose another name")
+        createFolder("IDEAS.md")
+        subtitle("IDEAS.md is already in Notes, so choose another name")
+        assertTrue(folderCreations().isEmpty())
+        compose.onNodeWithTag("name-field").assertTextEquals("IDEAS.md")
+
+        compose.onNodeWithTag("name-field").performTextReplacement("Plan")
+        subtitle("New folder in OneDrive › Notes")
+    }
+
+    @Test
+    fun `a folder name taken since the folder was listed is refused before the folder is made, as one Graph refuses is`() {
+        namingFolder()
+        fake.addFile(notes, "Plan", ByteArray(10))
+        createFolder("Plan")
+        subtitle("Plan is already in Notes, so choose another name")
+        assertTrue(folderCreations().isEmpty())
+
+        fake.fail(FakeGraph.Fault.Status(409, code = "nameAlreadyExists")) { it.method == "POST" && it.path.endsWith("/children") }
+        createFolder("Other")
+        subtitle("Other is already in Notes, so choose another name")
+        title("Notes")
+        assertEquals(null, fake.itemAt("Notes/Other"))
+    }
+
+    @Test
+    fun `a folder OneDrive will not make says so, and offline, says it can't be made, and New folder is disabled`() {
+        namingFolder()
+        fake.fail(FakeGraph.Fault.Status(500, code = "generalException")) { it.method == "POST" && it.path.endsWith("/children") }
+        createFolder("Plan")
+        subtitle("OneDrive couldn't create Plan")
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertTextEquals("Plan")
+
+        fake.close()
+        createFolder("Plan")
+        subtitle("Plan can't be created while offline")
+        compose.onNodeWithTag("name-field").assertTextEquals("Plan")
+        back()
+        onUi(picker::foreground)
+        compose.onNodeWithTag("new-folder").assertIsNotEnabled()
+        compose.onNodeWithTag("new-file").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `a folder made whose answer is lost is found in the folder's listing, and entered`() {
+        namingFolder()
+        fake.fail(FakeGraph.Fault.LoseAnswer) { it.method == "POST" && it.path.endsWith("/children") }
+        createFolder("Plan")
+        title("Plan")
+        assertEquals(listOf("OneDrive", "Notes", "Plan"), lastFolder())
+        assertEquals(1, fake.childNames(notes).count { it == "Plan" })
+    }
+
+    @Test
+    fun `a folder slow to make says so, after a second with Cancel, which stops waiting for it`() {
+        val calls = QueuedExecutor()
+        namingFolder(calls)
+        createFolder("Plan")
+        subtitle("Creating…")
+        waitFor(2)
+        compose.onNodeWithTag("opening").assertTextEquals("Creating Plan… 2 s")
+        compose.onNodeWithTag("cancel-opening").performClick()
+        subtitle("Stopped creating Plan after 2 s")
+        onUi(calls::runAll)
+        title("Notes")
+        assertTrue(folderCreations().isEmpty())
+    }
+
+    @Test
+    fun `a folder made from New has the field that names a new file open in it`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        repeat(3) { back() }
+        compose.onNodeWithTag("new").performClick()
+        title("Notes")
+        compose.onNodeWithTag("name-field").assertTextEquals("Untitled.md")
+        back()
+        compose.onNodeWithTag("new-folder").performClick()
+        compose.waitForIdle()
+        createFolder("Plan")
+        title("Plan")
+        compose.onNodeWithTag("name-field").assertTextEquals("Untitled.md")
+        subtitle("New file in OneDrive › Notes › Plan")
+
+        create("Draft.md")
+        waitUntil("the new file to open") { navigation.current is Screen.Editor }
+        assertEquals(listOf("Draft.md"), fake.childNames(fake.itemAt("Notes/Plan")!!.id))
+    }
+
+    @Test
+    fun `a folder made from Save as has the field open in it with the name Save as offers`() {
+        val ideas = savingAs()
+        back()
+        compose.onNodeWithTag("new-folder").performClick()
+        compose.waitForIdle()
+        subtitle("New folder in OneDrive › Notes")
+        createFolder("Plan")
+        title("Plan")
+        compose.onNodeWithTag("name-field").assertTextEquals(proposed("ideas.md"))
+        compose.onNodeWithTag("save-as").assertTextEquals("Save")
+        subtitle("Save as a new file in OneDrive › Notes › Plan")
+        assertTrue(ideas.dirty)
     }
 
     /** The requests that renamed an item, as `rename` does. */

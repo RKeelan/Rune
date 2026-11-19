@@ -53,7 +53,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 412 `notAllowed`. A `PATCH` of an item that gives its `name` renames it, which changes its `eTag`, and its `cTag` only
  * if [renameChangesCTag]. A `PUT` of a file's content by its folder's ID and its name creates it, or with `conflictBehavior=fail`
  * answers 409 `nameAlreadyExists` for a name the folder holds, whatever its case, and 404 `itemNotFound` for a folder deleted
- * ([delete]), as Graph's documentation says.
+ * ([delete]), as Graph's documentation says. A `POST` to a folder's `children` with a `folder` facet creates a folder, or answers
+ * 409 `nameAlreadyExists` for a name the folder holds, whatever its case.
  *
  * So that a fake the emulator reaches can be changed from the PC, as another device might change the drive, a `POST` to
  * `/fake/write?path=<path>` replaces the content of the file at that path from the root, such as `Notes/Log.md`, with the
@@ -474,7 +475,11 @@ class FakeGraph(
         }
         CHILDREN.matchEntire(path)?.let { match ->
             val (drive, id) = match.destructured
-            return children(drive, decode(id), request.query)
+            return when (request.method) {
+                "GET" -> children(drive, decode(id), request.query)
+                "POST" -> createFolder(drive, decode(id), request)
+                else -> Answer(405)
+            }
         }
         ITEM.matchEntire(path)?.let { match ->
             val (drive, id) = match.destructured
@@ -569,6 +574,32 @@ class FakeGraph(
 
                 else -> return Answer(409, graphError("nameAlreadyExists"))
             }
+        }
+        return json(201, itemJson(item))
+    }
+
+    /**
+     * Creates a folder, as a `POST` to a folder's `children` whose body gives a `name` and a `folder` facet does, unless the folder
+     * holds an item of that name, whatever its case, which with `conflictBehavior` `fail`, which it takes as the default, Graph
+     * refuses with 409 `nameAlreadyExists`. A name that is empty or holds a character OneDrive refuses is refused with 400
+     * `invalidRequest`, and a folder deleted ([delete]) gives 404 `itemNotFound`.
+     */
+    private fun createFolder(drive: String, parentId: String, request: Recorded): Answer {
+        val body =
+            try {
+                Json.parseToJsonElement(request.body.decodeToString()) as? JsonObject
+            } catch (_: SerializationException) {
+                null
+            } ?: return Answer(400, graphError("invalidRequest"))
+        val name = (body["name"] as? JsonPrimitive)?.content
+        if (name.isNullOrEmpty() || name.any { it in FORBIDDEN } || body["folder"] !is JsonObject) return Answer(400, graphError("invalidRequest"))
+        val behaviour = (body["@microsoft.graph.conflictBehavior"] as? JsonPrimitive)?.content ?: "fail"
+        val item = synchronized(lock) {
+            val parent = itemIn(drive, parentId)?.takeIf { it.isFolder } ?: return Answer(404, graphError("itemNotFound"))
+            val taken = items.values.any { it.parentId == parent.id && it.name.equals(name, ignoreCase = true) }
+            if (taken && behaviour == "fail") return Answer(409, graphError("nameAlreadyExists"))
+            if (taken) return Answer(400, graphError("invalidRequest"))
+            add(parent.id, name, isFolder = true, content = ByteArray(0))
         }
         return json(201, itemJson(item))
     }

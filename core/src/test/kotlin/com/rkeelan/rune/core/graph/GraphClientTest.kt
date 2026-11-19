@@ -3,6 +3,10 @@ package com.rkeelan.rune.core.graph
 import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.eventually
 import com.rkeelan.rune.core.returnsAtOnce
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -14,8 +18,8 @@ import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
 /**
- * Graph's calls against the fake: listing a folder across pages, fetching items, creating an empty file without ever replacing
- * one, and what becomes of a call Graph refuses, throttles, stalls, or drops, or whose answer is lost.
+ * Graph's calls against the fake: listing a folder across pages, fetching items, creating an empty file or folder without ever
+ * replacing an item, and what becomes of a call Graph refuses, throttles, stalls, or drops, or whose answer is lost.
  */
 class GraphClientTest {
     private val fake = FakeGraph()
@@ -159,6 +163,31 @@ class GraphClientTest {
         assertTrue(client.createEmptyFile(fake.root, "New.md", Cancellation()) is GraphResult.Failed)
         assertEquals(listOf("New.md"), fake.childNames(fake.rootId))
         assertEquals(GraphResult.Conflict("nameAlreadyExists"), client.createEmptyFile(fake.root, "New.md", Cancellation()))
+    }
+
+    @Test
+    fun `New folder creates a folder with a POST that names it and asks to fail on a name taken`() {
+        val created = success(client.createFolder(fake.root, "Archive", Cancellation()))
+        assertEquals("Archive", created.name)
+        assertTrue(created.isFolder)
+        assertEquals(fake.rootId, created.parent?.itemId)
+        assertTrue(fake.item(created.ref.itemId)!!.isFolder)
+        val post = fake.graphRequests.single { it.method == "POST" }
+        assertTrue(post.path, post.path.endsWith("/items/${fake.rootId}/children"))
+        val body = buildJsonObject {
+            put("name", "Archive")
+            putJsonObject("folder") {}
+            put("@microsoft.graph.conflictBehavior", "fail")
+        }
+        assertEquals(body, Json.parseToJsonElement(post.body.decodeToString()))
+    }
+
+    @Test
+    fun `New folder never replaces an item of the same name, whatever its case`() {
+        val existing = fake.addFile(fake.rootId, "Archive", "kept".toByteArray())
+        assertEquals(GraphResult.Conflict("nameAlreadyExists"), client.createFolder(fake.root, "archive", Cancellation()))
+        assertArrayEquals("kept".toByteArray(), fake.item(existing)!!.content)
+        assertEquals(listOf("Archive"), fake.childNames(fake.rootId))
     }
 
     @Test

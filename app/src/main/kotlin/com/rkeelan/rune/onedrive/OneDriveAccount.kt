@@ -209,6 +209,40 @@ class OneDriveAccount(
     }
 
     /**
+     * Creates an empty folder called [name] in [folder] on the listing threads, unless the folder holds an item of that name, and
+     * tells [done], on the main thread, what came of it: the folder, or [GraphResult.Conflict] for a name taken. A creation whose
+     * answer was lost, or that Cancel stopped while it was sent, may have been made all the same, so [folder] is then listed, and a
+     * folder of that name it holds counts as the one made, since the caller found none there before. Whatever the calls throw is
+     * caught there and reported as a failure, as for [list].
+     */
+    fun createFolder(folder: FolderStep, name: String, cancel: Cancellation, done: (GraphResult<GraphItem>) -> Unit) {
+        calls.execute {
+            val started = System.nanoTime()
+            val result = try {
+                createFolderNow(folder, name, cancel)
+            } catch (e: Exception) {
+                // Only the class: a message could quote a URL.
+                GraphResult.Failed(e.javaClass.simpleName)
+            }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            // A failure's reason never holds a token or a pre-authenticated URL (see GraphResult.Failed).
+            runeLog(
+                when (result) {
+                    is GraphResult.Success -> "created folder $name in ${folder.name} in $millis ms"
+
+                    is GraphResult.Failed -> {
+                        val offline = if (result.offline) " (offline)" else ""
+                        "creating folder $name in ${folder.name} failed after $millis ms: ${result.reason}$offline"
+                    }
+
+                    else -> "creating folder $name in ${folder.name} after $millis ms: $result"
+                },
+            )
+            main.post { done(result) }
+        }
+    }
+
+    /**
      * Makes an empty file called [name] in [folder] on the listing threads, for a file deleted from OneDrive to be saved to, and
      * tells [done], on the main thread, what came of it: the file, or [GraphResult.Conflict] for a name taken, or
      * [GraphResult.NotFound] for a folder no longer in OneDrive. A name taken by an empty file of exactly that name is no conflict,
@@ -329,6 +363,19 @@ class OneDriveAccount(
         folder.ref?.let { return graph.createEmptyFile(it, name, cancel) }
         val root = graph.root(cancel)
         return if (root is GraphResult.Success) graph.createEmptyFile(root.value.ref, name, cancel) else root
+    }
+
+    /** The folder creation itself (see [createFolder]). */
+    private fun createFolderNow(folder: FolderStep, name: String, cancel: Cancellation): GraphResult<GraphItem> {
+        val parent = folder.ref ?: when (val root = graph.root(cancel)) {
+            is GraphResult.Success -> root.value.ref
+            else -> return root
+        }
+        val created = graph.createFolder(parent, name, cancel)
+        val unanswered = (created is GraphResult.Failed && !created.offline) || created == GraphResult.Cancelled
+        if (!unanswered) return created
+        val listed = graph.children(parent, Cancellation()) as? GraphResult.Success ?: return created
+        return listed.value.firstOrNull { it.isFolder && it.name.equals(name, ignoreCase = true) }?.let { GraphResult.Success(it) } ?: created
     }
 
     // Every result but Success holds no value, so any other the root call gives is the listing's.

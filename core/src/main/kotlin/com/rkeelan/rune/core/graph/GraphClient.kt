@@ -2,6 +2,7 @@ package com.rkeelan.rune.core.graph
 
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import java.net.URI
 import java.net.URISyntaxException
 import java.nio.file.Path
@@ -63,6 +64,21 @@ class GraphClient(
     fun createEmptyFile(folder: ItemRef, name: String, cancel: Cancellation): GraphResult<GraphItem> = graphResult {
         val url = "${itemUrl(folder)}:/${encodeSegment(name)}:/content?@microsoft.graph.conflictBehavior=fail"
         GraphResult.Success(decode<WireItem>(call("PUT", url, cancel, RequestBody.of(ByteArray(0)), "text/plain").body).toItem(folder.driveId))
+    }
+
+    /**
+     * Creates an empty folder called [name] in [folder], or returns [GraphResult.Conflict] if the folder already holds an item of
+     * that name, which it leaves as it is. `conflictBehavior` is in the body, as the documentation for creating a folder gives it.
+     */
+    fun createFolder(folder: ItemRef, name: String, cancel: Cancellation): GraphResult<GraphItem> = graphResult {
+        val body =
+            buildJsonObject {
+                put("name", name)
+                putJsonObject("folder") {}
+                put("@microsoft.graph.conflictBehavior", "fail")
+            }.toString().toByteArray()
+        val answer = call("POST", "${itemUrl(folder)}/children", cancel, RequestBody.of(body), "application/json")
+        GraphResult.Success(decode<WireItem>(answer.body).toItem(folder.driveId))
     }
 
     /**
