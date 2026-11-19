@@ -59,7 +59,10 @@ class ScreenActions(
     val newOnPhoneIn: (String, String) -> Unit = { _, _ -> },
     /** Starts the system's create-document picker with the name given, as This phone does in the picker that Save as shows. */
     val saveAsOnPhone: (String) -> Unit = {},
-    /** Opens a file opened before, a recent file or a restored document, by its key, and shows it once its first page is in. */
+    /**
+     * Opens a file opened before, a recent file or a restored document, by its key, where the editor was when Rune last left it, and
+     * shows it once its first page is in.
+     */
     val reopen: (String) -> Unit,
     /**
      * Opens a restored document by its key, as tapping its tab does in the editor shown on [Screen], and shows its tab once its first
@@ -103,6 +106,7 @@ fun RuneScreens(
     val activity = LocalActivity.current
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         documents.flushJournals()
+        documents.rememberPositions()
         // Android may kill the process once Rune is out of view, which would bring the document back as restored. An activity
         // stopped only to be made again for a change of configuration, such as the theme, leaves the offer to the next one.
         if (activity?.isChangingConfigurations != true) closing.finish()

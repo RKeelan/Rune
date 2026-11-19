@@ -98,11 +98,11 @@ class MainActivity : ComponentActivity() {
                 saveAsOnPhone = { name -> saveAsFile.launch(name) },
                 reopen = { key ->
                     opening = interactions.startPending("open-file")
-                    open(fileFor(key), OpenAt.Start, from = Screen.Home)
+                    open(fileFor(key), OpenAt.Remembered, from = Screen.Home)
                 },
                 reopenTab = { key, from, failed ->
                     opening = interactions.startPending("open-file")
-                    open(fileFor(key), OpenAt.Start, from, failed)
+                    open(fileFor(key), OpenAt.Remembered, from, failed)
                 },
                 createEditor = { context ->
                     EditorView(context, app.editorFaces(EDITOR_TEXT_SP * context.resources.configuration.fontScale)).apply {
@@ -127,7 +127,7 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) handle(intent)
         // The editor on top when Android killed the process comes back once its file has opened again, if Home is still on top.
-        recreated?.reopen?.let { open(fileFor(it), OpenAt.Start, from = Screen.Home) }
+        recreated?.reopen?.let { open(fileFor(it), OpenAt.Remembered, from = Screen.Home) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -177,7 +177,7 @@ class MainActivity : ComponentActivity() {
         applyTuning(intent, app)
         if ((intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_EDIT) && uri != null) {
             keepAccess(uri)
-            open(SafFile(applicationContext, uri), OpenAt.Start, from = null)
+            open(SafFile(applicationContext, uri), OpenAt.Remembered, from = null)
             return
         }
         val launch = launchFile(intent) ?: return
@@ -206,7 +206,7 @@ class MainActivity : ComponentActivity() {
                 // Started from Home's recent folder, without Rune's picker.
                 navigation.current
             }
-        open(SafFile(applicationContext, uri), OpenAt.Start, from)
+        open(SafFile(applicationContext, uri), OpenAt.Remembered, from)
     }
 
     /**

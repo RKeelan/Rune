@@ -134,6 +134,22 @@ class MainThreadReadsTest {
     }
 
     @Test
+    fun `opening deep in the file where the editor was reads its first screen before it is shown, not on the main thread`() {
+        // Nothing but the open itself reads the file, so the page at the top is in only if the open read it.
+        val file = slow(hangRead = { Thread.currentThread().name.startsWith("index-") || isReader() })
+        val top = text.indexOf("line ${"15000".padStart(9, '0')}\n").toLong()
+        var opened: OpenDocument? = null
+        documents().open(file, OpenAt.Position(SavedPosition(top, selectionStart = top + 3))) { opened = it }
+        waitFor("${file.name} to open") { opened != null }
+        val document = opened!!
+        assertEquals(top, document.position.anchor.start)
+        assertEquals(top + 3, document.position.selectionStart)
+
+        assertEquals(text.substring(top.toInt(), top.toInt() + 15), String(document.document.tree.bytes(top, 15)))
+        assertNoMainThreadReads(file)
+    }
+
+    @Test
     fun `undoing, saving, and reading for Copy read nothing on the main thread`() {
         val file = slow()
         val document = openAndWait(documents(), file)

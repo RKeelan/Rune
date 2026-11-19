@@ -16,6 +16,7 @@ import com.rkeelan.rune.core.graph.ItemRef
 import com.rkeelan.rune.documents.DocumentFile
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.OneDriveFile
+import com.rkeelan.rune.documents.OpenAt
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.PhoneFolder
 import com.rkeelan.rune.documents.SafFile
@@ -366,7 +367,7 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         val waiting = Waiting(item.name, file.key, screen, SystemClock.elapsedRealtime()) { documents.cancelOpening(file.key) }
         this.waiting = waiting
         val opens =
-            documents.open(file, onFailed = { why ->
+            documents.open(file, OpenAt.Remembered, onFailed = { why ->
                 if (this.waiting !== waiting) return@open
                 this.waiting = null
                 if (navigation.current == screen) message = screen to why

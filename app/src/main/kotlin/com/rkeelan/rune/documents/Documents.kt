@@ -17,7 +17,10 @@ import com.rkeelan.rune.core.MergeBase
 import com.rkeelan.rune.core.MergeOutcome
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PieceTree
+import com.rkeelan.rune.core.Utf8
+import com.rkeelan.rune.editor.Blocks
 import com.rkeelan.rune.editor.EditorPosition
+import com.rkeelan.rune.editor.ScrollAnchor
 import com.rkeelan.rune.runeLog
 import com.rkeelan.rune.sinceProcessStart
 import java.io.File
@@ -27,13 +30,20 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-/** Where to open a file: at its start, at a byte offset, or at the start of a zero-based line. */
+/**
+ * Where to open a file: at its start, at a byte offset, at the start of a zero-based line, at a [SavedPosition], or where the editor
+ * was when Rune last left the file, as its tab or the recent files remember it, if they do, and otherwise at its start.
+ */
 sealed interface OpenAt {
     data object Start : OpenAt
 
     data class Offset(val offset: Long) : OpenAt
 
     data class Line(val line: Long) : OpenAt
+
+    data class Position(val position: SavedPosition) : OpenAt
+
+    data object Remembered : OpenAt
 }
 
 /**
@@ -272,6 +282,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
      */
     fun open(file: DocumentFile, at: OpenAt = OpenAt.Start, onFailed: ((String) -> Unit)? = null, onOpened: (OpenDocument) -> Unit): Boolean {
         if (moves[file.key]?.to?.key == file.key) return false
+        val from = if (at == OpenAt.Remembered) remembered(file.key)?.let(OpenAt::Position) ?: OpenAt.Start else at
         reclaim(file.key)
         closing.firstOrNull { it.key == file.key }?.let { document ->
             closing.remove(document)
@@ -280,12 +291,12 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
             if (!host.isPrivate(document.key)) recents.opened(document.file)
         }
         find(file.key)?.let { document ->
-            if (at is OpenAt.Offset) document.position = document.position.jumpingTo(at.offset)
+            if (from is OpenAt.Offset) document.position = document.position.jumpingTo(from.offset)
             onOpened(document)
             return true
         }
         if (file.key in opening) return false
-        val attempt = Opening(file, at, onFailed, onOpened, after = journalWork[file.key] ?: cleaned)
+        val attempt = Opening(file, from, onFailed, onOpened, after = journalWork[file.key] ?: cleaned)
         followJournalWork(file.key, attempt.journalDone)
         opening[file.key] = attempt
         openingChanged()
@@ -395,7 +406,13 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
         try {
             document.openedAt = attempt.requested
             // Through the document rather than the file, whose offsets differ from the document's once a journal has been replayed.
-            document.position = EditorPosition.at(resolve(document.document.tree, attempt.at, attempt::isCancelled))
+            val at = attempt.at
+            document.position =
+                if (at is OpenAt.Position) {
+                    restoredPosition(document.document.tree, at.position)
+                } else {
+                    EditorPosition.at(resolve(document.document.tree, at, attempt::isCancelled))
+                }
             document.loadFirstScreen()
         } catch (e: IOException) {
             document.abandon()
@@ -527,6 +544,12 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
         if (document.isReloading) {
             runeLog("${document.name} was not closed, since it is reloading")
             return -1
+        }
+        // So that opening the file again from the recent files returns to where the editor was.
+        when (document) {
+            is OpenDocument -> if (!host.isPrivate(document.key)) recents.remember(mapOf(document.key to SavedPosition.of(positionOf(document))))
+            is RestoredDocument -> document.identity?.position?.let { recents.remember(mapOf(document.key to it)) }
+            is KeptJournal -> {}
         }
         return when (document) {
             is OpenDocument -> {
@@ -1354,7 +1377,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
             } else {
                 if (restoredFor(key) == null) {
                     val file = if (key == attempt.to.key) attempt.to else document.file
-                    val listed = RestoredDocument(key, name, file.location, RecentFile.of(file, 0))
+                    val listed = RestoredDocument(key, name, file.location, RecentFile.of(file, 0, SavedPosition.of(positionOf(document))))
                     restored.add(0, listed)
                     tabs.add(if (tab < 0) tabs.size else tab.coerceAtMost(tabs.size), listed)
                     tabsChanged()
@@ -1407,8 +1430,13 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
     private fun recordOf(tab: ListedDocument): RecordedTab? {
         if (host.isPrivate(tab.key)) return null
         return when (tab) {
-            is OpenDocument -> RecordedTab(RecentFile.of(tab.file, 0), moves[tab.key]?.to?.takeIf { it.key != tab.key }?.let { RecentFile.of(it, 0) })
+            is OpenDocument -> {
+                val position = SavedPosition.of(positionOf(tab))
+                RecordedTab(RecentFile.of(tab.file, 0, position), moves[tab.key]?.to?.takeIf { it.key != tab.key }?.let { RecentFile.of(it, 0, position) })
+            }
+
             is RestoredDocument -> RecordedTab(tab.identity?.copy(name = tab.name) ?: RecentFile(tab.key, tab.name, tab.location, 0))
+
             is KeptJournal -> null
         }
     }
@@ -1458,6 +1486,28 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
 
     /** Writes each open document's journal to storage, as on going to the background, where the app may be killed. */
     fun flushJournals() = open.forEach { it.flushJournal() }
+
+    /**
+     * Records where the editor is in each document, in the record of the tabs and among the recent files, as when Rune leaves the
+     * screen, after which Android may kill it without warning.
+     */
+    fun rememberPositions() {
+        tabsChanged()
+        val positions = HashMap<String, SavedPosition?>()
+        for (document in open) if (!host.isPrivate(document.key)) positions[document.key] = SavedPosition.of(positionOf(document))
+        for (document in restored) document.identity?.position?.let { positions[document.key] = it }
+        recents.remember(positions)
+    }
+
+    /** Where the editor is in [document]: where its view is now, if one shows it, or where the last view to show it left it. */
+    private fun positionOf(document: OpenDocument): EditorPosition = document.listener?.position() ?: document.position
+
+    /**
+     * Where the editor was in the file [key] names when Rune last left it: as its restored document's tab recorded it, if it
+     * recorded one, which is more recent than the recent files, or else as the recent files do. A restored document's tab without a
+     * position, as one recorded before positions were kept, leaves the recent files' in place.
+     */
+    private fun remembered(key: String): SavedPosition? = restoredFor(key)?.identity?.position ?: recents.files.firstOrNull { it.key == key }?.position
 
     /**
      * A file being opened. Once [cancel] is called, its thread goes on waiting for the provider, since a call to another process
@@ -1596,11 +1646,56 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
         }
 
         /**
+         * [saved] in [tree], which may have changed since it was saved. Each offset is kept within the text and moved back to the
+         * start of its character. A top the editor lays out from, the start of a line or a character in a line too long to be one
+         * block, keeps its row and pixels, so that an unchanged file shows exactly what it showed; any other top is shown from the
+         * start of its line, which the editor finds. Reads at most a few pages, on the calling thread.
+         */
+        internal fun restoredPosition(tree: PieceTree, saved: SavedPosition): EditorPosition {
+            val length = tree.length
+
+            // A character has at most four bytes, so its start is at most three continuation bytes back.
+            fun boundary(offset: Long): Long {
+                var at = offset.coerceIn(0, length)
+                var back = 0
+                while (back < 3 && at in 1 until length && Utf8.isContinuation(tree.byteAt(at))) {
+                    at--
+                    back++
+                }
+                return at
+            }
+            val start = boundary(saved.selectionStart)
+            val end = boundary(saved.selectionEnd)
+            val top = saved.top
+            return if (top <= length && boundary(top) == top && laysOutFrom(tree, top)) {
+                EditorPosition(ScrollAnchor(top, saved.row, saved.pixel), start, end)
+            } else {
+                EditorPosition(ScrollAnchor(0), start, end, jump = top.coerceIn(0, length))
+            }
+        }
+
+        /**
+         * Whether the editor lays out a block from [top], at most [PieceTree.length]: the start of a line, or any point in a line
+         * longer than [Blocks.MAX_BLOCK], which it lays out in segments from wherever its top is.
+         */
+        private fun laysOutFrom(tree: PieceTree, top: Long): Boolean {
+            val newline = '\n'.code.toByte()
+            if (top == 0L || tree.byteAt(top - 1) == newline) return true
+            val limit = maxOf(0, top - Blocks.MAX_BLOCK)
+            val before = tree.lastIndexOf(newline, top, limit)
+            if (before < 0 && limit > 0) return true
+            val lineStart = before + 1
+            // A line of one block has its newline, or the end of the text, within a block of its start.
+            val blockEnd = lineStart + Blocks.MAX_BLOCK
+            return blockEnd < tree.length && tree.indexOf(newline, top, blockEnd + 1) < 0
+        }
+
+        /**
          * The byte offset [at] names in [tree], a document's text. A line is found by counting newlines from the start, off the
          * main thread, keeping none of the pages read, until the line is found or [cancelled].
          */
         private fun resolve(tree: PieceTree, at: OpenAt, cancelled: () -> Boolean): Long = when (at) {
-            OpenAt.Start -> 0L
+            OpenAt.Start, OpenAt.Remembered, is OpenAt.Position -> 0L
 
             is OpenAt.Offset -> at.offset.coerceIn(0, tree.length)
 

@@ -695,7 +695,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * Reads, on the calling thread, the pages the editor needs to show the first screen from [at], which is [position]'s unless
      * given. Called before it is shown.
      */
-    internal fun loadFirstScreen(at: Long = position.jump ?: 0L) {
+    internal fun loadFirstScreen(at: Long = position.jump ?: position.anchor.start) {
         val tree = document.tree
         val from = (at - PageCache.DEFAULT_PAGE_SIZE / 8).coerceIn(0, tree.length)
         val to = (at + PageCache.DEFAULT_PAGE_SIZE / 4).coerceIn(from, tree.length)

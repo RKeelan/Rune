@@ -364,6 +364,23 @@ class MoveTest {
     }
 
     @Test
+    fun `a document restored after a failed move keeps where the editor was`() {
+        val documents = testDocuments(dir)
+        val document = open(documents, PathFile(notes))
+        type(document, 5, " big")
+        val position = EditorPosition(ScrollAnchor(0, 0, 4), 3, 5)
+        document.position = position
+
+        assertTrue(documents.move(document, NoType(renamed), onFailed = {}) { throw AssertionError("moved") })
+        main.idle()
+        assertEquals(SavedPosition(0, 0, 4, 3, 5), documents.restored.single().identity?.position)
+        var reopened: OpenDocument? = null
+        documents.open(PathFile(renamed), OpenAt.Remembered) { reopened = it }
+        main.idle()
+        assertEquals(position, reopened?.position)
+    }
+
+    @Test
     fun `a copy left in the journal's directory, as one cancelled by the move may be, is deleted once the journal has moved`() {
         val documents = testDocuments(dir)
         val document = open(documents, PathFile(notes))

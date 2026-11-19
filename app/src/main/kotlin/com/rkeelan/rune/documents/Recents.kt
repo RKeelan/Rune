@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.graph.ItemRef
+import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.onedrive.FolderStep
 import com.rkeelan.rune.runeLog
 import kotlinx.serialization.Serializable
@@ -20,7 +21,8 @@ import java.util.concurrent.Executor
  * A file opened before: its [key] (see [DocumentFile.key]), [name], and [location], and when it was last opened. A file in OneDrive
  * also has its drive's ID and its own, [driveId] and [itemId], as Graph gave them, which Graph's requests use, since its key holds
  * them only in lower case, and those of the folder it was last known to be in, [parentDriveId] and [parentId], if that is known,
- * where saving makes the file again once it has been deleted.
+ * where saving makes the file again once it has been deleted. [position] is where the editor was in it when Rune last left it, if
+ * anywhere but the start, which opening it again returns to.
  */
 @Serializable
 data class RecentFile(
@@ -32,6 +34,7 @@ data class RecentFile(
     val itemId: String? = null,
     val parentDriveId: String? = null,
     val parentId: String? = null,
+    val position: SavedPosition? = null,
 ) {
     /** The file in OneDrive this names, by its IDs as Graph gave them, if it is one. */
     val ref: ItemRef? get() = if (driveId != null && itemId != null) ItemRef(driveId, itemId) else null
@@ -40,12 +43,36 @@ data class RecentFile(
     val parent: ItemRef? get() = if (parentDriveId != null && parentId != null) ItemRef(parentDriveId, parentId) else null
 
     companion object {
-        /** [document] as a recent file, opened at [openedAt]. */
-        fun of(document: DocumentFile, openedAt: Long): RecentFile {
+        /** [document] as a recent file, opened at [openedAt], with the editor at [position]. */
+        fun of(document: DocumentFile, openedAt: Long, position: SavedPosition? = null): RecentFile {
             val onedrive = document as? OneDriveFile
             val ref = onedrive?.ref
             val parent = onedrive?.parent
-            return RecentFile(document.key, document.name, document.location, openedAt, ref?.driveId, ref?.itemId, parent?.driveId, parent?.itemId)
+            return RecentFile(document.key, document.name, document.location, openedAt, ref?.driveId, ref?.itemId, parent?.driveId, parent?.itemId, position)
+        }
+    }
+}
+
+/**
+ * Where the editor was in a document, as the recent files and the record of the tabs keep it: the byte offset of the block at the
+ * top, [top], the wrapped [row] within it at the top of the view, [pixel] rows of pixels of that row scrolled above the top, and the
+ * selection from [selectionStart] to [selectionEnd] (see [EditorPosition]). The offsets are the document's, which may no longer fit
+ * the file if it has changed since.
+ */
+@Serializable
+data class SavedPosition(val top: Long, val row: Int = 0, val pixel: Int = 0, val selectionStart: Long = 0, val selectionEnd: Long = selectionStart) {
+    companion object {
+        /** [position] as the editor left it, or null for the start of the document with nothing selected, which needs no keeping. */
+        fun of(position: EditorPosition): SavedPosition? {
+            val jump = position.jump
+            val saved =
+                if (jump != null) {
+                    SavedPosition(jump, selectionStart = position.selectionStart, selectionEnd = position.selectionEnd)
+                } else {
+                    val anchor = position.anchor
+                    SavedPosition(anchor.start, anchor.row, anchor.pixel, position.selectionStart, position.selectionEnd)
+                }
+            return saved.takeUnless { it == SavedPosition(0) }
         }
     }
 }
@@ -114,7 +141,8 @@ class Recents(
 
     /** Records that [document] was opened at [now], moving it, and the folder it is in if Rune knows the way there, to the top. */
     fun opened(document: DocumentFile, now: Long = System.currentTimeMillis()) {
-        update(listOf(RecentFile.of(document, now)) + files.filter { it.key != document.key })
+        val position = files.firstOrNull { it.key == document.key }?.position
+        update(listOf(RecentFile.of(document, now, position)) + files.filter { it.key != document.key })
         folderOf(document, now)?.let(::used)
     }
 
@@ -122,7 +150,8 @@ class Recents(
      * Records [document]'s name as it now is, and for a file in OneDrive the folder it is in, as when its provider has been asked
      * for them, without moving it.
      */
-    fun renamed(document: DocumentFile) = update(files.map { if (it.key == document.key) RecentFile.of(document, it.openedAt).withParentOf(it) else it })
+    fun renamed(document: DocumentFile) =
+        update(files.map { if (it.key == document.key) RecentFile.of(document, it.openedAt, it.position).withParentOf(it) else it })
 
     /** Records that the file [key] names is now called [name], without moving it. */
     fun renamed(key: String, name: String) = update(files.map { if (it.key == key) it.copy(name = name) else it })
@@ -133,8 +162,17 @@ class Recents(
      * of the folders, as one a file was made in.
      */
     fun moved(from: String, document: DocumentFile, now: Long = System.currentTimeMillis()) {
-        update(files.filter { it.key != document.key }.map { if (it.key == from) RecentFile.of(document, it.openedAt) else it })
+        update(files.filter { it.key != document.key }.map { if (it.key == from) RecentFile.of(document, it.openedAt, it.position) else it })
         folderOf(document, now)?.let(::used)
+    }
+
+    /**
+     * Records [positions], where the editor was in each file by its key, without moving any, so that opening the file again returns
+     * there. A file not among the recent files is left out.
+     */
+    fun remember(positions: Map<String, SavedPosition?>) {
+        if (files.none { it.key in positions && it.position != positions[it.key] }) return
+        update(files.map { if (it.key in positions) it.copy(position = positions[it.key]) else it })
     }
 
     /** Forgets [key], as for a file that can no longer be opened, or one swiped off Home. */
