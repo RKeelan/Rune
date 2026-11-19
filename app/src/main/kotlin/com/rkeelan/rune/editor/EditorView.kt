@@ -1693,6 +1693,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
         }
 
+    /** The version shown, and the selection in it, or the cursor twice, for the word count; null while no document is shown. */
+    fun wordCountTarget(): Triple<PieceTree, Long, Long>? {
+        val tree = document?.tree ?: return null
+        return Triple(tree, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd))
+    }
+
     fun selectAll() {
         // Selecting a whole multi-gigabyte document is legal; the keyboard's window then holds only the end with the cursor.
         selectionStart = 0

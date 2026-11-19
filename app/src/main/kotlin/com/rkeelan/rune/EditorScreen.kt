@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.OpenDocument.CannotResolve
 import com.rkeelan.rune.documents.SaveState
+import com.rkeelan.rune.documents.WordCounting
 import com.rkeelan.rune.documents.formatWait
 import com.rkeelan.rune.editor.EditorColours
 import com.rkeelan.rune.editor.EditorView
@@ -122,6 +124,21 @@ fun EditorScreen(
 
     // Whether the field names the file to save in place of one deleted from OneDrive, rather than renaming the file.
     var savingAs by remember(document) { mutableStateOf(false) }
+
+    // The word count the box shows, while it is up. It counts the version shown when Word count was chosen, which the box, being
+    // modal, keeps from being edited.
+    var counting by remember(document) { mutableStateOf<WordCounting?>(null) }
+    fun countWords() {
+        val (version, from, to) = editor?.wordCountTarget() ?: return
+        counting = document.countWords(version, from, to)
+    }
+    counting?.let { shown ->
+        WordCountBox(shown) {
+            shown.cancel()
+            counting = null
+        }
+    }
+    DisposableEffect(document) { onDispose { counting?.cancel() } }
     fun stopRenaming() {
         renaming = false
         savingAs = false
@@ -368,6 +385,7 @@ fun EditorScreen(
                             onSelectAll = { editor?.selectAll() },
                             onGoToStart = { editor?.goToStart() },
                             onGoToEnd = { editor?.goToEnd() },
+                            onWordCount = ::countWords,
                             canCheckEdits = false,
                             onCheckEdits = {},
                             onOpen = onOpen,
@@ -411,6 +429,7 @@ fun EditorScreen(
                     onSelectAll = { editor?.selectAll() },
                     onGoToStart = { editor?.goToStart() },
                     onGoToEnd = { editor?.goToEnd() },
+                    onWordCount = ::countWords,
                     canCheckEdits = document.suspect && !reloading,
                     onCheckEdits = {
                         reviewing = true
@@ -562,6 +581,7 @@ fun EditorBar(
     onSelectAll: () -> Unit,
     onGoToStart: () -> Unit,
     onGoToEnd: () -> Unit,
+    onWordCount: () -> Unit = {},
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
     onOpen: () -> Unit = {},
@@ -592,6 +612,7 @@ fun EditorBar(
             onSelectAll,
             onGoToStart,
             onGoToEnd,
+            onWordCount,
             canCheckEdits,
             onCheckEdits,
             onOpen,
@@ -618,6 +639,7 @@ private fun BarMenu(
     onSelectAll: () -> Unit,
     onGoToStart: () -> Unit,
     onGoToEnd: () -> Unit,
+    onWordCount: () -> Unit,
     canCheckEdits: Boolean,
     onCheckEdits: () -> Unit,
     onOpen: () -> Unit,
@@ -647,6 +669,10 @@ private fun BarMenu(
             MenuItem("Go to end", "menu-end") {
                 open = false
                 onGoToEnd()
+            }
+            MenuItem("Word count", "menu-word-count") {
+                open = false
+                onWordCount()
             }
             // Only for a document whose edits were put back on a changed file.
             if (canCheckEdits) {

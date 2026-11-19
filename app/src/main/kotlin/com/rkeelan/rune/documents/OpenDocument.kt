@@ -34,6 +34,7 @@ import com.rkeelan.rune.core.Replacement
 import com.rkeelan.rune.core.Save
 import com.rkeelan.rune.core.SourceChangedException
 import com.rkeelan.rune.core.Span
+import com.rkeelan.rune.core.graph.DownloadStoppedException
 import com.rkeelan.rune.core.graph.Downloaded
 import com.rkeelan.rune.core.graph.GraphResult
 import com.rkeelan.rune.core.highlight.Dialect
@@ -815,6 +816,63 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                 }
             host.main.post { if (!released && read == textReads) onRead(text) }
         }
+    }
+
+    /**
+     * Counts the words and characters of [version], and of [from] until [to] in it and the text before and after, on a thread of
+     * its own, reading around the page cache as saving does, so that neither the main thread nor the pages on screen are touched.
+     * The counts arrive on the main thread as each is made, unless the count is cancelled or the document closes. A read that fails
+     * stops the count, which says why, as the file having changed or only part of it having arrived; the page cache tells the
+     * document of the failure, as it does for any read. Nothing thrown escapes the thread.
+     */
+    fun countWords(version: PieceTree, from: Long, to: Long): WordCounting {
+        val counting = WordCounting(hasSelection = from != to)
+        val length = version.length
+        thread(name = "count-$name", isDaemon = true) {
+            fun post(action: () -> Unit) = host.main.post { if (!released && !counting.cancelled) action() }
+            val buffer = ByteArray(WordCounting.CHUNK)
+            var read = 0L
+            var reported = 0f
+            val progress = { n: Long ->
+                read += n
+                val fraction = if (length == 0L) 1f else read.toFloat() / length
+                // Often enough for the percentage to move, and no more.
+                if (fraction - reported >= 0.01f) {
+                    reported = fraction
+                    post { counting.fraction = fraction }
+                }
+            }
+            try {
+                val selection = WordCounting.count(version, from, to, counting, buffer, progress) ?: return@thread
+                post { counting.selection = selection }
+                val after = WordCounting.count(version, to, length, counting, buffer, progress) ?: return@thread
+                post { counting.after = after }
+                val before = WordCounting.count(version, 0, from, counting, buffer, progress) ?: return@thread
+                val file = before.join(selection).join(after)
+                post {
+                    counting.before = before
+                    counting.file = file
+                    counting.fraction = 1f
+                }
+            } catch (e: IOException) {
+                // A read of the file that fails is reported to the document by the read itself; the box says only why it stopped.
+                runeLog("counting the words of $name could not read the file: $e")
+                post {
+                    // A download that stopped part way has the line under the name say so, and stops reads beyond what arrived.
+                    counting.failed =
+                        when {
+                            e is DownloadStoppedException || arrivalStopped != null -> "Couldn't count: only part of the file arrived"
+                            e is SourceChangedException -> "Couldn't count: the file changed"
+                            else -> "Couldn't count: the file couldn't be read"
+                        }
+                }
+            } catch (e: Exception) {
+                // Anything left uncaught on this thread would end the app.
+                runeLog("counting the words of $name failed: $e")
+                post { counting.failed = "Couldn't count: ${e.message ?: e::class.java.simpleName}" }
+            }
+        }
+        return counting
     }
 
     // Each search for a line has a number, so that only the latest reports, and a search overtaken stops scanning. Written on the
