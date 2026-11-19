@@ -24,7 +24,6 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -42,6 +41,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -356,14 +358,18 @@ fun HomeScreen(
     NavigationHandle(overCloth = true)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets())) {
         ClothTop {
-            Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                Text("Rune", style = MaterialTheme.typography.titleLarge)
-                // Always present, so that nothing below moves when it says something.
-                Text(status, Modifier.testTag("status"), style = subtitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            // 40 dp high, in a 48 dp target, so that it clears the fillet along the bottom of the bar.
-            if (onUpdate != null) ToolButton("Update", onUpdate, Modifier.minimumInteractiveComponentSize().height(40.dp).testTag("update"))
-            HomeMenu(onSettings)
+            OnTitleLine(
+                Modifier.weight(1f),
+                title = {
+                    Column(Modifier.padding(start = 16.dp)) {
+                        Text("Rune", style = MaterialTheme.typography.titleLarge)
+                        // Always present, so that nothing below moves when it says something.
+                        Text(status, Modifier.testTag("status"), style = subtitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                action = onUpdate?.let { { BarTextButton("Update", it, Modifier.testTag("update")) } },
+                menu = { HomeMenu(onSettings) },
+            )
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(kept, key = { "kept:" + it.key }, contentType = { "kept" }) { journal ->
@@ -477,6 +483,36 @@ internal fun UndoSnackbar(message: String, onUndo: () -> Unit, undoTag: String =
             overflow = TextOverflow.Ellipsis,
         )
         BarTextButton("Undo", onUndo, Modifier.testTag(undoTag), colour = colours.inversePrimary, stamped = false)
+    }
+}
+
+/**
+ * [title], then [action], if given, and [menu] at the end of the space it is given, all on the title's first line. The title is as
+ * high as this is, and so sits in the bar as it would alone. The action's label is on the title's first baseline, and the menu is
+ * centred on the middle of the action's capitals, whether or not there is an action. Both are placed by the baseline only, so neither
+ * moves with anything the title's second line says.
+ */
+@Composable
+private fun OnTitleLine(modifier: Modifier, title: @Composable () -> Unit, action: (@Composable () -> Unit)?, menu: @Composable () -> Unit) {
+    // Half the height of a text button's capitals, in labelMedium's Crimson Pro, above the baseline.
+    val capitalsMiddle = MaterialTheme.typography.labelMedium.fontSize * (CRIMSON_CAP_HEIGHT / 2)
+    Layout(content = {
+        title()
+        menu()
+        action?.invoke()
+    }, modifier = modifier) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val dots = measurables[1].measure(loose)
+        val end = measurables.getOrNull(2)?.measure(loose.copy(maxWidth = (loose.maxWidth - dots.width).coerceAtLeast(0)))
+        val ends = dots.width + (end?.width ?: 0)
+        val start = measurables[0].measure(loose.copy(maxWidth = (loose.maxWidth - ends).coerceAtLeast(0)))
+        val width = constraints.maxWidth.takeIf { it != Constraints.Infinity } ?: (start.width + ends)
+        val baseline = start[FirstBaseline]
+        layout(width, start.height.coerceAtLeast(constraints.minHeight)) {
+            start.place(0, 0)
+            end?.place(width - ends, baseline - end[FirstBaseline])
+            dots.place(width - dots.width, baseline - capitalsMiddle.roundToPx() - dots.height / 2)
+        }
     }
 }
 
@@ -667,3 +703,6 @@ private fun Modifier.liftedEdge(offset: () -> Float, shadow: Color): Modifier = 
 }
 
 private val LIFTED_EDGE = Color.Black.copy(alpha = 0.12f)
+
+/** The height of Crimson Pro's capitals as a fraction of its size: 587 of the 1,024 units to its em, as its OS/2 table gives. */
+private const val CRIMSON_CAP_HEIGHT = 587f / 1024

@@ -148,7 +148,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Top bar
 
 * The top bar is cloth, with the bar's edge and fillet along its bottom. It holds Back, as a stamped icon button; the title, in `titleMedium` and `onCloth`, on one line, cut short with an ellipsis; and the subtitle under it, in `bodySmall` italic and `onCloth`, which is always present.
-* Home's top bar has no Back. Its title is in `titleLarge`, and it ends with the overflow menu's stamped icon button, after Update, a tooled button 40 dp high in a 48 dp target, so that it clears the fillet, while Google Play has a newer version.
+* Home's top bar has no Back. Its title is in `titleLarge`, and it ends with the overflow menu's stamped icon button, after Update while Google Play has a newer version. Update is a text button whose label sits on the title's baseline, and the menu's dots are centred on the middle of Update's capitals, whether or not Update is shown, so that both read as part of the title's line and neither moves when the subtitle says something.
 
 ### Bottom bars
 
@@ -159,9 +159,9 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Buttons
 
-* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Tabs, Create, New file here, the picker's Sign in, the Cancel beside a slow open, and Home's Update are tooled buttons. Home's bar holds three, Open, New, and Tabs, sharing its width.
+* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Tabs, Create, New file here, the picker's Sign in, and the Cancel beside a slow open are tooled buttons. Home's bar holds three, Open, New, and Tabs, sharing its width.
 * A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in, Sign out, and Check are cloth buttons.
-* A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. The editor's Cancel, Save as, Reload, Resolve, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`. A text button that cannot be used now, as Resolve can be, keeps its place, its label stamped in `burnished`.
+* A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. Home's Update, and the editor's Cancel, Save as, Reload, Resolve, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`. A text button that cannot be used now, as Resolve can be, keeps its place, its label stamped in `burnished`.
 * Pressed, a button sinks. Disabled, its label and border are stamped in `burnished`, and it keeps its place.
 
 ### Stamped icon buttons
