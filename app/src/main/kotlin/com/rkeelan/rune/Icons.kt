@@ -59,6 +59,14 @@ object Icons {
         icon("Tab", "M11.59,7.41L15.17,11H1v2h14.17l-3.59,3.59L13,18l6,-6 -6,-6 -1.41,1.41zM20,6v12h2V6h-2z")
     }
 
+    /** A pilcrow, the line break, with Material's expand_more chevron below it: a break goes in after the cursor. */
+    val OpenLine: ImageVector by lazy {
+        icon(
+            "OpenLine",
+            "M10,2h8v2h-2v10h-2V4h-2v10h-2V9.5C7.57,9.5 6,7.93 6,5.75S7.57,2 10,2zM7.41,15.59L12,20.17l4.59,-4.58L18,17l-6,6 -6,-6z",
+        )
+    }
+
     val Save: ImageVector by lazy {
         icon(
             "Save",

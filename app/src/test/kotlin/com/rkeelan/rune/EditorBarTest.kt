@@ -62,6 +62,7 @@ class EditorBarTest {
             onCopy = { tapped += "copy" },
             onPaste = { tapped += "paste" },
             onTab = { tapped += "tab" },
+            onOpenLine = { tapped += "open-line" },
             onSave = { tapped += "save" },
             onSelectAll = { tapped += "select-all" },
             onGoToStart = { tapped += "start" },
@@ -88,19 +89,20 @@ class EditorBarTest {
     @Test
     fun `tapping each button leaves focus in the editor`() {
         show()
-        for (tag in listOf("undo", "redo", "copy", "paste", "save", "tab")) {
+        for (tag in listOf("undo", "redo", "copy", "paste", "save", "tab", "open-line")) {
             compose.onNodeWithTag(tag).performClick()
             compose.waitForIdle()
             assertTrue("$tag took focus", editor.hasFocus())
         }
-        assertEquals(listOf("undo", "redo", "copy", "paste", "save", "tab"), tapped)
+        assertEquals(listOf("undo", "redo", "copy", "paste", "save", "tab", "open-line"), tapped)
     }
 
     @Test
-    fun `the eight buttons fit side by side, narrower than the phone's 443 dp`() {
+    @Config(qualifiers = "w443dp-h891dp")
+    fun `the nine buttons fit side by side on the phone's 443 dp`() {
         show()
         val bar = compose.onNodeWithTag("bar").getUnclippedBoundsInRoot()
-        val buttons = listOf("undo", "redo", "copy", "paste", "search", "save", "tab", "menu").map {
+        val buttons = listOf("undo", "redo", "copy", "paste", "search", "save", "tab", "open-line", "menu").map {
             compose.onNodeWithTag(it).getUnclippedBoundsInRoot()
         }
         assertTrue("the first starts inside the bar", buttons.first().left >= bar.left)
@@ -138,13 +140,15 @@ class EditorBarTest {
         compose.onNodeWithTag("search").assertIsNotEnabled()
         compose.onNodeWithTag("paste").assertIsEnabled()
         compose.onNodeWithTag("tab").assertIsEnabled()
+        compose.onNodeWithTag("open-line").assertIsEnabled()
     }
 
     @Test
-    fun `Paste and Tab are disabled while the document takes no edits`() {
+    fun `Paste, Tab, and Open line are disabled while the document takes no edits`() {
         show(canInsert = false)
         compose.onNodeWithTag("paste").assertIsNotEnabled()
         compose.onNodeWithTag("tab").assertIsNotEnabled()
+        compose.onNodeWithTag("open-line").assertIsNotEnabled()
         compose.onNodeWithTag("undo").assertIsEnabled()
     }
 }

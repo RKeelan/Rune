@@ -1416,7 +1416,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         return true
     }
 
-    private fun replaceSelection(text: String) = replaceRange(minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd), text)
+    private fun replaceSelection(text: String, cursor: Int = text.length) =
+        replaceRange(minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd), text, cursor)
 
     /** Keeps the text on screen in place across an edit at [start] that replaced [oldLength] bytes with [newLength]. */
     private fun onDocumentChanged(start: Long, oldLength: Long, newLength: Long) {
@@ -1563,6 +1564,18 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
      */
     fun tab() {
         if (!indentList(outdent = false)) replaceSelection("\t")
+    }
+
+    /**
+     * Breaks the line at the cursor and leaves the cursor before the break, as Emacs's C-o does, in place of the selection as Enter
+     * would, but never continuing a list. At the start of a line it opens an empty line above it with the cursor on it, which at the
+     * top of the document keeps the top on screen. The change is an undo step of its own.
+     */
+    fun openLine() {
+        val doc = open?.document ?: return
+        if (readOnly) return
+        doc.endUndoGroup()
+        if (replaceSelection("\n", cursor = 0)) doc.endUndoGroup()
     }
 
     /**
@@ -1984,7 +1997,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 }
             }
 
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (!continueList()) replaceSelection("\n")
+            // Ctrl+Shift+Enter opens a line, leaving the cursor before the break.
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> when {
+                event.isCtrlPressed && shift && !event.isAltPressed -> openLine()
+                !continueList() -> replaceSelection("\n")
+            }
 
             // Shift+Tab outdents a list item, and elsewhere does nothing.
             KeyEvent.KEYCODE_TAB if !event.isCtrlPressed && !event.isAltPressed -> if (!indentList(outdent = shift) && !shift) replaceSelection("\t")

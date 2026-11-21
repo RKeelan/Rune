@@ -423,6 +423,10 @@ fun EditorScreen(
                         interactions.start("tab")
                         editor?.tab()
                     },
+                    onOpenLine = {
+                        interactions.start("open line")
+                        editor?.openLine()
+                    },
                     onSave = document::save,
                     onSelectAll = { editor?.selectAll() },
                     onGoToStart = { editor?.goToStart() },
@@ -555,12 +559,12 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
 }
 
 /**
- * Undo, Redo, Copy, Paste, Search, Save, Tab, and an overflow menu, as stamped icons. None of them takes focus, so tapping one never
- * closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is always
- * disabled. Tab types a tab, which Gboard has no key for; it and Paste are enabled while [canInsert] is.
- * The menu holds Select all, Go to start, Go to end, Check edits for a document whose edits were put back on a changed file,
- * Open, New, Rename unless [canRename] is null, as it is for a file not in OneDrive, Save as, Reload, and Close, last; Rename, Save as,
- * Reload, and Close are disabled while the document is saving or reloading.
+ * Undo, Redo, Copy, Paste, Search, Save, Tab, Open line, and an overflow menu, as stamped icons. None of them takes focus, so tapping
+ * one never closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is
+ * always disabled. Tab types a tab, which Gboard has no key for, and Open line breaks the line after the cursor; they and Paste are
+ * enabled while [canInsert] is. The menu holds Select all, Go to start, Go to end, Word count, Check edits for a document whose edits
+ * were put back on a changed file, Rename unless [canRename] is null, as it is for a file not in OneDrive, Save as, Reload, and Close,
+ * last; Rename, Save as, Reload, and Close are disabled while the document is saving or reloading.
  */
 @Composable
 fun EditorBar(
@@ -573,6 +577,7 @@ fun EditorBar(
     onCopy: () -> Unit,
     onPaste: () -> Unit,
     onTab: () -> Unit,
+    onOpenLine: () -> Unit,
     onSave: () -> Unit,
     onSelectAll: () -> Unit,
     onGoToStart: () -> Unit,
@@ -602,6 +607,7 @@ fun EditorBar(
         BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
         BarButton(Icons.Tab, "Tab", "tab", enabled = canInsert, onClick = onTab)
+        BarButton(Icons.OpenLine, "Open line", "open-line", enabled = canInsert, onClick = onOpenLine)
         BarMenu(
             onSelectAll,
             onGoToStart,
