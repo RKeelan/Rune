@@ -1,7 +1,7 @@
 """Summarises the rounds of timings that round.sh leaves, pooling rounds by label.
 
 Each round has its own directory in the results directory, named r<round>-<label>, such as
-r1-a28966a. Rounds with the same label are pooled, so naming each round after its build and
+r1-b58fa12. Rounds with the same label are pooled, so naming each round after its build and
 alternating the builds compares them. Other directories are ignored.
 
 Usage: python scripts/summarise.py <results directory>
@@ -39,6 +39,7 @@ def hist_pct(hist, p):
 
 
 def app_pids(log):
+    """The processes that logged the app's start."""
     return set(
         re.findall(
             r"^\S+ \S+\s+(\d+)\s+\d+ I Rune\s*: RUNE application created",
@@ -48,10 +49,11 @@ def app_pids(log):
     )
 
 
-def problems(log, where):
-    """Errors, crashes, ANRs, and skipped frames that the app's processes logged."""
+def problems(log, where, pids=()):
+    """Errors, crashes, ANRs, and skipped frames that the app's processes logged: those in pids,
+    and those whose start the log holds."""
     found = []
-    pids = app_pids(log)
+    pids = app_pids(log) | set(pids)
     for line in log.splitlines():
         m = re.match(r"^\S+ \S+\s+(\d+)\s+\d+ ([EWF]) (.*)$", line)
         if m and m.group(1) in pids and m.group(2) in "EF":
@@ -136,17 +138,21 @@ def main(results):
         close = d / "after-close.txt"
         if t.exists() and close.exists():
             log = t.read_text(errors="replace")
+            pid = d / "typing-pid.txt"
+            pids = pid.read_text(errors="replace").split() if pid.exists() else []
             vals = []
             for op, ms in re.findall(r"RUNE interaction (\S+) ([\d.]+) ms", log):
                 typing[label][op].append(float(ms))
                 vals.append(float(ms))
             typing_rounds[label].append((d.name, vals))
-            issues += problems(log, f"{d.name}/typing")
+            issues += problems(log, f"{d.name}/typing", pids)
             closed = close.read_text(errors="replace")
             if not re.search(r'journals: "\s*$', closed):
                 issues.append(
                     f"{d.name}: document may not have closed: {closed.strip()}"
                 )
+        elif t.exists():
+            issues.append(f"{d.name}: typing not summarised: 2gb.md was not closed")
 
         g = d / "scroll-gfxinfo.txt"
         if g.exists() and (d / "scroll-logcat.txt").exists():

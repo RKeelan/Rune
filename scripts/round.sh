@@ -8,7 +8,7 @@
 # The opens do not drop the page cache, so a file read or written since the device started is read from memory. The test files
 # come from make-test-files.sh, and the coordinates suit a 1080x2404 screen.
 #
-# Usage: ANDROID_SERIAL=<serial> scripts/round.sh <apk> <output directory, such as timings/r1-a28966a>
+# Usage: ANDROID_SERIAL=<serial> scripts/round.sh <apk> <output directory, such as timings/r1-b58fa12>
 set -uo pipefail
 # Not -e: a grep that finds nothing to report should not end the round.
 
@@ -71,6 +71,8 @@ scroll() {
 typing() {
     open_at_1_5gb typing
     raise_keyboard
+    # The app's process, for summarise.py, since the log cleared below lacks the line that names it.
+    $adb shell pidof $pkg | tr -d '\r' > "$out/typing-pid.txt"
     $adb logcat -c
     type_keys
     sleep 2
