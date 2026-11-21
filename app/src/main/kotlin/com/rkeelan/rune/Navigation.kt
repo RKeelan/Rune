@@ -24,6 +24,12 @@ sealed interface Screen : Serializable {
 
     data object Settings : Screen
 
+    /** The snippets, which Settings opens. */
+    data object Snippets : Screen
+
+    /** The edit screen of the snippet [index] in the list of snippets, or of a new one if [index] is null. */
+    data class Snippet(val index: Int?) : Screen
+
     /** The top level of Rune's file picker, which Open shows: OneDrive, and This phone, which hands off to the system's picker. */
     data object Picker : Screen
 

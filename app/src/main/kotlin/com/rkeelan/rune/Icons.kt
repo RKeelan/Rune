@@ -100,6 +100,9 @@ object Icons {
 
     val Check: ImageVector by lazy { icon("Check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z") }
 
+    /** A chevron pointing to the end, after a row that opens a screen of its own, as Settings' Snippets does. */
+    val Forward: ImageVector by lazy { icon("Forward", "M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z") }
+
     val Plus: ImageVector by lazy { icon("Plus", "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z") }
 
     val NoteAdd: ImageVector by lazy {

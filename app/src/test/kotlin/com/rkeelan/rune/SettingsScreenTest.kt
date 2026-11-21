@@ -84,10 +84,10 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun `Updates lies above OneDrive, so that the line kept for a failed sign-in is last`() {
+    fun `the rows are Theme, OneDrive, Updates, Line numbers, then Snippets`() {
         show(testOneDrive(dir, endpoint.endpoints, key))
-        val updates = compose.onNodeWithTag("check-for-updates").getBoundsInRoot()
-        assertTrue(updates.bottom <= compose.onNodeWithTag("sign-in").getBoundsInRoot().top)
+        val tops = listOf("theme-system", "sign-in", "check-for-updates", "line-numbers", "snippets").map { compose.onNodeWithTag(it).getBoundsInRoot().top }
+        assertEquals(tops.sorted(), tops)
     }
 
     /** A sign-in that an earlier process kept, whose refresh token the endpoint never issued, and so refuses. */

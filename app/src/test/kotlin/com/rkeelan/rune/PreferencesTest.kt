@@ -1,7 +1,11 @@
 package com.rkeelan.rune
 
+import com.rkeelan.rune.core.Snippet
+import com.rkeelan.rune.core.SnippetPart
+import com.rkeelan.rune.core.SnippetText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -83,6 +87,84 @@ class PreferencesTest {
         val preferences = testPreferences(folder.newFolder()) { handed += it }
         preferences.lineNumbers = false
         assertEquals("only as the app starts", listOf(Theme.System), handed)
+    }
+
+    @Test
+    fun `the defaults are the snippets when nothing has been chosen`() {
+        assertEquals(Snippet.DEFAULTS, testPreferences(folder.newFolder()).snippets)
+    }
+
+    @Test
+    fun `snippets are kept for the next start of the app, an empty list too`() {
+        val dir = folder.newFolder()
+        val snippets = listOf(Snippet("r", SnippetText.parts("Rune ‸⟨date⟩ \"quoted\" \\ ⏎\n")), Snippet.DEFAULTS[1].copy(types = listOf("log")))
+        testPreferences(dir).snippets = snippets
+        assertEquals(snippets, testPreferences(dir).snippets)
+        testPreferences(dir).snippets = emptyList()
+        assertEquals("the defaults stay deleted", emptyList<Snippet>(), testPreferences(dir).snippets)
+    }
+
+    @Test
+    fun `a snippet this build cannot read is left out, and the rest kept`() {
+        val dir = folder.newFolder()
+        File(dir, "preferences.json").writeText(
+            """{"lineNumbers":false,"snippets":[{"trigger":"a","parts":[{"type":"time"}]},{"trigger":"b","parts":[{"type":"text","text":"B"}]}]}""",
+        )
+        val preferences = testPreferences(dir)
+        assertFalse(preferences.lineNumbers)
+        assertEquals(listOf(Snippet("b", listOf(SnippetPart.Text("B")))), preferences.snippets)
+    }
+
+    @Test
+    fun `a snippet this build cannot read is written back as it was, for a build that can`() {
+        val dir = folder.newFolder()
+        val unreadable = """{"trigger":"a","parts":[{"type":"time","format":"HH:mm"}]}"""
+        File(dir, "preferences.json").writeText("""{"snippets":[$unreadable,{"trigger":"b","parts":[{"type":"text","text":"B"}]}]}""")
+        val preferences = testPreferences(dir)
+        preferences.lineNumbers = false
+        preferences.snippets = preferences.snippets + Snippet("c", listOf(SnippetPart.Text("C")))
+        val written = File(dir, "preferences.json").readText()
+        assertTrue(written, written.contains(unreadable))
+        assertEquals(listOf("b", "c"), testPreferences(dir).snippets.map { it.trigger })
+    }
+
+    @Test
+    fun `a deletion is kept at once, and Undo puts the snippet back where it was and keeps that`() {
+        val dir = folder.newFolder()
+        val preferences = testPreferences(dir)
+        preferences.deleteSnippet(0)
+        assertEquals("the editor no longer offers it", listOf(Snippet.DEFAULTS[1]), preferences.snippets)
+        assertEquals(listOf(Snippet.DEFAULTS[1]), testPreferences(dir).snippets)
+        assertEquals("Deleted \$r", preferences.deletedSnippet?.message)
+        preferences.undoDeleteSnippet()
+        assertNull(preferences.deletedSnippet)
+        assertEquals(Snippet.DEFAULTS, preferences.snippets)
+        assertEquals(Snippet.DEFAULTS, testPreferences(dir).snippets)
+    }
+
+    @Test
+    fun `only the last deletion can be undone, and an offer that has expired takes nothing back`() {
+        val preferences = testPreferences(folder.newFolder())
+        preferences.deleteSnippet(1)
+        val first = preferences.deletedSnippet!!
+        preferences.deleteSnippet(0)
+        preferences.expire(first)
+        assertEquals("a stale offer leaves the newer one", "Deleted \$r", preferences.deletedSnippet?.message)
+        preferences.undoDeleteSnippet()
+        assertEquals(listOf(Snippet.DEFAULTS[0]), preferences.snippets)
+        preferences.deleteSnippet(0)
+        preferences.expire(preferences.deletedSnippet!!)
+        preferences.undoDeleteSnippet()
+        assertEquals(emptyList<Snippet>(), preferences.snippets)
+    }
+
+    @Test
+    fun `file types written in capitals are read in lower case`() {
+        val dir = folder.newFolder()
+        File(dir, "preferences.json").writeText("""{"snippets":[{"trigger":"#D","parts":[{"type":"text","text":"x"}],"types":["MD","Mdx"]}]}""")
+        val snippet = testPreferences(dir).snippets.single()
+        assertEquals(listOf("md", "mdx"), snippet.types)
+        assertTrue(snippet.appliesTo("Log.md"))
     }
 
     @Test

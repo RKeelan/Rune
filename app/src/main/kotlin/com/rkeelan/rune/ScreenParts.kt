@@ -58,8 +58,8 @@ internal fun waitedFor(since: Long?): Long? {
 /**
  * What a screen is padded by: the display cutout at its sides, and the keyboard only when [typing]. The screen's top pads itself for
  * the status bar and the cutout above, and its bar for the navigation bar below, so that their cloth runs behind both. Only the
- * editor, and a folder whose bar names a new file, type, and the keyboard is never up on the screens they open from, so no screen
- * opens above a closing keyboard and then grows downward.
+ * editor, a folder whose bar names a new file, and a snippet's edit screen type, and the keyboard is never up on the screens they
+ * open from, so no screen opens above a closing keyboard and then grows downward.
  */
 @Composable
 internal fun screenInsets(typing: Boolean = false): WindowInsets {
