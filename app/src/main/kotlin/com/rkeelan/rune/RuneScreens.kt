@@ -292,6 +292,7 @@ fun RuneScreens(
                 picker.phoneStart?.let { actions.newOnPhoneIn(it.folder.uri, it.newName) } ?: actions.new()
             },
             onBack = { picker.back(screen) },
+            onClose = { picker.close(screen) },
         )
 
         // Keyed by the folder, so that each has its own list's scroll position.
@@ -304,6 +305,7 @@ fun RuneScreens(
                 onFile = { picker.tapFile(screen, it) },
                 onSignIn = actions.signIn,
                 onBack = { picker.back(screen) },
+                onClose = { picker.close(screen) },
             )
         }
     }

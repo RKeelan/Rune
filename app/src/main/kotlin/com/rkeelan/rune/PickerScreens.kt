@@ -88,7 +88,15 @@ internal const val SIGN_IN_NOTE = "Sign in to OneDrive to see your folders and f
  * create-document picker instead, as it does shown by Save as, when it is titled Save as; neither has New file on this phone.
  */
 @Composable
-fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Unit, onPhone: () -> Unit, onNewOnPhone: () -> Unit, onBack: () -> Unit) {
+fun PickerScreen(
+    picker: Picker,
+    oneDrive: OneDriveAccount,
+    onOneDrive: () -> Unit,
+    onPhone: () -> Unit,
+    onNewOnPhone: () -> Unit,
+    onBack: () -> Unit,
+    onClose: () -> Unit,
+) {
     val waited = waitedFor(picker.waiting?.since)
     val status = when {
         oneDrive.signingIn -> "Signing in…"
@@ -106,6 +114,7 @@ fun PickerScreen(picker: Picker, oneDrive: OneDriveAccount, onOneDrive: () -> Un
         },
         subtitle = subtitle(picker, Screen.Picker, usual = if (opening) OPEN_SUBTITLE else "", waited),
         onBack = onBack,
+        onClose = onClose,
         picker = picker,
         waited = waited,
         bar = {},
@@ -146,6 +155,7 @@ fun FolderScreen(
     onFile: (ListedItem) -> Unit,
     onSignIn: () -> Unit,
     onBack: () -> Unit,
+    onClose: () -> Unit,
 ) {
     LaunchedEffect(screen, oneDrive) {
         snapshotFlow { oneDrive.signedIn }.drop(1).filter { it }.collect { picker.refresh(screen) }
@@ -192,6 +202,7 @@ fun FolderScreen(
         title = folder.name,
         subtitle = subtitle(picker, screen, usual, waited),
         onBack = onBack,
+        onClose = onClose,
         picker = picker,
         waited = waited,
         typing = naming,
@@ -362,13 +373,14 @@ private val FIELD_LIGHT_EDGE = Color(0xFFFFD6BE).copy(alpha = 0.17f)
 /**
  * A screen of the picker: the top, the list, and a bar of fixed height at the bottom, so that nothing moves when what it holds
  * changes. While a folder or a file has been waited for a second or more, the bar says how long, with Cancel, as Home does for a
- * file, in place of [bar]. While [typing] in the bar, it rides above the keyboard.
+ * file, in place of [bar]. While [typing] in the bar, it rides above the keyboard. The top's × calls [onClose], whatever the bar holds.
  */
 @Composable
 private fun PickerLayout(
     title: String,
     subtitle: String,
     onBack: () -> Unit,
+    onClose: () -> Unit,
     picker: Picker,
     waited: Long?,
     typing: Boolean = false,
@@ -377,7 +389,7 @@ private fun PickerLayout(
 ) {
     NavigationHandle(overCloth = true)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets(typing))) {
-        ScreenTop(title, subtitle, onBack)
+        ScreenTop(title, subtitle, onBack, onClose = onClose)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), content = list)
         ClothBar(BUTTON_BAR_HEIGHT) {
             Row(

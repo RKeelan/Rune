@@ -93,15 +93,17 @@ internal fun Capitals(text: String, modifier: Modifier = Modifier, style: TextSt
 
 /**
  * The top of a screen other than Home: cloth, with a back arrow stamped in gilt, the [title], and a [subtitle] line below it that is
- * always there, so that nothing below moves when it changes, and [below], if given, under them, as the editor's tabs are.
+ * always there, so that nothing below moves when it changes, and [below], if given, under them, as the editor's tabs are. Given
+ * [onClose], as the picker's screens are, a × stamped in gilt ends the line the title is on.
  */
 @Composable
-fun ScreenTop(title: String, subtitle: String, onBack: () -> Unit, below: (@Composable () -> Unit)? = null) {
+fun ScreenTop(title: String, subtitle: String, onBack: () -> Unit, onClose: (() -> Unit)? = null, below: (@Composable () -> Unit)? = null) {
     ClothTop(below) {
         StampedIconButton(Icons.Back, "Back", enabled = true, onClick = onBack, modifier = Modifier.testTag("back"))
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(title, Modifier.testTag("title"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, Modifier.testTag("subtitle"), style = subtitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (onClose != null) StampedIconButton(Icons.Close, "Close", enabled = true, onClick = onClose, modifier = Modifier.testTag("close"))
     }
 }

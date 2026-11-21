@@ -23,6 +23,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -200,6 +201,12 @@ class PickerTest {
         compose.waitForIdle()
     }
 
+    /** Taps the × at the end of the picker's top. */
+    private fun close() {
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.waitForIdle()
+    }
+
     private fun title(text: String) = compose.onNodeWithTag("title").assertTextEquals(text)
 
     private fun subtitle(text: String) = compose.onNodeWithTag("subtitle").assertTextEquals(text)
@@ -285,6 +292,24 @@ class PickerTest {
         title("Open")
         back()
         assertEquals(listOf(Screen.Home), navigation.stack)
+    }
+
+    @Test
+    fun `the top's close button returns Home from a folder deep in the picker in one step, and Open starts there again`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        compose.onNodeWithContentDescription("Close").assertExists()
+        tap("OneDrive")
+        tap("Projects")
+        tap("Rune")
+        close()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        compose.onNodeWithTag("new").assertExists()
+
+        compose.onNodeWithTag("open").performClick()
+        title("Rune")
+        subtitle("OneDrive › Projects › Rune")
+        assertEquals(listOf("Home", "Picker", "OneDrive", "Projects", "Rune"), navigation.stack.map { (it as? Screen.Folder)?.folder?.name ?: it.toString() })
     }
 
     @Test
@@ -540,6 +565,35 @@ class PickerTest {
     }
 
     @Test
+    fun `the close button stops a file opening without saying so, and its editor never shows`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        val release = CountDownLatch(1).also(releases::add)
+        fake.fail(FakeGraph.Fault.Stall(release)) { it.path.startsWith("/download/") }
+        tap("Log.md")
+        waitFor(2)
+        compose.onNodeWithTag("opening").assertTextEquals("Opening Log.md… 2 s")
+        close()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        assertEquals(null, picker.waiting)
+        release.countDown()
+        val main = shadowOf(Looper.getMainLooper())
+        waitUntil("the stopped open to finish") {
+            main.idle()
+            pools.all { it.isDone } && main.isIdle
+        }
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        assertTrue(documents.open.isEmpty())
+        assertEquals("Home says nothing of the open stopped", null, documents.error)
+
+        compose.onNodeWithTag("open").performClick()
+        title("Notes")
+        subtitle("OneDrive › Notes")
+    }
+
+    @Test
     fun `a file that can't be opened says why under the title, and its folder is listed again`() {
         show(signedIn())
         compose.onNodeWithTag("open").performClick()
@@ -676,6 +730,20 @@ class PickerTest {
         onUi(calls::runAll)
         title("Notes")
         assertTrue(creations().isEmpty())
+    }
+
+    @Test
+    fun `the close button leaves the picker while a file is being made, and makes nothing`() {
+        val calls = QueuedExecutor()
+        naming(calls)
+        create("Plan.md")
+        subtitle("Creating…")
+        close()
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        onUi(calls::runAll)
+        assertEquals(listOf(Screen.Home), navigation.stack)
+        assertTrue(creations().isEmpty())
+        assertTrue(documents.open.isEmpty())
     }
 
     /** The requests that made a folder, as `createFolder` does. */
@@ -1095,6 +1163,31 @@ class PickerTest {
         assertEquals(listOf(Screen.Home), navigation.stack)
     }
 
+    @Test
+    fun `the close button returns from + to the editor it was tapped in, with its edits`() {
+        show(signedIn())
+        compose.onNodeWithTag("open").performClick()
+        tap("OneDrive")
+        tap("Notes")
+        compose.onNodeWithText("ideas.md").performClick()
+        waitUntil("the file to open") { navigation.current is Screen.Editor }
+        val ideas = documents.open.single()
+        onUi {
+            ideas.document.replace(0, 0, "x".toByteArray(), 0)
+            ideas.onEdited(hasSelection = false)
+        }
+
+        plus()
+        title("Notes")
+        compose.onNodeWithTag("new-file").performClick()
+        compose.waitForIdle()
+        close()
+        assertEquals(listOf(Screen.Home, Screen.Editor(ideas.key)), navigation.stack)
+        title("ideas.md")
+        assertTrue(ideas.dirty)
+        assertEquals(null, picker.naming)
+    }
+
     /** The name Save as offers for [name] on this device. */
     private fun proposed(name: String) = SaveAs.proposedName(name, Build.MODEL)
 
@@ -1159,6 +1252,27 @@ class PickerTest {
         assertEquals(listOf(Screen.Home, Screen.Editor(ideas.key)), navigation.stack)
         assertTrue(ideas.dirty)
         assertTrue(creations().isEmpty())
+    }
+
+    @Test
+    fun `the close button returns from Save as to the editor, unsaved and under its name, and Open is Open again`() {
+        val ideas = savingAs()
+        compose.onNodeWithTag("name-field").assertTextEquals(proposed("ideas.md"))
+        close()
+        assertEquals(listOf(Screen.Home, Screen.Editor(ideas.key)), navigation.stack)
+        title("ideas.md")
+        assertEquals("ideas.md", ideas.name)
+        assertTrue(ideas.dirty)
+        assertEquals(null, picker.savingAs)
+        assertTrue(creations().isEmpty())
+
+        back()
+        compose.onNodeWithTag("open").performClick()
+        title("Notes")
+        compose.onNodeWithTag("new-file").assertTextEquals("New file here")
+        back()
+        back()
+        title("Open")
     }
 
     @Test

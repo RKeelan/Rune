@@ -130,6 +130,18 @@ class NavigationTest {
     }
 
     @Test
+    fun `closing the picker from a folder deep in it shows the editor it was shown over, in one step`() {
+        val root = Screen.Folder(listOf(FolderStep.ROOT))
+        val projects = Screen.Folder(listOf(FolderStep.ROOT, FolderStep("Projects", "d", "d!1")))
+        val rune = Screen.Folder(projects.chain + FolderStep("Rune", "d", "d!2"))
+        navigation.showEditor(log, from = Screen.Home)
+        navigation.open(listOf(Screen.Picker, root, projects, rune), from = log)
+        assertEquals(log, navigation.closePicker())
+        assertEquals(listOf(Screen.Home, log), navigation.stack)
+        assertEquals(log.key, navigation.lastEditor)
+    }
+
+    @Test
     fun `showing a tab replaces the editor shown, only if the screen it was asked from is still on top`() {
         val other = Screen.Editor("content://docs/Other.md")
         navigation.showEditor(log, from = Screen.Home)
