@@ -8,7 +8,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
-import com.rkeelan.rune.ComposeActivityRule
 import com.rkeelan.rune.CountingPool
 import com.rkeelan.rune.documents.DocumentHost
 import com.rkeelan.rune.documents.Documents
@@ -48,9 +47,6 @@ import java.util.concurrent.ThreadFactory
 class TapSelectTest {
     @get:Rule
     val folder = TemporaryFolder()
-
-    @get:Rule
-    val activities = ComposeActivityRule()
 
     private val main get() = shadowOf(Looper.getMainLooper())
     private val pools = CopyOnWriteArrayList<CountingPool>()

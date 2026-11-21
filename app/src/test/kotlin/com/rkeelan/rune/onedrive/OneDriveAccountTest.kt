@@ -221,6 +221,11 @@ class OneDriveAccountTest {
         shadowOf(activity.application).checkActivities(true)
         account.signIn(activity)
         assertEquals(OneDriveAccount.NO_BROWSER, account.problem)
+        assertFalse(account.signingIn)
+
+        // A redirect now finds no sign-in to answer.
+        account.finishSignIn(Uri.parse("$REDIRECT/?code=code-1&state=any"))
+        assertTrue(ShadowLog.getLogs().any { it.msg == "RUNE sign-in redirect with no sign-in in progress" })
     }
 
     @Test

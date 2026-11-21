@@ -529,8 +529,12 @@ class PickerTest {
         subtitle("Stopped opening Log.md after 2 s")
         compose.onNodeWithTag("opening").assertDoesNotExist()
         release.countDown()
-        Thread.sleep(300)
-        compose.waitForIdle()
+        // The download finishes, and the open it was for runs to its end, all it posts to the main thread included.
+        val main = shadowOf(Looper.getMainLooper())
+        waitUntil("the stopped open to finish") {
+            main.idle()
+            pools.all { it.isDone } && main.isIdle
+        }
         title("Notes")
         assertTrue(documents.open.isEmpty())
     }

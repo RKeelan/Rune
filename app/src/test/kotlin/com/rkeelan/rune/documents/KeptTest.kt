@@ -100,7 +100,7 @@ class KeptTest {
     }
 
     @Test
-    fun `kept journals an earlier process left are listed after the restored documents, newest first, by their files' names`() {
+    fun `kept journals an earlier process left are listed apart from the restored documents, newest first, by their files' names`() {
         val (_, root) = keptStorage()
         val private = File(root, "private")
         val first = private.listFiles()!!.single { DocumentHost.KEPT in it.name }
