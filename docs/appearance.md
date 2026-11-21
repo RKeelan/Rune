@@ -108,7 +108,7 @@ The paper is flat, and the cloth padded, as Materials describes. Nothing uses Ma
 
 ### Iconography
 
-* Icons are Material Icons' paths, under the Apache License 2.0, as `Icons.kt` draws them: 24 dp, in 48 dp targets.
+* Icons are Material Icons' paths, under the Apache License 2.0, as `Icons.kt` draws them: 24 dp, in 48 dp targets. Open line, which Material has no icon for, is drawn in the same grid: a pilcrow, with 2 dp stems and a solid bowl, above `expand_more`'s chevron, for a line break that goes in below.
 * On the paper, icons are in `onSurfaceVariant`, as in the picker's rows. On the cloth they are stamped in `gilt`, or in `burnished` when they cannot be used.
 
 ### Materials
@@ -155,7 +155,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Bottom bars
 
 * A bottom bar is cloth, with the bar's edge and fillet along its top.
-* The editor's bar holds eight stamped icon buttons, spaced evenly. Home's and the picker's hold tooled buttons.
+* The editor's bar holds nine stamped icon buttons, spaced evenly, their 48 dp targets side by side with no overlap. Home's and the picker's hold tooled buttons.
 * What takes a bar's place, such as the progress of a save, a conflict, a slow open, the search field, or the field that names a new file, is drawn on the same cloth at the same height. What it says is in `bodyMedium` and `onCloth`, on one line cut short with an ellipsis, or on two where a message such as "Changed on OneDrive since opened" needs them beside its buttons. Its actions are tooled buttons or text buttons. Counts, such as "2 of 3", have tabular figures.
 * A save's progress is a 3 dp track in `burnished`, filled with `gilt` as the save proceeds.
 
