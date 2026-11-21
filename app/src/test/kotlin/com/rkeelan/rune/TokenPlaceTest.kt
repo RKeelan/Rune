@@ -10,13 +10,11 @@ class TokenPlaceTest {
     private val files = File("files")
 
     @Test
-    fun `a fake's sign-in keeps its token in a file and under a key of its own`() {
+    fun `a fake's sign-in keeps its token in a file and under a key apart from Microsoft's`() {
         val microsoft = TokenPlace.of(files, null)
-        for (fake in listOf("http://10.0.2.2:18787", "http://10.0.2.2:9000")) {
-            val place = TokenPlace.of(files, fake)
-            assertNotEquals(microsoft.file, place.file)
-            assertNotEquals(microsoft.alias, place.alias)
-        }
+        val fake = TokenPlace.of(files, "http://10.0.2.2:18787")
+        assertNotEquals(microsoft.file, fake.file)
+        assertNotEquals(microsoft.alias, fake.alias)
     }
 
     @Test

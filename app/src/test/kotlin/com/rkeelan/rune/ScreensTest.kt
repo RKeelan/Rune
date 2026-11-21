@@ -931,7 +931,7 @@ class ScreensTest {
     }
 
     @Test
-    fun `Save as in the editor's menu opens the picker titled Save as, and is disabled while the text still reads its file`() {
+    fun `Save as in the editor's menu opens the picker titled Save as`() {
         val log = openFile(documents, dir, "Log.md")
         compose.runOnUiThread { navigation.reset(listOf(Screen.Home, Screen.Editor(log.key))) }
         show()
@@ -943,11 +943,19 @@ class ScreensTest {
         compose.onNodeWithTag("back").performClick()
         compose.waitForIdle()
         assertEquals(listOf(Screen.Home, Screen.Editor(log.key)), navigation.stack)
+    }
 
+    @Test
+    fun `Save as in the editor's menu is disabled while the text still reads its file`() {
         // Not copied on opening, so that the document reads its file.
-        val inPlace = openFile(testDocuments(folder.newFolder(), copyLimit = 0), dir, "Big.md")
-        assertTrue(inPlace.readsFile)
-        assertFalse(inPlace.canSaveAs)
+        documents = testDocuments(dir, copyLimit = 0)
+        closing = Closing(documents)
+        val big = openFile(documents, dir, "Big.md")
+        assertTrue(big.readsFile)
+        compose.runOnUiThread { navigation.reset(listOf(Screen.Home, Screen.Editor(big.key))) }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-save-as").assertTextEquals("Save as").assertIsNotEnabled()
     }
 
     @Test

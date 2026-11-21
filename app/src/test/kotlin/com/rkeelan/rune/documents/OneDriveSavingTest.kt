@@ -305,7 +305,7 @@ class OneDriveSavingTest : OneDriveTesting() {
     }
 
     @Test
-    fun `each new message fits the line under the name with a line count after it`() {
+    fun `what a save to OneDrive that fails or is cancelled says fits the line under the name with a line count after it`() {
         val messages =
             listOf(
                 OneDriveFile.SAVE_OFFLINE,
