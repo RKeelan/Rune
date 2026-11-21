@@ -28,9 +28,21 @@ $adb logcat -d > "$out/typing-logcat.txt"
 echo "typing: $(grep -c 'RUNE interaction' "$out/typing-logcat.txt") interactions"
 
 # Each frame's FrameInterval, and its IntendedVsync to FrameCompleted, in ms. Rows with flags set are outliers, such as a window's
-# first frame, and are skipped.
-awk -F, '/^---PROFILEDATA---/ { inside = !inside; next }
-    inside && $1 == "0" { printf "%.2f %.2f\n", $12 / 1e6, ($20 - $3) / 1e6 }' "$out/gfxinfo-framestats.txt" > "$out/frames.txt"
+# first frame, and are skipped. The columns are found by name in each section's header, since their order differs by release.
+awk -F, '/^---PROFILEDATA---/ { inside = !inside; header = inside; next }
+    inside && header {
+        header = 0
+        split("", col)
+        for (i = 1; i <= NF; i++) col[$i] = i
+        if (!col["Flags"] || !col["FrameInterval"] || !col["IntendedVsync"] || !col["FrameCompleted"]) {
+            print "framestats lacks a column this needs: " $0 > "/dev/stderr"
+            exit 1
+        }
+        next
+    }
+    inside && $col["Flags"] == "0" {
+        printf "%.2f %.2f\n", $col["FrameInterval"] / 1e6, ($col["FrameCompleted"] - $col["IntendedVsync"]) / 1e6
+    }' "$out/gfxinfo-framestats.txt" > "$out/frames.txt"
 echo "frames by interval (count, ms):"
 cut -d' ' -f1 "$out/frames.txt" | sort -n | uniq -c
 cut -d' ' -f2 "$out/frames.txt" | sort -n | awk '
