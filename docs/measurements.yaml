@@ -1,0 +1,341 @@
+# Measured figures behind docs/design.md.
+#
+# Each entry is one measurement, of one build on one device. A figure holds
+# for the build it was measured on, and a later build may differ; measure
+# again before relying on one (see "Measuring" in docs/design.md).
+#
+# Fields:
+#   what      What was measured.
+#   value     A number; or low and high for a range seen across runs; or
+#             median, p90, and p99 for a distribution.
+#   result    In place of value, for a comparison that found no difference.
+#   unit      The unit of value.
+#   device    "Pixel 10 Pro XL" for the phone; "emulator" for an Android
+#             emulator, which renders in software with SwiftShader; "JVM" for
+#             :core's code on a PC. Figures from the emulator do not show
+#             whether a speed requirement is met.
+#   build     The commit on main whose code was measured, or "unknown".
+#   recorded  The commit that first recorded the figure in the design, and its
+#             date. The measurement was made on or before that date.
+#   script    The script in scripts/, or the test, that produced the figure.
+#   notes     Conditions that matter for reading the figure.
+
+# Opening
+
+- what: Opening the stream of a file that OneDrive's app sent through "Open in another app" (ACTION_VIEW)
+  value: 12
+  unit: ms
+  device: phone, model not recorded
+  build: unknown
+  recorded: {commit: 852f5d0, date: 2026-10-17}
+  notes: Measured with the app Rune replaced, before the design for very large files.
+
+- what: Reopening a file in a running app, from the request to the frame showing its text
+  value: 24
+  unit: ms
+  device: emulator
+  build: unknown
+  recorded: {commit: f4ebeae, date: 2026-10-17}
+  notes: Measured with the :prototype module, which preceded :app. The same whatever the file's size.
+
+- what: Opening a file in a process just cold-started, from the app asking to open it to the commit of the frame showing its text
+  value: {median: 50, p90: 76}
+  unit: ms
+  device: Pixel 10 Pro XL
+  build: unknown
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh, pooled by scripts/summarise.py
+  notes: Files of 10 MB, 500 MB, and 2.2 GB alike. From eight rounds alternating afa2717 (with highlighting) and dd4064f (without); the record does not say which build, or whether both were pooled. Release builds compiled from the baseline profiles that come with their libraries. The page cache cannot be dropped on an unrooted phone, so every open read its file from memory. Thermal status 0 throughout.
+
+- what: Cold start that opens a file, to the editor's first frame, by am start's TotalTime
+  value: {median: 110, p90: {low: 119, high: 174}}
+  unit: ms
+  device: Pixel 10 Pro XL
+  build: unknown
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh, pooled by scripts/summarise.py
+  notes: Whatever the file's size; the 90th percentile ranged across files. Same rounds and conditions as the open above, and the same uncertainty about the build.
+
+- what: Cold start that opens a file, to its text showing
+  value: 0.5
+  unit: s
+  device: emulator
+  build: unknown
+  recorded: {commit: f4ebeae, date: 2026-10-17}
+  notes: Measured with the :prototype module. Whatever the file's size; the time was all the app starting.
+
+- what: Cold start to Home, by am start's TotalTime
+  value: {median: {low: 350, high: 380}}
+  unit: ms
+  device: emulator
+  build: unknown
+  recorded: {commit: 58a3a8f, date: 2026-10-21}
+
+- what: Cold start to Home with three journals left by a killed process, extra time to read their heads
+  result: no measurable difference
+  device: emulator
+  build: unknown
+  recorded: {commit: 58a3a8f, date: 2026-10-21}
+
+- what: Cold start to Home with three journals left by a killed process, extra time to list their documents
+  value: 40
+  unit: ms
+  device: emulator
+  build: unknown
+  recorded: {commit: 58a3a8f, date: 2026-10-21}
+  notes: All of it the first composition of the swipe-to-close rows. With plain rows in their place, the start took no longer than with no journals.
+
+- what: Activity's wait for the heads of the journals at a cold start
+  value: 0
+  unit: ms
+  device: emulator
+  build: unknown
+  recorded: {commit: 58a3a8f, date: 2026-10-21}
+  notes: The heads were read before the activity started. The design caps the wait at 20 ms.
+
+- what: Cold start to Home with the look's bundled fonts, against without
+  result: no measurable difference
+  device: emulator
+  build: unknown
+  recorded: {commit: ea9d095, date: 2026-10-28}
+
+- what: Open asked for by launch extras at a cold start, wait for the journals an earlier process left
+  value: 0
+  unit: ms
+  device: emulator
+  build: unknown
+  recorded: {commit: ba9763a, date: 2026-10-25}
+  notes: Five small journals, ten runs, 0 ms in each; they had been read by the time the open looked.
+
+- what: The same open, whole
+  value: {low: 0, high: 5}
+  unit: ms
+  device: emulator
+  build: unknown
+  recorded: {commit: ba9763a, date: 2026-10-25}
+  notes: Five small journals, ten runs.
+
+- what: Copying a 64 MB file into Rune's storage on opening
+  value: {low: 0.2, high: 0.3}
+  unit: s
+  device: emulator
+  build: unknown
+  recorded: {commit: 8123d82, date: 2026-10-21}
+  script: scripts/measure-copy.sh
+
+# Memory
+
+- what: Memory (PSS) to fling through a 2.2 GB file and scroll to its end
+  value: 40
+  unit: MB
+  device: emulator
+  build: unknown
+  recorded: {commit: f4ebeae, date: 2026-10-17}
+  notes: Measured with the :prototype module.
+
+- what: Memory (PSS) at the first frame of a file
+  value: 22
+  unit: MB
+  device: emulator
+  build: unknown
+  recorded: {commit: f4ebeae, date: 2026-10-17}
+  notes: Measured with the :prototype module.
+
+- what: Memory once a file is open
+  value: 93
+  unit: MB
+  device: Pixel 10 Pro XL
+  build: afa2717
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: Whatever the file's size. About 70 MB of it graphics buffers, and about 15 MB the Java and native heaps. Not counting the garbage the highlighter's idle pass left until the collector reclaimed it.
+
+- what: Memory after scrolling through a file
+  value: 95
+  unit: MB
+  device: Pixel 10 Pro XL
+  build: afa2717
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: As above.
+
+# Line index
+
+- what: Line index scan, reading speed
+  value: {low: 200, high: 370}
+  unit: MB/s
+  device: emulator
+  build: unknown
+  recorded: {commit: f4ebeae, date: 2026-10-17}
+  notes: Release build of the :prototype module. A 2.2 GB file took 6 to 8 seconds.
+
+- what: Line index scan, reading speed from the page cache
+  value: 700
+  unit: MB/s
+  device: Pixel 10 Pro XL
+  build: dd4064f
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: The page cache cannot be dropped on an unrooted phone, so the scan read from memory. Its speed reading from the phone's storage has not been measured.
+
+- what: Line index scan of a 2.2 GB file
+  value: 3.1
+  unit: s
+  device: Pixel 10 Pro XL
+  build: dd4064f
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: A build without highlighting. Read from the page cache.
+
+- what: Line index scan of a 2.2 GB file, with the highlighter's idle pass running beside it
+  value: 3.3
+  unit: s
+  device: Pixel 10 Pro XL
+  build: afa2717
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: Read from the page cache. This build's idle pass allocated a state and a string at every fence it lexed.
+
+- what: Line index scan of a 500 MB file
+  value: 0.75
+  unit: s
+  device: Pixel 10 Pro XL
+  build: dd4064f
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: A build without highlighting. Read from the page cache.
+
+- what: Line index scan of a 500 MB file, with the highlighter's idle pass running beside it
+  value: 0.95
+  unit: s
+  device: Pixel 10 Pro XL
+  build: afa2717
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: Read from the page cache. Across the two files, the idle pass slowed the scan by 6 to 27%.
+
+# Highlighting
+
+- what: Allocation by the highlighter's idle pass, per megabyte of the test files lexed
+  value: 93
+  unit: KB/MB
+  device: JVM
+  build: afa2717
+  recorded: {commit: 367e1f1, date: 2026-10-22}
+  notes: The pass allocated a state and a string at every fence it lexed.
+
+- what: Allocation by lexing on through the document, per megabyte lexed
+  value: 1.2
+  unit: KB/MB
+  device: JVM
+  build: unknown
+  recorded: {commit: 367e1f1, date: 2026-10-22}
+  script: ThroughputTest in :core
+  notes: Almost all of it the checkpoints' arrays as they grow. ThroughputTest holds it under 4 KB per megabyte.
+
+- what: Java heap six seconds after a 500 MB file opens
+  value: 39
+  unit: MB
+  device: Pixel 10 Pro XL
+  build: afa2717
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: The difference from dd4064f's 7 MB is what the idle pass allocated and no collection had yet reclaimed. A build whose pass shares its states has not been measured on the phone.
+
+- what: Java heap six seconds after a 500 MB file opens, without highlighting
+  value: 7
+  unit: MB
+  device: Pixel 10 Pro XL
+  build: dd4064f
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+
+# Saving and counting
+
+- what: Writing the new file of a save
+  value: 180
+  unit: MB/s
+  device: emulator
+  build: unknown
+  recorded: {commit: f4ebeae, date: 2026-10-17}
+  notes: Measured with the :prototype module. A 2.2 GB file took 12 seconds.
+
+- what: Word count, once the JIT has warmed up
+  value: 590
+  unit: MB/s
+  device: JVM
+  build: unknown
+  recorded: {commit: 27b4a4c, date: 2026-11-18}
+  notes: A 2.2 GB file took about 4 seconds. Not timed on the phone.
+
+# Typing and scrolling
+
+- what: Keystroke, from input to the commit of the frame showing it
+  value: {median: 21, p90: 29}
+  unit: ms
+  device: emulator
+  build: unknown
+  recorded: {commit: f4ebeae, date: 2026-10-17}
+  notes: Measured with the :prototype module, on a 60 Hz emulator, within two of its 17 ms frames.
+
+- what: Keystroke, from input to the commit of the frame showing it, typing through Gboard 1.5 GB into a 2.2 GB file
+  value: {median: 15.6, p90: 21.8}
+  unit: ms
+  device: Pixel 10 Pro XL
+  build: afa2717
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh, pooled by scripts/summarise.py
+  notes: Misses the 17 ms requirement at the 90th percentile. Keys tapped with adb shell input, whose injected taps may not get the touch boost a finger gets; the phone rendered at 60 Hz while typing (below).
+
+- what: The same keystroke timing, without highlighting
+  value: {median: 15.2, p90: 21.6}
+  unit: ms
+  device: Pixel 10 Pro XL
+  build: dd4064f
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh, pooled by scripts/summarise.py
+
+- what: Frames 16.67 ms apart (60 Hz) while typing, with the display's vsync at 120 Hz
+  value: 304
+  unit: frames of 311
+  device: Pixel 10 Pro XL
+  build: unknown
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/typing-frames.sh
+  notes: One of afa2717 and dd4064f; the record does not say which. While scrolling, every frame came 8.33 ms apart.
+
+- what: A keystroke's frame, from its vsync to completion
+  value: {median: 6}
+  unit: ms
+  device: Pixel 10 Pro XL
+  build: unknown
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/typing-frames.sh
+  notes: So a keystroke's latency was a wait of up to 16.7 ms for the next vsync plus about 6 ms of work; the frame rate, not Rune's work, put keystrokes over 17 ms. Build as above.
+
+- what: Frame times scrolling a 2.2 GB file with drags and flings (gfxinfo)
+  value: {median: 6, p90: 7, p99: 9}
+  unit: ms
+  device: Pixel 10 Pro XL
+  build: unknown
+  recorded: {commit: 1f6499b, date: 2026-10-20}
+  script: scripts/round.sh
+  notes: No frame missed its deadline. One of afa2717 and dd4064f, or both pooled; the record does not say.
+
+- what: Time from a frame's commit to the display presenting it
+  value: {low: 17, high: 20}
+  unit: ms
+  device: phone, model not recorded
+  build: unknown
+  recorded: {commit: 852f5d0, date: 2026-10-17}
+  notes: Why the speed requirements are timed from input to commit rather than to display.
+
+# The design before Rune's rebuild
+
+- what: Opening a 1.2 MB file from OneDrive in a design that held the whole document in a text field
+  value: 118
+  unit: ms
+  device: phone, model not recorded
+  build: unknown
+  recorded: {commit: 852f5d0, date: 2026-10-17}
+  notes: Highlighting the whole document on the main thread and laying out every line then kept the CPU busy, with the garbage collector reclaiming tens of megabytes at a time, until Android declared the app not responding 42 seconds later.
