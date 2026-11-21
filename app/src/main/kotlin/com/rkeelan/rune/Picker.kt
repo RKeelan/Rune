@@ -688,6 +688,18 @@ class Picker(private val navigation: Navigation, private val opener: FileOpener,
         kept.load(listOf(revealed.folder)) { if (kept[revealed.folder] == null) refresh(revealed) }
     }
 
+    /**
+     * Closes the whole picker, if [from], one of its screens, is on top, as its × asks: stops waiting for whatever it waits for,
+     * without saying so, closes the field that names or renames a file, and shows the screen it was shown over, Home or an editor,
+     * in a single frame. A file whose open is stopped this way is not shown when its provider answers.
+     */
+    fun close(from: Screen) {
+        if (!from.inPicker || navigation.current != from) return
+        stop()
+        navigation.closePicker()
+        savingAs = null
+    }
+
     /** Lists the folder on top again, as Rune returns to the foreground. */
     fun foreground() {
         (navigation.current as? Screen.Folder)?.let(::refresh)

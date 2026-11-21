@@ -148,6 +148,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Top bar
 
 * The top bar is cloth, with the bar's edge and fillet along its bottom. It holds Back, as a stamped icon button; the title, in `titleMedium` and `onCloth`, on one line, cut short with an ellipsis; and the subtitle under it, in `bodySmall` italic and `onCloth`, which is always present.
+* The picker's top bar, on its top level and every folder, ends with Close: the tab's ×, as a stamped icon button, after the title and subtitle, which are cut short before it. It is the same whatever the picker's bar holds.
 * Home's top bar has no Back. Its title is in `titleLarge`, and it ends with the overflow menu's stamped icon button, after Update while Google Play has a newer version. Update is a text button whose label sits on the title's baseline, and the menu's dots are centred on the middle of Update's capitals, whether or not Update is shown, so that both read as part of the title's line and neither moves when the subtitle says something.
 
 ### Bottom bars
@@ -166,7 +167,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Stamped icon buttons
 
-* A stamped icon button is a 24 dp icon stamped in `gilt`, in a 48 dp target. Back, Home's overflow menu, the editor's bar's actions, the + after its tabs, and the previous and next arrows beside a search are stamped icon buttons.
+* A stamped icon button is a 24 dp icon stamped in `gilt`, in a 48 dp target. Back, the picker's Close, Home's overflow menu, the editor's bar's actions, the + after its tabs, and the previous and next arrows beside a search are stamped icon buttons.
 * Pressed, it sinks within a 48 dp circle. Disabled, it is stamped in `burnished`, in its place.
 
 ### List rows
