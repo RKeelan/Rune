@@ -2,11 +2,12 @@
 # phone updates it. See "Publishing" in the README.
 #
 # Play accepts each version code only once, so each upload needs a greater rune.version than the last. Every
-# version published is tagged play/<version>, and the script refuses, before building anything, a rune.version
-# that is not above every such tag. It also refuses uncommitted changes, so the tag names the commit uploaded,
-# and a missing release key's properties, without which the build would be signed with the debug key. Untracked
-# files the build never reads are allowed: Markdown files at the repository's root, such as TODO.md or HANDOFF.md,
-# and .claude/. Any other untracked file is refused, since the build might pick it up.
+# version published is tagged play/<version> and the tag pushed to origin, and the script fetches origin's tags
+# and refuses, before building anything, a rune.version that is not above every such tag. It also refuses
+# uncommitted changes, so the tag names the commit uploaded, and a missing release key's properties, without
+# which the build would be signed with the debug key. Untracked files the build never reads are allowed: Markdown
+# files at the repository's root, such as TODO.md or HANDOFF.md, and .claude/. Any other untracked file is
+# refused, since the build might pick it up.
 #
 # The service account's JSON key comes from the first of these that is present:
 #
@@ -104,6 +105,11 @@ try {
             "Commit them first, so that the play/$version tag names what was uploaded.")
     }
 
+    # Fetched, so that a version published from another clone counts.
+    git fetch --quiet --tags origin
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Publishing "Could not fetch origin's tags, which say which versions are already on Play."
+    }
     $published = @(git tag --list 'play/*' |
             ForEach-Object { $_.Substring('play/'.Length) } |
             Where-Object { $null -ne (Get-VersionCode $_) } |
@@ -149,7 +155,12 @@ try {
     }
 
     git tag "play/$version"
-    Write-Host "Rune $version is on the internal testing track, and HEAD is tagged play/$version. Play may take a few minutes to offer it to the phone." -ForegroundColor Green
+    git push --quiet origin "play/$version"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Rune $version is on the internal testing track, and HEAD is tagged play/$version, but pushing the tag failed. Push it with: git push origin play/$version" -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+    Write-Host "Rune $version is on the internal testing track, and HEAD is tagged play/$version on origin. Play may take a few minutes to offer it to the phone." -ForegroundColor Green
 } finally {
     Pop-Location
 }
