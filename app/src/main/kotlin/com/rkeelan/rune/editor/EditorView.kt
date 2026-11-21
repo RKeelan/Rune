@@ -55,11 +55,14 @@ import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.core.ListContinuation
 import com.rkeelan.rune.core.ListEnter
 import com.rkeelan.rune.core.ListIndent
-import com.rkeelan.rune.core.LogHeader
 import com.rkeelan.rune.core.Mark
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PageNotReadyException
 import com.rkeelan.rune.core.PieceTree
+import com.rkeelan.rune.core.Snippet
+import com.rkeelan.rune.core.SnippetDate
+import com.rkeelan.rune.core.SnippetMatch
+import com.rkeelan.rune.core.SnippetOffer
 import com.rkeelan.rune.core.TAB_SPACES
 import com.rkeelan.rune.core.Utf8
 import com.rkeelan.rune.documents.DocumentListener
@@ -391,13 +394,21 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var actionMode: ActionMode? = null
 
-    // The chip offering a log's heading in place of `#D`, where the `#D` starts, and the heading it shows.
-    private var logHeaderChip: ActionMode? = null
-    private var logHeaderAt = -1L
-    private var logHeaderText = ""
+    // The chip offering snippets in place of the trigger before the cursor, and the offers it shows, each with where its trigger
+    // starts in document bytes.
+    private var snippetChip: ActionMode? = null
+    private var chipOffers: List<Pair<Long, SnippetOffer>> = emptyList()
 
-    /** The clock whose date and time zone the log heading uses, or null for the phone's; tests fix it. */
-    internal var logHeaderClock: Clock? = null
+    /** The snippets the editor offers, as Settings keeps them. */
+    var snippets: List<Snippet> = emptyList()
+        set(value) {
+            if (field == value) return
+            field = value
+            updateSnippetChip()
+        }
+
+    /** The clock whose date and time zone a snippet's date uses, or null for the phone's; tests fix it. */
+    internal var snippetClock: Clock? = null
 
     // Keystroke timing: the first keyboard call since the last frame, and when it arrived.
     private var pendingInput: String? = null
@@ -1379,10 +1390,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     /**
-     * Replaces start until end with [text] on behalf of the view itself (keys, paste), keeping the keyboard's window in step. Returns
-     * false if the document could not be changed, and true if it was, or there was nothing to change.
+     * Replaces start until end with [text] on behalf of the view itself (keys, paste), keeping the keyboard's window in step, and leaves
+     * the cursor [cursor] characters into [text], at its end unless told otherwise. Returns false if the document could not be changed,
+     * and true if it was, or there was nothing to change.
      */
-    private fun replaceRange(start: Long, end: Long, text: String): Boolean {
+    private fun replaceRange(start: Long, end: Long, text: String, cursor: Int = text.length): Boolean {
         if (document == null || readOnly) return false
         // Nothing to delete or type would still make an undo step, and leave the document with unsaved edits.
         if (start == end && text.isEmpty()) return true
@@ -1390,7 +1402,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val windowStart = imeWindow.toWindow(imeEditable, start)
         val windowEnd = imeWindow.toWindow(imeEditable, end)
         if (!replaceInDocument(start, end, bytes)) return false
-        selectionStart = start + bytes.size
+        selectionStart = start + if (cursor >= text.length) bytes.size else text.substring(0, cursor).toByteArray().size
         selectionEnd = selectionStart
         var inWindow = windowStart >= 0 && windowEnd >= 0
         if (inWindow) {
@@ -1449,7 +1461,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (cursorHandle && (selectionStart != selectionEnd || selectionEnd != cursorHandleAt || document?.revision != cursorHandleRevision)) {
             hideCursorHandle()
         }
-        updateLogHeaderChip()
+        updateSnippetChip()
         onChanged()
     }
 
@@ -1630,67 +1642,77 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     /**
-     * Where the `#D` that the log heading would replace starts, in document bytes, or null where the heading is not offered. It is
-     * offered in a Markdown or MDX file that can be edited, with no selection, when the cursor's line up to the cursor is `#D` or
-     * `#d`. It reads only the keyboard's window, never storage, so it is not offered on a line that starts before the window.
+     * The snippets offered at the cursor, the longest trigger first, each with where its trigger starts in document bytes (see
+     * [SnippetMatch.offers]). They are offered in a document that can be edited, with no selection, for the file's type. Only the
+     * keyboard's window is read, never storage, so a trigger at the very start of a window that starts after the document's start
+     * is not offered.
      */
-    private fun logHeaderTrigger(): Long? {
-        if (document == null || readOnly || open?.dialect == null || selectionStart != selectionEnd) return null
+    internal fun snippetOffers(): List<Pair<Long, SnippetOffer>> {
+        val file = open?.file ?: return emptyList()
+        if (document == null || readOnly || selectionStart != selectionEnd || snippets.isEmpty()) return emptyList()
         val e = imeEditable
         val cursor = imeWindow.toWindow(e, selectionEnd)
-        val start = cursor - LogHeader.TRIGGER.length
-        if (cursor < 0 || start < 0) return null
-        val lineStarts = if (start == 0) imeWindow.start == 0L else e[start - 1] == '\n'
-        if (!lineStarts || !LogHeader.triggers(e.subSequence(start, cursor))) return null
-        return imeWindow.toDocument(e, start)
+        if (cursor < 0) return emptyList()
+        val today = SnippetDate.today(snippetClock ?: Clock.systemDefaultZone())
+        return SnippetMatch.offers(snippets, e, cursor, imeWindow.start == 0L, file.typeName, today).map { imeWindow.toDocument(e, it.start) to it }
     }
 
-    private fun logHeading() = LogHeader.heading(logHeaderClock ?: Clock.systemDefaultZone())
-
-    /** The heading offered in place of `#D` at the cursor, or null if none is, for tests. */
-    internal val logHeaderOffered: String? get() = logHeaderTrigger()?.let { logHeading() }
-
-    /** Shows the log heading's chip at the cursor while [logHeaderTrigger] finds `#D` there, and closes it once it does not. */
-    private fun updateLogHeaderChip() {
-        val at = logHeaderTrigger()
-        if (at == null || !isFocused) {
-            logHeaderChip?.finish()
-            return
-        }
-        if (logHeaderChip != null && at == logHeaderAt) return
-        logHeaderChip?.finish()
-        logHeaderAt = at
-        logHeaderText = logHeading()
-        logHeaderChip = startActionMode(logHeaderCallback, ActionMode.TYPE_FLOATING)
-    }
+    /** The labels of the snippets offered at the cursor, in the chip's order, for tests. */
+    internal val snippetsOffered: List<String> get() = snippetOffers().map { it.second.label }
 
     /**
-     * Replaces the `#D` before the cursor with [heading], in one edit and so one undo step, leaving the cursor after the heading's
-     * colon and space. Returns false, changing nothing, if the cursor's line up to the cursor is no longer `#D`.
+     * Shows the chip at the cursor, one item for each snippet offered there, while any is, and closes it once none is or the view
+     * loses focus. A chip that would show the same offers stays as it is.
      */
-    internal fun insertLogHeader(heading: String = logHeading()): Boolean {
-        val at = logHeaderTrigger() ?: return false
-        replaceRange(at, at + LogHeader.TRIGGER.length, heading)
-        return true
+    private fun updateSnippetChip() {
+        val offers = snippetOffers()
+        if (offers.isEmpty() || !isFocused) {
+            snippetChip?.finish()
+            return
+        }
+        if (snippetChip != null && sameOffers(offers, chipOffers)) return
+        snippetChip?.finish()
+        chipOffers = offers
+        snippetChip = startActionMode(snippetCallback, ActionMode.TYPE_FLOATING)
     }
 
-    private val logHeaderCallback =
+    private fun sameOffers(a: List<Pair<Long, SnippetOffer>>, b: List<Pair<Long, SnippetOffer>>) =
+        a.map { (at, offer) -> Triple(at, offer.snippet, offer.expansion) } == b.map { (at, offer) -> Triple(at, offer.snippet, offer.expansion) }
+
+    /**
+     * Replaces the trigger before the cursor with the snippet of [offer], whose trigger starts at [at], in one edit and so one undo
+     * step, leaving the cursor where the snippet puts it. The snippet is offered afresh first, so its date is today's as it is tapped.
+     * Returns false, changing nothing, if the snippet is no longer offered there.
+     */
+    internal fun insertSnippet(at: Long, offer: SnippetOffer): Boolean {
+        val current = snippetOffers().firstOrNull { (now, it) -> now == at && it.snippet == offer.snippet }?.second ?: return false
+        return replaceRange(at, selectionEnd, current.expansion.text, current.expansion.cursor)
+    }
+
+    /** Inserts the snippet the chip offers [index]th, as tapping its item does, for tests. */
+    internal fun insertSnippet(index: Int = 0): Boolean {
+        val (at, offer) = snippetOffers().getOrNull(index) ?: return false
+        return insertSnippet(at, offer)
+    }
+
+    private val snippetCallback =
         object : ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                menu.add(Menu.NONE, Menu.FIRST, 0, logHeaderText)
+                chipOffers.forEachIndexed { index, (_, offer) -> menu.add(Menu.NONE, Menu.FIRST + index, index, offer.label) }
                 return true
             }
 
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                val chosen = chipOffers.getOrNull(item.itemId - Menu.FIRST)
                 mode.finish()
-                insertLogHeader(logHeaderText)
+                if (chosen == null || !insertSnippet(chosen.first, chosen.second)) updateSnippetChip()
                 return true
             }
 
             override fun onDestroyActionMode(mode: ActionMode) {
-                if (logHeaderChip === mode) logHeaderChip = null
+                if (snippetChip === mode) snippetChip = null
             }
 
             override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
@@ -2744,7 +2766,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
         if (!gainFocus) hideCursorHandle()
-        updateLogHeaderChip()
+        updateSnippetChip()
         invalidate()
     }
 
@@ -2753,7 +2775,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         dismissMagnifier()
         hideCursorHandle()
         actionMode?.finish()
-        logHeaderChip?.finish()
+        snippetChip?.finish()
         open?.position = position()
         super.onDetachedFromWindow()
     }

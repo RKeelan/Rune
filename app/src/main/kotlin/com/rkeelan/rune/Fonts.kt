@@ -5,7 +5,13 @@ import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import com.rkeelan.rune.editor.EditorFaces
+import androidx.compose.ui.text.font.Font as ComposeFont
+import androidx.compose.ui.text.font.FontFamily as ComposeFontFamily
 
 /** Where the bundled fonts are in the APK's assets, each beside its family's licence, `OFL.txt`. */
 internal object FontFiles {
@@ -15,6 +21,18 @@ internal object FontFiles {
     const val PLEX_MONO = "fonts/ibmplexmono/IBMPlexMono-Regular.ttf"
     const val PLEX_MONO_ITALIC = "fonts/ibmplexmono/IBMPlexMono-Italic.ttf"
     const val PLEX_MONO_SEMIBOLD = "fonts/ibmplexmono/IBMPlexMono-SemiBold.ttf"
+}
+
+/** IBM Plex Mono, regular and SemiBold, for what the screens show as it is typed into a document, such as a snippet's trigger. */
+@Composable
+internal fun monoFamily(): ComposeFontFamily {
+    val assets = LocalContext.current.assets
+    return remember(assets) {
+        ComposeFontFamily(
+            ComposeFont(FontFiles.PLEX_MONO, assets),
+            ComposeFont(FontFiles.PLEX_MONO_SEMIBOLD, assets, FontWeight.SemiBold),
+        )
+    }
 }
 
 /** Crimson Pro at 600, the labels' face, for the labels the editor draws itself. */

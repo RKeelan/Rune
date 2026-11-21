@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.rkeelan.rune.core.Snippet
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.OpenDocument.CannotResolve
 import com.rkeelan.rune.documents.SaveState
@@ -46,8 +47,8 @@ import com.rkeelan.rune.editor.OverlapColours
 import java.text.NumberFormat
 
 /**
- * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers], and the bar
- * of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
+ * The editor: the document's name and state at the top, its text, with its lines numbered beside it if [lineNumbers] and [snippets]
+ * offered as their triggers are typed, and the bar of editing controls at the bottom, which rides above the keyboard while it is up. [createEditor] makes the editor view, which the
  * screen shows [document] in. [tabs], under the name, are the editor's tabs. Close in the bar's menu calls [onClose], except while the
  * document is saving or reloading. Save as in the bar's menu calls [onSaveAs], while the document can be saved as a new file
  * ([OpenDocument.canSaveAs]).
@@ -81,6 +82,7 @@ import java.text.NumberFormat
 fun EditorScreen(
     document: OpenDocument,
     lineNumbers: Boolean,
+    snippets: List<Snippet> = emptyList(),
     createEditor: (Context) -> EditorView,
     onReleased: (EditorView) -> Unit,
     onBack: () -> Unit,
@@ -235,6 +237,7 @@ fun EditorScreen(
                     view.setColours(editorColours)
                     // Before the document is shown, so that it is laid out once, at the gutter's width.
                     view.lineNumbers = lineNumbers
+                    view.snippets = snippets
                     view.show(document)
                 },
             )

@@ -26,7 +26,8 @@ Each token gives its light value, then its dark value, with the contrast of the 
 * `surfaceContainer`: paper lifted above the page, for menus. Light #F9F5EC, dark #28201D. Ink on it is 14.6:1 and 11.5:1.
 * `onSurface`: the ink, for text. Light #2A201B, 13.4:1; dark #E4DAC6, 12.9:1.
 * `onSurfaceVariant`: muted ink, for details, line numbers, and the picker's icons. Light #6B5D52, 5.3:1; dark #A29483, 6.0:1.
-* `outline`: the switch when it is off, and the scrollbar's thumb. Light #8A7B6E, 3.4:1; dark #7E7062, 3.7:1.
+* `outline`: the switch when it is off, the scrollbar's thumb, and the border of a type chip not chosen. Light #8A7B6E, 3.4:1; dark #7E7062, 3.7:1.
+* `paperFieldBorder`, one of Rune's own: the border of a text field on the paper. Light is `outline`, #8A7B6E, 3.4:1; dark is `onSurfaceVariant`, #A29483, 6.0:1.
 * `outlineVariant`: hairlines that only divide, such as the edge of a menu. Light #DCD0BB, dark #3A302B. They are decorative, and held to no contrast.
 * `primary`: headings, links, section labels, a document's state on Home, the caret, and the selection handles. Light oxblood #7F0000, 9.3:1; dark gold #D4A843, 8.1:1. `onPrimary` is the paper, at the same contrasts.
 * `secondary`: list and quote markers, HTML and JSX tags, MDX's `import` and `export` lines, and `{expressions}`. Light bronze #7A5612, 5.6:1; dark rose #D98D7D, 6.9:1.
@@ -140,7 +141,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 ### Layout
 
 * The top bar's cloth runs behind the status bar, whose icons are light on it in both themes. A bottom bar's cloth runs behind the navigation handle, which is light on it. Settings has no bottom bar, so its paper runs behind the handle, which is dark on the light paper and light on the dark.
-* The top bar is 56 dp high below the status bar, or taller if the font scale makes its title and subtitle need more. The editor's bottom bar is 56 dp high, and Home's and the picker's are 72 dp, holding 48 dp buttons 12 dp from the edges and from each other.
+* The top bar is 56 dp high below the status bar, or taller if the font scale makes its title and subtitle need more. The editor's bottom bar is 56 dp high, and Home's, the picker's, and the snippets' screens' are 72 dp, holding 48 dp buttons 12 dp from the edges and from each other.
 * With line numbers on, 16 dp separate the gutter's numbers from the text, and hold the margin rule.
 
 ## Components
@@ -160,8 +161,8 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Buttons
 
-* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Tabs, Create, New file here, the picker's Sign in, and the Cancel beside a slow open are tooled buttons. Home's bar holds three, Open, New, and Tabs, sharing its width.
-* A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in, Sign out, and Check are cloth buttons.
+* A tooled button is how a `FilledTonalButton` looks on a bar: its label in `labelLarge` and `gilt`, inside a 1 dp `gilt` border, with no fill, at least 48 dp high. Open, New, Tabs, Create, New file here, the picker's Sign in, the Cancel beside a slow open, and the snippets' Add, Delete, Cancel, and Save are tooled buttons. Home's bar holds three, Open, New, and Tabs, sharing its width, as a snippet's edit screen holds Delete, Cancel, and Save.
+* A cloth button is how a `FilledTonalButton` looks on the paper: a piece of cloth 40 dp high, in a 48 dp target, with its label in `labelLarge` and `gilt`, and a shadow. Settings' Sign in, Sign out, and Check, and a snippet's Cursor here, Date here, and the Add beside its field for another type, are cloth buttons.
 * A text button is how a `TextButton` looks on a bar: its label in `labelMedium` and `gilt`, with no border, 48 dp high. Home's Update, and the editor's Cancel, Save as, Reload, Resolve, Save anyway, and Done, which appear in place of its bar, are text buttons, as is the snackbar's Undo, in `inversePrimary`. A text button that cannot be used now, as Resolve can be, keeps its place, its label stamped in `burnished`.
 * Pressed, a button sinks. Disabled, its label and border are stamped in `burnished`, and it keeps its place.
 
@@ -174,6 +175,8 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 * A row on Home has the name, in `bodyLarge` and `onSurface`, over the detail, in `bodySmall` and `onSurfaceVariant`. A document's state within the detail, such as Unsaved edits or Saving…, is in `primary` italic, so that it stands apart from the folder. A file open in a tab has Open after its name, 12 dp from it, in capitals in `labelSmall` and `primary`; a long name is cut short before it, so that Open always shows.
 * A row in the picker has a 24 dp icon in `onSurfaceVariant`, then the name over a detail of up to two lines. A recent folder's row on Home is drawn the same way, with a folder icon for a folder in OneDrive and a phone for one on the phone, and a detail of one line.
+* A snippet's row has its trigger, in `bodyLarge` and `onSurface` in IBM Plex Mono; below it its text, on one line cut short with an ellipsis, in `bodySmall` and `onSurfaceVariant` in IBM Plex Mono, with its marks drawn as a snippet's marks are (see Text field); and below that its file types, in `bodySmall` and `onSurfaceVariant`.
+* Settings' Snippets row has its name over the triggers, in `bodySmall` and `onSurfaceVariant` in IBM Plex Mono, and ends with a 24 dp chevron pointing to the end, in `onSurfaceVariant`, since it opens a screen of its own. A row with a switch, such as Line numbers, may have a detail below its name in `bodySmall` and `onSurfaceVariant`, as Only at the start of a line has.
 * Rows have no dividers. A pressed row, and a row being opened or listed, is drawn on `shade`.
 
 ### Tabs
@@ -185,7 +188,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Section labels
 
-* Home's section labels, Recent files and Recent folders, are in `labelSmall` and `primary`. The kept journals above them have no label, since each row says "Edits not put back".
+* Home's section labels, Recent files and Recent folders, and the labels above the parts of a snippet's edit screen, Trigger, Text, and File types, are in `labelSmall` and `primary`. The kept journals above them have no label, since each row says "Edits not put back".
 * Recent files and Recent folders can be collapsed, so a tap anywhere along the label's row, at least 48 dp high, collapses or shows the section. The row ends with a 24 dp chevron in `onSurfaceVariant`, pointing up while the section is shown and down while it is collapsed. A collapsed section's label is followed by its count, 6 dp after it, in `labelSmall` and `onSurfaceVariant`, with lining figures and without the label's letter spacing. A pressed label's row is drawn on `shade`.
 
 ### Text field
@@ -194,6 +197,13 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * In the dark theme the label also has a 1 dp border in `onSurfaceVariant`, at 4.0:1 on the cloth, since black paper is only 1.5:1 against it.
 * Its text is in `bodyLarge` and `onSurface`, 12 dp in from its start, with the caret in `primary` and selected text on `selection`. It is 40 dp high in the search bar and 48 dp in the bar that names a new file.
 * A name the field refuses gives it a 2 dp border in `error`, inside its edge.
+* A text field on the paper, as in a snippet's edit screen, is a well in the page: `surface`, with the same inner shadow along its top, and a 1 dp border in `paperFieldBorder`, which is `outline` in the light theme, at 3.4:1, and `onSurfaceVariant` in the dark, at 6.0:1, since `outline` there is only just clear of 3:1 against the black paper. Its text is IBM Plex Mono at 16 sp on 22 sp, since what it holds is typed into documents as it is, 12 dp in from each edge. A snippet's text field is at least 120 dp high and grows with its lines, and the field for another type is 160 dp wide, with Other type in `onSurfaceVariant` while it is empty.
+* A snippet's marks are drawn in `primary` wherever they show: in its text field, its row, and the line below the field that explains them. The cursor's mark is kept and typed as `‸`, which no bundled font has, and which the system's fallback draws small and below the baseline. On screen each `‸` is drawn as `│` instead, one character for one, in IBM Plex Mono at 600: a bar the full height of the line, like the editor's caret, and a character that is rarely typed, unlike `|`, which Markdown tables use. Source Serif 4 has no `│`, so the bar is set in IBM Plex Mono even in serif text. Both marks keep the text's size and baseline, so a line holding one is no taller than any other.
+* What a field on the paper is for is said below it, in `bodySmall` and `onSurfaceVariant`; what it refuses takes that line's place, in `error`, and the field has the 2 dp border in `error`.
+
+### Type chips
+
+* A snippet's file types are chips that wrap onto as many lines as they need, 8 dp apart: each 40 dp high in a 48 dp target, at least 48 dp wide, with corners of 2 dp. A chip not chosen is paper with a 1 dp border of `outline`, its label in `onSurface`; a chosen chip is cloth, with its label and a 16 dp check stamped in `gilt`. Every chip keeps room for the check, so that no chip moves when one is chosen. A type's label is IBM Plex Mono at 15 sp, as it is typed; All files is in `labelLarge` capitals. A pressed chip sinks if it is cloth, and is drawn on `shade` if it is paper.
 
 ### Switch
 
@@ -213,7 +223,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 
 ### Snackbar
 
-* The snackbar is `inverseSurface`, with a shadow, 8 dp above the bottom bar and 12 dp in from each side. In the editor it lies over the foot of the text, which keeps its size. Its message is in `bodyMedium` and `inverseOnSurface`, and its action a text button in `inversePrimary`, unstamped, which sinks when pressed as a button on the cloth does.
+* The snackbar is `inverseSurface`, with a shadow, 8 dp above the bottom bar and 12 dp in from each side. In the editor it lies over the foot of the text, which keeps its size, and on the snippets' list over the foot of the list. Settings has no bottom bar, so there it lies 8 dp above the foot of the screen, over the rows. Its message is in `bodyMedium` and `inverseOnSurface`, and its action a text button in `inversePrimary`, unstamped, which sinks when pressed as a button on the cloth does.
 
 ### Swiped row
 
@@ -240,7 +250,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * Selected text is drawn on `selection`. Each selection handle is the same stem and disc, at its end of the selection.
 * A search match is drawn on `match`, and the current match on `currentMatch`, with its text in `onCurrentMatch`.
 * The scrollbar's thumb is `outline`.
-* The floating toolbar that offers Cut, Copy, and Paste over a selection is the system's, drawn in the system's colours.
+* The floating toolbar that offers Cut, Copy, and Paste over a selection is the system's, drawn in the system's colours, and so is the chip that offers snippets at the cursor.
 
 ### Conflicts
 

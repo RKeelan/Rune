@@ -19,6 +19,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.rkeelan.rune.core.Snippet
 import com.rkeelan.rune.core.graph.Cancellation
 import com.rkeelan.rune.documents.Documents
 import com.rkeelan.rune.documents.ListedDocument
@@ -111,9 +112,13 @@ fun RuneScreens(
         documents.rememberPositions()
         // Android may kill the process once Rune is out of view, which would bring the document back as restored. An activity
         // stopped only to be made again for a change of configuration, such as the theme, leaves the offer to the next one.
-        if (activity?.isChangingConfigurations != true) closing.finish()
+        if (activity?.isChangingConfigurations != true) {
+            closing.finish()
+            preferences.deletedSnippet?.let(preferences::expire)
+        }
     }
     UndoOffers(documents, closing)
+    SnippetUndoOffer(preferences)
     // So that the record of the tabs keeps the one the editor showed last.
     SideEffect { navigation.lastEditor?.let { documents.shown = it } }
     // Outside the editor's screen, which is made afresh for each tab, so that the tabs keep their scroll as the shown one changes.
@@ -127,7 +132,7 @@ fun RuneScreens(
             top.inPicker -> picker.back(top)
 
             else -> {
-                if (top is Screen.Editor) leaveText(host)
+                if (top is Screen.Editor || top is Screen.Snippet) leaveText(host)
                 navigation.back()
             }
         }
@@ -214,6 +219,7 @@ fun RuneScreens(
                     EditorScreen(
                         document,
                         lineNumbers = preferences.lineNumbers,
+                        snippets = preferences.snippets,
                         createEditor = actions.createEditor,
                         onReleased = actions.editorReleased,
                         onBack = {
@@ -272,7 +278,30 @@ fun RuneScreens(
                 onSignIn = actions.signIn,
                 onCheckForUpdates = actions.checkForUpdates,
                 onBack = { navigation.back(from = screen) },
+                onSnippets = { navigation.open(Screen.Snippets, from = screen) },
             )
+
+        Screen.Snippets ->
+            SnippetsScreen(
+                preferences.snippets,
+                onOpen = { index -> navigation.open(Screen.Snippet(index), from = screen) },
+                onBack = { navigation.back(from = screen) },
+                snackbar = preferences.deletedSnippet?.message,
+                onUndo = preferences::undoDeleteSnippet,
+            )
+
+        // Keyed by the snippet, so that each edit starts from the snippet as it is kept.
+        is Screen.Snippet -> key(screen) {
+            SnippetScreen(
+                screen.index,
+                preferences,
+                recentTypes = documents.recents.files.map { Snippet.fileType(it.name) }.filter { it.isNotEmpty() },
+                onDone = {
+                    leaveText(host)
+                    navigation.back(from = screen)
+                },
+            )
+        }
 
         Screen.Picker -> PickerScreen(
             picker,

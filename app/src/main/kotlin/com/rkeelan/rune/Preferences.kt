@@ -5,13 +5,23 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.rkeelan.rune.core.Snippet
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 import java.util.concurrent.Executor
 
 /** Rune's theme: light, dark, or whichever the phone is set to, with the [UiModeManager] night mode that gives it. */
@@ -24,7 +34,7 @@ enum class Theme(val nightMode: Int) {
 }
 
 /**
- * The choices made in Settings, and which of Home's sections are collapsed, kept in a small JSON file. It is read once, when the app starts, and written on [writer] after each
+ * The choices made in Settings, the snippets among them, and which of Home's sections are collapsed, kept in a small JSON file. It is read once, when the app starts, and written on [writer] after each
  * change, so that the main thread never waits on storage. A file that is missing or cannot be read leaves each choice at its default.
  *
  * [applyTheme] hands the theme to Android, on [writer]. Android keeps it as well, and applies it from the window's first frame, but
@@ -39,6 +49,7 @@ class Preferences(private val file: File, private val writer: Executor, private 
         val theme: Theme = Theme.System,
         val recentFilesShown: Boolean = true,
         val recentFoldersShown: Boolean = true,
+        @Serializable(with = KeptSnippets::class) val snippets: KeptSnippetList = KeptSnippetList(Snippet.DEFAULTS),
     )
 
     private var stored: Stored by mutableStateOf(read(file))
@@ -68,6 +79,50 @@ class Preferences(private val file: File, private val writer: Executor, private 
         get() = stored.recentFoldersShown
         set(value) = update(stored.copy(recentFoldersShown = value))
 
+    /**
+     * The snippets the editor offers, in the order Settings lists them. A file without them, as on the first run, has the defaults
+     * ([Snippet.DEFAULTS]), which are kept as any other snippet is, so that deleting one deletes it for good. Snippets this build
+     * cannot read are not among them, and are kept as they were.
+     */
+    var snippets: List<Snippet>
+        get() = stored.snippets.readable
+        set(value) = update(stored.copy(snippets = stored.snippets.copy(readable = value)))
+
+    /** [snippet], deleted from [index] in the list, which Undo puts back there. */
+    class DeletedSnippet(val snippet: Snippet, val index: Int) {
+        val message: String get() = "Deleted ${snippet.trigger}"
+    }
+
+    /**
+     * The snippet deleted last, while Undo is offered for it, until the offer expires, another is deleted, or Rune leaves the screen. The deletion is kept at
+     * once, so that the editor stops offering the snippet at once, and Undo keeps the list with the snippet put back. The offer is
+     * held here, beside the snippets, so that it outlives the activity being made again, as for a change of theme.
+     */
+    var deletedSnippet: DeletedSnippet? by mutableStateOf(null)
+        private set
+
+    /** Deletes the snippet at [index], offering Undo. */
+    fun deleteSnippet(index: Int) {
+        val list = snippets
+        if (index !in list.indices) return
+        deletedSnippet = DeletedSnippet(list[index], index)
+        snippets = list.filterIndexed { at, _ -> at != index }
+    }
+
+    /** Puts the snippet deleted last back where it was, or at the end if the list has since grown shorter, and ends the offer. */
+    fun undoDeleteSnippet() {
+        val deleted = deletedSnippet ?: return
+        deletedSnippet = null
+        val list = snippets.toMutableList()
+        list.add(deleted.index.coerceAtMost(list.size), deleted.snippet)
+        snippets = list
+    }
+
+    /** Ends [offer] if it is still the one offered. */
+    fun expire(offer: DeletedSnippet) {
+        if (deletedSnippet === offer) deletedSnippet = null
+    }
+
     private fun update(choices: Stored) {
         if (choices == stored) return
         val themeChanged = choices.theme != stored.theme
@@ -88,6 +143,43 @@ class Preferences(private val file: File, private val writer: Executor, private 
             applyTheme(theme)
         } catch (e: RuntimeException) {
             runeLog("could not hand the theme to Android: $e")
+        }
+    }
+
+    /**
+     * The snippets kept: those this build can read, [readable], with their file types in lower case, so that one edited by hand to
+     * `MD` still matches; and those it cannot, [unreadable], such as one with a part added by a later build, as they were written, so
+     * that writing the preferences again keeps them for a build that can read them.
+     */
+    private data class KeptSnippetList(val readable: List<Snippet>, val unreadable: List<JsonElement> = emptyList())
+
+    /** The snippets as one JSON array: those [KeptSnippetList] can read, then those it cannot, each read on its own. */
+    private object KeptSnippets : KSerializer<KeptSnippetList> {
+        private val list = ListSerializer(JsonElement.serializer())
+        override val descriptor = list.descriptor
+
+        override fun serialize(encoder: Encoder, value: KeptSnippetList) {
+            val json = (encoder as JsonEncoder).json
+            list.serialize(encoder, value.readable.map { json.encodeToJsonElement(Snippet.serializer(), it) } + value.unreadable)
+        }
+
+        override fun deserialize(decoder: Decoder): KeptSnippetList {
+            val json = (decoder as JsonDecoder).json
+            val array = decoder.decodeJsonElement() as? JsonArray ?: return KeptSnippetList(Snippet.DEFAULTS)
+            val readable = ArrayList<Snippet>()
+            val unreadable = ArrayList<JsonElement>()
+            for (element in array) {
+                val snippet =
+                    try {
+                        json.decodeFromJsonElement(Snippet.serializer(), element)
+                    } catch (_: SerializationException) {
+                        null
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                if (snippet == null) unreadable += element else readable += snippet.copy(types = snippet.types.map { it.lowercase(Locale.ROOT) })
+            }
+            return KeptSnippetList(readable, unreadable)
         }
     }
 
