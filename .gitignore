@@ -15,3 +15,6 @@ keystore.properties
 # The root's and every module's build directories
 build/
 .kotlin/
+
+# The timings round.sh and typing-frames.sh write
+timings/
