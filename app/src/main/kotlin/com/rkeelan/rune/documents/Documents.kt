@@ -87,7 +87,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
 
     /**
      * The journals that could not be replayed, newest first, each set aside where nothing deletes it but [finishClose]. Home lists
-     * them after [restored]. Each opens as its [RecoveredFile], whose document is in [open] while it is open.
+     * them above the recent files. Each opens as its [RecoveredFile], whose document is in [open] while it is open.
      */
     val kept = mutableStateListOf<KeptJournal>()
 
