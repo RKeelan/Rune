@@ -99,6 +99,22 @@ class ReloadTest {
         main.idle()
     }
 
+    /**
+     * Runs the main thread's tasks one at a time until [condition] holds, and then no more, so that what the work that made it hold
+     * posts afterwards waits. Whatever else is posted meanwhile runs too, such as the tasks Compose posts after each change to a
+     * state, once a Compose test earlier in the same JVM has started its snapshot manager.
+     */
+    private fun runOneTaskAtATimeUntil(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            // Asked before [condition], so that the task run is one posted before [condition] was found not to hold.
+            val waiting = !main.isIdle
+            if (condition()) return
+            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
+            if (waiting) main.runOneTask() else Thread.sleep(5)
+        }
+    }
+
     private fun text(document: OpenDocument) = String(document.document.tree.bytes(0, document.document.length.toInt()))
 
     private fun type(document: OpenDocument, offset: Long, text: String) {
@@ -339,17 +355,11 @@ class ReloadTest {
         type(document, 3, " 1")
         notes.writeText("one\ntwo\nTHREE\n")
 
-        // The main thread runs only what the reload posts to it: the check of the stamp, then the first screen, then the merge.
+        // The edits are set aside once the merge has fitted them, and the document is then closed on the main thread, which the new
+        // version waits for. So the main thread runs its tasks until the copy of the edits appears, and then no more.
         documents.reload(document)
-        repeat(3) { step ->
-            val deadline = System.nanoTime() + 5_000_000_000
-            while (main.isIdle) {
-                check(System.nanoTime() < deadline) { "Timed out waiting for step $step of the reload" }
-                Thread.sleep(5)
-            }
-            if (step < 2) main.runOneTask()
-        }
-        // The merge has fitted the edits; the file changes, keeping its size, before the new version is opened on it.
+        runOneTaskAtATimeUntil("the edits to be set aside") { File(dir, "private").list().orEmpty().any { DocumentHost.KEPT in it } }
+        // The file changes, keeping its size, before the new version is opened on it.
         overwrite(notes, "ONE\ntwo\nTHREE\n")
 
         waitFor("the reload") { documents.find(notes.path) !== document }
