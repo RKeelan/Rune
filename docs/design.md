@@ -186,6 +186,7 @@ The scan of a multi-gigabyte file takes seconds. Its speed matters only for goin
 
 * Text is UTF-8. Only what is drawn, what the keyboard is shown (see The keyboard window), and what search matches is decoded, a line at a time.
 * A line break is LF, and CR LF counts as one break. Both are kept as they are: the bytes of the original are never rewritten, so a file with CR LF endings is saved with them. A new line typed in a document takes the ending of the document's first line break.
+* The editor treats a CR LF as the one break it is. Its CR is not drawn, and no cursor or selection end rests between the CR and its LF: Right at the end of a line goes to the start of the next, Left at the start of a line goes to the end of the one before, Backspace at the start of a line and Delete at its end remove both bytes, and a tap past a line's end puts the cursor before its CR. Anything else that would put the cursor between them, such as a jump to a byte offset, puts it before the CR. A CR not followed by LF is not a line break.
 * A file starting with a UTF-8 byte order mark keeps it, and the mark is not shown.
 * A line longer than 8 KB is drawn in segments of 8 KB, each laid out and wrapped as if it were a line of its own, and broken at a character boundary. A minified JSON file or a log of base64 can hold a line of hundreds of megabytes, which no text layout handles; a 20 MB line drawn in segments flings smoothly.
 
@@ -415,6 +416,7 @@ An Android keyboard reads and edits the text through the `InputConnection`, and 
 
 * The window is up to 4,096 bytes either side of the cursor, about 4,000 characters of English, decoded into a string the `InputConnection` holds. The keyboard sees it as the whole document, with the cursor at its position in the window. Gboard reads 600 characters either side of the cursor, through `getSurroundingText`, so the window holds more than it asks for.
 * Each edit the keyboard makes is applied to the window's string and to the piece tree at once, mapping offsets in the window to bytes in the document.
+* The keyboard sees a CR LF as two characters, but nothing it does splits one (see Text and line endings). The window never starts or ends between a CR and its LF. A deletion or replacement that would take one of the two takes both, and the composing text widens to take both too. A selection the keyboard moves between them goes on past the LF if it came from the CR or before it, as a step right of the spacebar swipe does, so that the swipe crosses the break, and otherwise back before the CR.
 * The view reports each change of selection with `updateSelection`, in window offsets. Gboard calls `requestCursorUpdates`, so the view supports `CursorAnchorInfo`, reporting the cursor's and the composing text's positions on screen.
 * `EditorInfo.initialToolType` is set to the tool that tapped the text, finger or stylus, so that Gboard opens its handwriting mode only for a stylus.
 

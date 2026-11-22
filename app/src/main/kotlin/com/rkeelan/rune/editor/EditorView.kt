@@ -52,6 +52,7 @@ import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
+import com.rkeelan.rune.core.LineBreaks
 import com.rkeelan.rune.core.ListContinuation
 import com.rkeelan.rune.core.ListEnter
 import com.rkeelan.rune.core.ListIndent
@@ -80,7 +81,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.withSign
 
-private const val NEWLINE = '\n'.code.toByte()
+private const val NEWLINE = LineBreaks.LF
+private const val CR = LineBreaks.CR
 
 private const val DIGITS = "0123456789"
 
@@ -123,10 +125,11 @@ private const val TOO_FAR = -1L
 private const val PAGE_NOT_READY = -2L
 
 /**
- * A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in one,
- * and [startsLine] if it starts a line rather than continuing one, so that only a line's first block is numbered. [spans] are the
- * highlighting it was laid out with, as [Highlights.charSpans] gives them. The pieces of the overlaps that start in it are drawn
- * [above] its text, and those of the overlaps that end in it [below].
+ * A laid-out run of the document from [start] until [end]: a whole line, or a segment of a long one. [newline] if it ends in a line
+ * break, LF or CR LF, which [end] includes and its text, [decoded], does not; and [startsLine] if it starts a line rather than
+ * continuing one, so that only a line's first block is numbered. [spans] are the highlighting it was laid out with, as
+ * [Highlights.charSpans] gives them. The pieces of the overlaps that start in it are drawn [above] its text, and those of the
+ * overlaps that end in it [below].
  */
 private class Block(
     val start: Long,
@@ -465,8 +468,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val position = document?.position ?: EditorPosition.at(0)
         anchor = position.anchor
         jump = position.jump
-        selectionStart = position.selectionStart
-        selectionEnd = position.selectionEnd
+        selectionStart = outsideBreak(position.selectionStart)
+        selectionEnd = outsideBreak(position.selectionEnd)
         firstTextFrameLogged = document == null
         shownAt = SystemClock.elapsedRealtimeNanos()
         rebuild()
@@ -729,7 +732,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         private set
 
     /**
-     * The block that starts at [start]: up to and including the next newline, or a segment of a longer line. [startsLine] if
+     * The block that starts at [start]: up to and including the next line break, or a segment of a longer line. [startsLine] if
      * [start] is a line's start rather than within a line too long to lay out whole.
      */
     private fun blockAt(start: Long, startsLine: Boolean): Block? {
@@ -741,10 +744,15 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             if (length > 0 && tree.byteAt(length - 1) != NEWLINE) return null
             return makeBlock(start, start, ByteArray(0), 0, 0, false, startsLine)
         }
-        val n = minOf(Blocks.MAX_BLOCK + 1L, length - start).toInt()
+        // Two bytes more than a block holds, so that a line of exactly [Blocks.MAX_BLOCK] bytes is read with its CR LF and laid out
+        // whole, as one ending in LF is, rather than leaving a segment of its CR.
+        val n = minOf(Blocks.MAX_BLOCK + 2L, length - start).toInt()
         val bytes = tree.bytes(start, n)
         val newline = bytes.indexOf(NEWLINE)
-        if (newline >= 0) return makeBlock(start, start + newline + 1, bytes, 0, newline, true, startsLine)
+        if (newline >= 0) {
+            val textEnd = if (newline > 0 && bytes[newline - 1] == CR) newline - 1 else newline
+            if (textEnd <= Blocks.MAX_BLOCK) return makeBlock(start, start + newline + 1, bytes, 0, textEnd, true, startsLine)
+        }
         if (start + n == length && n <= Blocks.MAX_BLOCK) return makeBlock(start, length, bytes, 0, n, false, startsLine)
         val cut = Blocks.cut(bytes, Blocks.MAX_BLOCK)
         return makeBlock(start, start + cut, bytes, 0, cut, false, startsLine)
@@ -756,11 +764,13 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** The block that ends at [end], which is greater than zero. */
     private fun blockBefore(end: Long): Block {
         val tree = document!!.tree
-        val lookback = minOf(end, Blocks.MAX_BLOCK + 1L).toInt()
+        // Two bytes more than a block holds, as [blockAt] reads.
+        val lookback = minOf(end, Blocks.MAX_BLOCK + 2L).toInt()
         val base = end - lookback
         val bytes = tree.bytes(base, lookback)
         val newline = bytes[lookback - 1] == NEWLINE
-        val textEnd = if (newline) lookback - 1 else lookback
+        var textEnd = if (newline) lookback - 1 else lookback
+        if (newline && textEnd > 0 && bytes[textEnd - 1] == CR) textEnd--
         var i = textEnd - 1
         while (i >= 0 && bytes[i] != NEWLINE) i--
         var from =
@@ -938,8 +948,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val from = start.coerceIn(0, doc.length)
         jump = from
         rebuild()
-        selectionStart = from
-        selectionEnd = end.coerceIn(from, doc.length)
+        selectionStart = outsideBreak(from)
+        selectionEnd = outsideBreak(end.coerceIn(from, doc.length))
         BaseInputConnection.removeComposingSpans(imeEditable)
         afterChange(setEditableSelection())
     }
@@ -1354,19 +1364,32 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     // Where the character before [offset] starts, or [offset] itself while its page has yet to be read, since a byte back may be
-    // the middle of a character.
+    // the middle of a character. A CR LF is stepped over whole, as the one line break it is.
     private fun previousCharStart(offset: Long): Long = reading(offset) {
         val tree = document!!.tree
+        if (offset <= 0) return@reading 0L
         var p = offset - 1
+        if (p > 0 && tree.byteAt(p) == NEWLINE && tree.byteAt(p - 1) == CR) return@reading p - 1
         while (p > 0 && Utf8.isContinuation(tree.byteAt(p))) p--
         maxOf(0, p)
     }
 
     private fun nextCharStart(offset: Long): Long = reading(offset) {
         val tree = document!!.tree
+        if (offset >= tree.length) return@reading tree.length
+        if (offset + 1 < tree.length && tree.byteAt(offset) == CR && tree.byteAt(offset + 1) == NEWLINE) return@reading offset + 2
         var p = offset + 1
         while (p < tree.length && Utf8.isContinuation(tree.byteAt(p))) p++
         minOf(tree.length, p)
+    }
+
+    /**
+     * [offset], or the CR before it if it falls between a CR and its LF, where no caret or selection end rests; [offset] itself
+     * while its page has yet to be read.
+     */
+    private fun outsideBreak(offset: Long): Long = reading(offset) {
+        val tree = document!!.tree
+        if (offset > 0 && offset < tree.length && tree.byteAt(offset) == NEWLINE && tree.byteAt(offset - 1) == CR) offset - 1 else offset
     }
 
     // Editing
@@ -1467,8 +1490,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     private fun moveCursor(to: Long, extend: Boolean) {
-        selectionEnd = to
-        if (!extend) selectionStart = to
+        selectionEnd = outsideBreak(to)
+        if (!extend) selectionStart = selectionEnd
         BaseInputConnection.removeComposingSpans(imeEditable)
         afterChange(setEditableSelection())
     }
@@ -1488,7 +1511,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun afterHistoryStep(cursor: Long) {
         theirsSelection = null
         val tree = document!!.tree
-        selectionEnd = cursor.coerceIn(0, tree.length)
+        selectionEnd = outsideBreak(cursor.coerceIn(0, tree.length))
         selectionStart = selectionEnd
         numberedStart = -1
         if (anchor.start > tree.length) anchor = ScrollAnchor(tree.length)
@@ -1804,8 +1827,14 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** Called once the keyboard has finished a change to the window. */
     internal fun onImeEditsDone() {
         val e = imeEditable
-        val start = Selection.getSelectionStart(e)
-        val end = Selection.getSelectionEnd(e)
+        var start = Selection.getSelectionStart(e)
+        var end = Selection.getSelectionEnd(e)
+        // An end the keyboard left between a CR and its LF goes before the CR; the connection keeps its own moves out of there.
+        if (LineBreaks.splits(e, start) || LineBreaks.splits(e, end)) {
+            if (LineBreaks.splits(e, start)) start--
+            if (LineBreaks.splits(e, end)) end--
+            Selection.setSelection(e, start, end)
+        }
         if (start >= 0 && end >= 0) {
             selectionStart = imeWindow.toDocument(e, start)
             selectionEnd = imeWindow.toDocument(e, end)
@@ -2014,6 +2043,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
             KeyEvent.KEYCODE_MOVE_HOME -> reading(Unit) { moveCursor(lineStartFor(selectionEnd), shift) }
 
+            // To the line's end: its LF, which moving the cursor takes back before the CR if the line ends in CR LF.
             KeyEvent.KEYCODE_MOVE_END -> reading(Unit) {
                 val newline = doc.tree.indexOf(NEWLINE, selectionEnd, selectionEnd + Blocks.MAX_BLOCK)
                 moveCursor(if (newline >= 0) newline else minOf(doc.length, selectionEnd + Blocks.MAX_BLOCK), shift)
@@ -2812,6 +2842,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /** The text of each block on screen, top to bottom, with the highlighting it was laid out with, for tests. */
     internal val textsOnScreen: List<CharSequence> get() = blocks.map { it.layout.text }
+
+    /** Where in the document the keyboard's window starts, for tests. */
+    internal val windowStart: Long get() = imeWindow.start
 
     /** Where a tap lands on the character at [offset]: at the caret before it, halfway down its row, or null off screen, for tests. */
     internal fun pointAt(offset: Long): Pair<Float, Float>? = caretAt(offset)?.let { it.x to (it.top + it.bottom) / 2f }
