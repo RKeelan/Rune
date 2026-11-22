@@ -1,5 +1,6 @@
 package com.rkeelan.rune.editor
 
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
@@ -32,7 +33,8 @@ import kotlin.random.Random
 /**
  * Random documents of LF and CR LF lines, some exactly as long as a block, edited and moved through by random taps, drags, keys,
  * and keyboard calls. After every step no caret or selection end, the view's or the keyboard's, is between a CR and its LF; the
- * document holds no CR without its LF; the keyboard's window holds what the document does; and no CR is laid out on screen.
+ * document holds no CR without its LF; the keyboard's window holds what the document does; and no CR is laid out on screen. Enter,
+ * text the keyboard commits, and Paste put in each line break with the ending of the document's first.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -41,6 +43,8 @@ class LineEndingsRandomTest {
     val folder = TemporaryFolder()
 
     private val main get() = shadowOf(Looper.getMainLooper())
+
+    private val clipboard get() = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
 
     private var clock = SystemClock.uptimeMillis() + 10_000
 
@@ -139,12 +143,17 @@ class LineEndingsRandomTest {
 
             8 -> view.press(KeyEvent.KEYCODE_FORWARD_DEL, false).let { "Delete" }
 
-            9 -> view.press(KeyEvent.KEYCODE_ENTER, false).let { "Enter" }
+            9 -> {
+                typedBeforeCursor = firstBreak(document)
+                view.press(KeyEvent.KEYCODE_ENTER, false)
+                "Enter"
+            }
 
             10 -> view.press(KeyEvent.KEYCODE_A, false).let { "a key" }
 
             11, 12 -> {
                 val text = typed[random.nextInt(typed.size)]
+                typedBeforeCursor = LineBreaks.converted(text, firstBreak(document)).first
                 view.keyboard().commitText(text, 1)
                 "commitText ${quote(text)}"
             }
@@ -216,8 +225,14 @@ class LineEndingsRandomTest {
             21 -> {
                 when (random.nextInt(3)) {
                     0 -> view.cut()
+
                     1 -> view.copy()
-                    else -> view.paste()
+
+                    else -> {
+                        val clip = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+                        if (!clip.isNullOrEmpty()) typedBeforeCursor = LineBreaks.converted(clip, firstBreak(document)).first
+                        view.paste()
+                    }
                 }
                 "cut, copy, or paste"
             }
@@ -261,6 +276,25 @@ class LineEndingsRandomTest {
             !LineBreaks.splits(window, keyboardStart) && !LineBreaks.splits(window, keyboardEnd),
         )
         assertTrue("a CR on screen after\n$case", view.textsOnScreen.none { '\r' in it })
+        typedBeforeCursor?.let { typed ->
+            val text = typed.toByteArray()
+            assertTrue(
+                "${quote(typed)} not before the cursor after\n$case",
+                end >= text.size && bytes.copyOfRange((end - text.size).toInt(), end.toInt()).contentEquals(text),
+            )
+            typedBeforeCursor = null
+        }
+    }
+
+    /** What the step just taken typed, which must be just before the cursor once it is done. */
+    private var typedBeforeCursor: String? = null
+
+    /** The ending of the first line break in [document], or LF if it has none: the one Enter types. */
+    private fun firstBreak(document: OpenDocument): String {
+        val tree = document.document.tree
+        val bytes = tree.bytes(0, tree.length.toInt())
+        val lf = bytes.indexOf(LineBreaks.LF)
+        return if (lf > 0 && bytes[lf - 1] == LineBreaks.CR) "\r\n" else "\n"
     }
 
     private fun run(seed: Int, steps: Int) {

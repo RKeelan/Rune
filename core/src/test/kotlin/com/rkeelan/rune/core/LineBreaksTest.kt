@@ -36,6 +36,16 @@ class LineBreaksTest {
     }
 
     @Test
+    fun convertingGivesEveryBreakTheEndingAskedForAndMovesTheCursorWithIt() {
+        assertEquals("a\r\nb\r\n" to 3, LineBreaks.converted("a\nb\n", "\r\n", 2))
+        assertEquals("a\nb\n" to 2, LineBreaks.converted("a\r\nb\r\n", "\n", 3))
+        assertEquals("mixed breaks all take it", "a\r\nb\r\nc" to 7, LineBreaks.converted("a\nb\r\nc", "\r\n"))
+        assertEquals("a cursor between a CR and its LF goes before the break", "a\nb" to 1, LineBreaks.converted("a\r\nb", "\n", 2))
+        assertEquals("a lone CR is not a break", "a\rb\r\n" to 0, LineBreaks.converted("a\rb\n", "\r\n", 0))
+        assertEquals("text without a break is as it was", "abc" to 1, LineBreaks.converted("abc", "\r\n", 1))
+    }
+
+    @Test
     fun theKeyboardsWindowNeverStartsOrEndsBetweenACrAndItsLf() {
         val random = Random(3)
         repeat(2_000) {
