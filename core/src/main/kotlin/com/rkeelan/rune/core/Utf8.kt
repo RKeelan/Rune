@@ -146,6 +146,9 @@ data class ImeWindowPolicy(val radius: Int = 4096, val margin: Int = 512, val qu
         var end = minOf(documentLength, cursor + radius)
         while (start < cursor && Utf8.isContinuation(byteAt(start))) start++
         while (end > cursor && end < documentLength && Utf8.isContinuation(byteAt(end))) end--
+        // Nor between a CR and its LF, which the keyboard would take for half a line break.
+        if (start in 1 until cursor && byteAt(start) == LineBreaks.LF && byteAt(start - 1) == LineBreaks.CR) start++
+        if (end > cursor && end < documentLength && byteAt(end) == LineBreaks.LF && byteAt(end - 1) == LineBreaks.CR) end--
         return start until end
     }
 
