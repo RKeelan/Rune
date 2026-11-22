@@ -23,6 +23,10 @@ internal const val TAG_IC = "RuneIC"
 internal class EditorInputConnection(private val editor: EditorView, private val editable: Editable) : BaseInputConnection(editor, true) {
     private var batchDepth = 0
 
+    // How deep the calls being applied are: BaseInputConnection makes calls of its own, as replaceText does of setSelection, which
+    // are part of the keyboard's call.
+    private var callDepth = 0
+
     override fun getEditable(): Editable = editable
 
     private inline fun log(message: () -> String) {
@@ -40,7 +44,13 @@ internal class EditorInputConnection(private val editor: EditorView, private val
         log { "$op ${detail()}${if (stale) " STALE" else ""}" }
         editor.onKeyboardCall(op)
         if (editor.readOnly) return false
-        val result = block()
+        if (callDepth++ == 0) editor.onKeyboardCallStarted()
+        val result =
+            try {
+                block()
+            } finally {
+                if (--callDepth == 0) editor.onKeyboardCallFinished()
+            }
         if (batchDepth == 0 && !stale) editor.onImeEditsDone()
         return result
     }
