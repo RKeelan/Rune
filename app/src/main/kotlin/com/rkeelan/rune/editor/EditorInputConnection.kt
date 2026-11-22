@@ -69,13 +69,19 @@ internal class EditorInputConnection(private val editor: EditorView, private val
         }
     }
 
+    /**
+     * [text] with its line breaks, LF or CR LF, taking the document's ending, as Enter and Paste give them. Gboard sends Enter, and a
+     * paste from its own clipboard, as text it commits.
+     */
+    private fun typed(text: CharSequence): CharSequence = if (text.indexOf('\n') < 0) text else editor.withLineBreaks(text.toString()).first
+
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean = edit("commitText", { "${quote(text)} $newCursorPosition" }) {
-        continuedList(text, newCursorPosition) || super.commitText(text, newCursorPosition)
+        continuedList(text, newCursorPosition) || super.commitText(text?.let(::typed), newCursorPosition)
     }
 
     override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
         edit("commitText", { "${quote(text)} $newCursorPosition" }) {
-            continuedList(text, newCursorPosition) || super.commitText(text, newCursorPosition, textAttribute)
+            continuedList(text, newCursorPosition) || super.commitText(typed(text), newCursorPosition, textAttribute)
         }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
@@ -157,7 +163,7 @@ internal class EditorInputConnection(private val editor: EditorView, private val
     override fun replaceText(start: Int, end: Int, text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
         edit("replaceText", { "$start $end ${quote(text)} $newCursorPosition" }) {
             val (from, to) = LineBreaks.widened(editable, start, end)
-            super.replaceText(from, to, text, newCursorPosition, textAttribute)
+            super.replaceText(from, to, typed(text), newCursorPosition, textAttribute)
         }
 
     override fun sendKeyEvent(event: KeyEvent): Boolean {

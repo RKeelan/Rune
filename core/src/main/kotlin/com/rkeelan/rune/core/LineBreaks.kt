@@ -32,4 +32,32 @@ object LineBreaks {
         from in 0 until index -> index + 1
         else -> index - 1
     }
+
+    /**
+     * [text] with each of its line breaks, LF or CR LF, as [lineBreak], and where [cursor], an index into [text], falls in it. A
+     * cursor between a CR and its LF goes before the break. A CR not followed by LF is not a line break, and stays as it is.
+     */
+    fun converted(text: String, lineBreak: String, cursor: Int = text.length): Pair<String, Int> {
+        val out = StringBuilder(text.length)
+        var at = -1
+        var i = 0
+        while (i < text.length) {
+            if (at < 0 && i >= cursor) at = out.length
+            when {
+                text[i] == '\r' && i + 1 < text.length && text[i + 1] == '\n' -> {
+                    if (at < 0 && cursor == i + 1) at = out.length
+                    out.append(lineBreak)
+                    i += 2
+                }
+
+                text[i] == '\n' -> {
+                    out.append(lineBreak)
+                    i++
+                }
+
+                else -> out.append(text[i++])
+            }
+        }
+        return out.toString() to if (at < 0) out.length else at
+    }
 }

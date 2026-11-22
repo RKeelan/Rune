@@ -573,6 +573,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     override fun onLinesCounted() {
+        if (breakFoundIn !== open) lineBreak()
         val first = blocks.firstOrNull() ?: return
         if (numberedStart >= 0) return
         numberTop(first)
@@ -892,6 +893,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (first != null) {
             anchor = Blocks.anchor(first.start, first.layout.lineCount, scrollPx) { first.textTop + first.layout.getLineTop(it) }
             numberTop(first)
+            // So that a line break typed before the index can tell still takes the document's.
+            if (breakFoundIn !== open) lineBreak()
             // Fitting the gutter lays the text out again, which comes back here.
             if (fitGutter()) return
             if (needsHighlighting()) requestHighlighting()
@@ -1425,7 +1428,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val windowStart = imeWindow.toWindow(imeEditable, start)
         val windowEnd = imeWindow.toWindow(imeEditable, end)
         if (!replaceInDocument(start, end, bytes)) return false
-        selectionStart = start + if (cursor >= text.length) bytes.size else text.substring(0, cursor).toByteArray().size
+        // Text that ends in a CR, put in before an LF, makes a CR LF, which the cursor goes before.
+        selectionStart = outsideBreak(start + if (cursor >= text.length) bytes.size else text.substring(0, cursor).toByteArray().size)
         selectionEnd = selectionStart
         var inWindow = windowStart >= 0 && windowEnd >= 0
         if (inWindow) {
@@ -1441,6 +1445,38 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     private fun replaceSelection(text: String, cursor: Int = text.length) =
         replaceRange(minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd), text, cursor)
+
+    // The ending last found of the first line break of [breakFoundIn], the document shown when it was found.
+    private var breakFound = "\n"
+    private var breakFoundIn: OpenDocument? = null
+
+    /**
+     * The line break the editor types and pastes: the ending of the document's first line break, CR LF or LF, or LF if it has none. It is found
+     * from the line index and the pages the cache holds, through [reading], never by scanning the document. While they cannot tell,
+     * as before the index has reached the first break or while its page is being read, the ending last found in the document
+     * stands, or LF if none has been.
+     */
+    internal fun lineBreak(): String {
+        val open = open ?: return "\n"
+        val tree = open.document.tree
+        val found =
+            reading(null) {
+                if (tree.lineCount == 1L) {
+                    "\n"
+                } else {
+                    tree.knownLineStart(1)?.let { start -> if (start >= 2 && tree.byteAt(start - 2) == CR) "\r\n" else "\n" }
+                }
+            }
+        if (found != null) {
+            breakFound = found
+            breakFoundIn = open
+        }
+        return found ?: breakFound.takeIf { breakFoundIn === open } ?: "\n"
+    }
+
+    /** [text] with its line breaks as [lineBreak] gives, and where [cursor] falls in it. */
+    internal fun withLineBreaks(text: String, cursor: Int = text.length): Pair<String, Int> =
+        if (text.indexOf('\n') < 0) text to cursor else LineBreaks.converted(text, lineBreak(), cursor)
 
     /** Keeps the text on screen in place across an edit at [start] that replaced [oldLength] bytes with [newLength]. */
     private fun onDocumentChanged(start: Long, oldLength: Long, newLength: Long) {
@@ -1574,11 +1610,15 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (copy() && !theirs) replaceSelection("")
     }
 
+    /**
+     * Puts the clipboard's text in place of the selection, as Paste on the bar or the selection's toolbar, Ctrl+V, and the keyboard's
+     * Paste do, with its line breaks, LF or CR LF, taking the document's ending (see [lineBreak]).
+     */
     fun paste() {
         val clip = clipboard.primaryClip ?: return
         if (clip.itemCount == 0) return
         val text = clip.getItemAt(0).coerceToText(context).toString()
-        if (text.isNotEmpty()) replaceSelection(text)
+        if (text.isNotEmpty()) replaceSelection(withLineBreaks(text).first)
     }
 
     /**
@@ -1598,7 +1638,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val doc = open?.document ?: return
         if (readOnly) return
         doc.endUndoGroup()
-        if (replaceSelection("\n", cursor = 0)) doc.endUndoGroup()
+        if (replaceSelection(lineBreak(), cursor = 0)) doc.endUndoGroup()
     }
 
     /**
@@ -1649,8 +1689,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /**
      * Types Enter in place of the selection where Enter continues a Markdown list item or quote, as [ListContinuation] decides,
-     * and returns whether it did; otherwise Enter types a plain newline. It reads only the keyboard's window, which holds the
-     * selection as the keyboard last left it, so Enter on a line that starts before the window types a plain newline.
+     * and returns whether it did; otherwise Enter types a plain line break. Either takes the document's ending (see [lineBreak]).
+     * It reads only the keyboard's window, which holds the selection as the keyboard last left it, so Enter on a line that starts
+     * before the window types a plain line break.
      */
     internal fun continueList(): Boolean {
         if (document == null || readOnly || open?.dialect == null) return false
@@ -1671,7 +1712,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         selectionStart = imeWindow.toDocument(e, from)
         selectionEnd = imeWindow.toDocument(e, to)
         when (enter) {
-            is ListEnter.Continue -> replaceRange(imeWindow.toDocument(e, min), imeWindow.toDocument(e, max), enter.text)
+            is ListEnter.Continue -> replaceRange(imeWindow.toDocument(e, min), imeWindow.toDocument(e, max), withLineBreaks(enter.text).first)
             is ListEnter.Rewrite -> replaceRange(imeWindow.toDocument(e, lineStart), imeWindow.toDocument(e, max), enter.text)
         }
         return true
@@ -1717,12 +1758,14 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /**
      * Replaces the trigger before the cursor with the snippet of [offer], whose trigger starts at [at], in one edit and so one undo
-     * step, leaving the cursor where the snippet puts it. The snippet is offered afresh first, so its date is today's as it is tapped.
-     * Returns false, changing nothing, if the snippet is no longer offered there.
+     * step, leaving the cursor where the snippet puts it. Its line breaks take the document's ending, as a typed one does. The
+     * snippet is offered afresh first, so its date is today's as it is tapped. Returns false, changing nothing, if the snippet is no
+     * longer offered there.
      */
     internal fun insertSnippet(at: Long, offer: SnippetOffer): Boolean {
         val current = snippetOffers().firstOrNull { (now, it) -> now == at && it.snippet == offer.snippet }?.second ?: return false
-        return replaceRange(at, selectionEnd, current.expansion.text, current.expansion.cursor)
+        val (text, cursor) = withLineBreaks(current.expansion.text, current.expansion.cursor)
+        return replaceRange(at, selectionEnd, text, cursor)
     }
 
     /** Inserts the snippet the chip offers [index]th, as tapping its item does, for tests. */
@@ -2029,7 +2072,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             // Ctrl+Shift+Enter opens a line, leaving the cursor before the break.
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> when {
                 event.isCtrlPressed && shift && !event.isAltPressed -> openLine()
-                !continueList() -> replaceSelection("\n")
+                !continueList() -> replaceSelection(lineBreak())
             }
 
             // Shift+Tab outdents a list item, and elsewhere does nothing.
