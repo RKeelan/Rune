@@ -1406,9 +1406,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         return change(open.document).also { open.reportChanges() }
     }
 
-    /** Replaces the document's start until end with [bytes]. Returns false if it could not read the bytes the edit needs. */
-    private fun replaceInDocument(start: Long, end: Long, bytes: ByteArray): Boolean = try {
-        changeDocument { it.replace(start, end - start, bytes, selectionEnd) }
+    /**
+     * Replaces the document's start until end with [bytes], recording [cursorBefore] as where the cursor was, for Undo to return to.
+     * Returns false if it could not read the bytes the edit needs.
+     */
+    private fun replaceInDocument(start: Long, end: Long, bytes: ByteArray, cursorBefore: Long = selectionEnd): Boolean = try {
+        changeDocument { it.replace(start, end - start, bytes, cursorBefore) }
         true
     } catch (e: IOException) {
         open?.onChangedOnDisk("edit could not read the file: $e")
@@ -1833,7 +1836,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
                 if (muteWatcher || s !== imeEditable) return
                 val bytes = s.subSequence(start, start + count).toString().toByteArray()
-                if (replaceInDocument(byteStart, byteStart + byteLength, bytes)) {
+                if (replaceInDocument(byteStart, byteStart + byteLength, bytes, if (keyboardCursor >= 0) keyboardCursor else selectionEnd)) {
+                    if (keyboardCursor >= 0) keyboardCursor = movedBy(keyboardCursor, byteStart, byteLength, bytes.size.toLong())
                     onDocumentChanged(byteStart, byteLength, bytes.size.toLong())
                 } else {
                     // The window now differs from the document; a new window, built from the document, replaces it.
@@ -1865,6 +1869,33 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             pendingInput = op
             pendingInputNanos = SystemClock.elapsedRealtimeNanos()
         }
+    }
+
+    /**
+     * Where the cursor was, in document bytes, as the keyboard's call being applied found it, moved with each edit the call has
+     * made since; -1 outside a call. Each edit records it as the cursor before the edit, for Undo to return to. The editor's own
+     * selection is not it: that catches up with the keyboard only once it has finished, so a call that makes two edits, as
+     * deleteSurroundingText does with text both before and after the cursor, would otherwise give its second a cursor from before
+     * its first, which can fall inside a character of the version the second edit changes.
+     */
+    private var keyboardCursor = -1L
+
+    /** Called as a keyboard call starts, before any call it makes of its own, such as replaceText's of setSelection. */
+    internal fun onKeyboardCallStarted() {
+        val end = Selection.getSelectionEnd(imeEditable)
+        keyboardCursor = if (end >= 0) imeWindow.toDocument(imeEditable, end) else -1
+    }
+
+    /** Called as a keyboard call that [onKeyboardCallStarted] was called for finishes. */
+    internal fun onKeyboardCallFinished() {
+        keyboardCursor = -1
+    }
+
+    /** [offset] after an edit at [start] replaced [removed] bytes with [inserted]: within the removed bytes, [start]. */
+    private fun movedBy(offset: Long, start: Long, removed: Long, inserted: Long): Long = when {
+        offset >= start + removed -> offset + inserted - removed
+        offset > start -> start
+        else -> offset
     }
 
     /** Called once the keyboard has finished a change to the window. */
