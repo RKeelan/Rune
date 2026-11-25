@@ -2738,13 +2738,14 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /**
      * Moves the dragged handle to the finger at [x], [y]. While the handle marks a row past the bottom or top of the text, and the
      * text can scroll on that way, it goes to the outermost row wholly on screen, at the finger's x, without a tick, so that the
-     * text scrolling past ([stepEdgeScroll]) carries it on.
+     * text scrolling past ([stepEdgeScroll]) carries it on. A selection's handle dragged past the other becomes the selection's
+     * other end, and the selection runs between them in their new order.
      */
     private fun dragHandleTo(x: Float, y: Float) {
         val handle = draggingHandle ?: return
         val depth = edgeDepth(y)
         val down = depth > 0
-        val atEdge = depth != 0f && edgeRoom(handle, down) > 0
+        val atEdge = depth != 0f && edgeRoom(down) > 0
         theirsSelection?.let { selection ->
             dragTheirsHandle(selection, handle, x, y, atEdge, down)
             return
@@ -2758,17 +2759,24 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
         val min = minOf(selectionStart, selectionEnd)
         val max = maxOf(selectionStart, selectionEnd)
-        if (handle == Handle.START) {
-            selectionStart = minOf(offset, max)
-            selectionEnd = max
-        } else {
-            selectionStart = min
-            selectionEnd = maxOf(offset, min)
-        }
+        val other = if (handle == Handle.START) max else min
+        // Where the handles meet, the dragged one stays a character short of the other, on its own side, so that something stays
+        // selected; a page not yet read, which leaves that character unknown, leaves the selection where it is.
+        val end =
+            when {
+                offset != other -> offset
+                handle == Handle.START -> previousCharStart(other)
+                else -> nextCharStart(other)
+            }
+        if (end == other) return
+        // Past the other handle, the dragged one becomes the selection's other end.
+        draggingHandle = if (end < other) Handle.START else Handle.END
+        selectionStart = minOf(end, other)
+        selectionEnd = maxOf(end, other)
         if (!atEdge && (selectionStart != min || selectionEnd != max)) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
         // The handle being dragged is kept in view, rather than the cursor, so that the text stays put under the finger.
         afterChange(setEditableSelection(), reveal = false)
-        ensureCursorVisible(if (handle == Handle.START) selectionStart else selectionEnd)
+        ensureCursorVisible(end)
         magnifierTouchX = x
         placeMagnifier()
     }
@@ -2787,19 +2795,19 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     /**
-     * Drags [handle] of [selection] in the other side's lines, which stays within them, to the finger at [x], [y]. While [atEdge],
-     * it goes to the outermost of their rows wholly on screen, at the bottom if [down] or else at the top, without a tick.
+     * Drags [handle] of [selection] in the other side's lines, which stays within them and crosses the other handle as in the
+     * text, to the finger at [x], [y]. While [atEdge], it goes to the outermost of their rows wholly on screen, at the bottom if
+     * [down] or else at the top, without a tick.
      */
     private fun dragTheirsHandle(selection: TheirsSelection, handle: Handle, x: Float, y: Float, atEdge: Boolean, down: Boolean) {
         val (theirs, top) = theirsOnScreen(selection.number) ?: return
         val markY = if (atEdge) theirsWholeRowY(theirs, top, down) ?: return else markedY(y)
         val position = theirsPositionAt(theirs, top, x, markY) ?: return
-        val moved =
-            if (handle == Handle.START) {
-                TheirsSelection(selection.number, minOf(position, selection.max), selection.max)
-            } else {
-                TheirsSelection(selection.number, selection.min, maxOf(position, selection.min))
-            }
+        // As in the text: the handles cross, and where they meet, the dragged one stays a character short of the other.
+        val other = if (handle == Handle.START) selection.max else selection.min
+        val end = if (position != other) position else theirs.text.offsetByCodePoints(other, if (handle == Handle.START) -1 else 1)
+        draggingHandle = if (end < other) Handle.START else Handle.END
+        val moved = TheirsSelection(selection.number, minOf(end, other), maxOf(end, other))
         if (!atEdge && (moved.min != selection.min || moved.max != selection.max)) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
         theirsSelection = moved
         invalidate()
@@ -2860,41 +2868,23 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     /**
-     * How many pixels the text can scroll on towards its end, if [down], or its start, to carry [handle] on, or 0 once it cannot:
-     * once the document's end or start is on screen; once the other end of the selection is, since the handle cannot pass it; or,
-     * in the other side's lines, once their last or first line is, since the handle stays within them. Text not yet laid out
-     * counts as more to scroll, so that a page not yet read pauses the scroll rather than ending it.
+     * How many pixels the text can scroll on towards its end, if [down], or its start, to carry the dragged handle on, or 0 once it
+     * cannot: once the document's end or start is on screen, or, in the other side's lines, once their last or first line is, since
+     * the handle stays within them. The handle passes the selection's other end on the way. Text not yet laid out counts as more
+     * to scroll, so that a page not yet read pauses the scroll rather than ending it.
      */
-    private fun edgeRoom(handle: Handle, down: Boolean): Int {
+    private fun edgeRoom(down: Boolean): Int {
         if (blocks.isEmpty()) return 0
         theirsSelection?.let { selection ->
             val (theirs, top) = theirsOnScreen(selection.number) ?: return 0
             if (theirs.lines.isEmpty()) return 0
             val last = theirs.lines.size - 1
-            val other = if (down && handle == Handle.START) {
-                selection.max
-            } else if (!down && handle == Handle.END) {
-                selection.min
-            } else {
-                null
-            }
-            if (other != null && theirsCaret(selection.number, other)?.let { if (down) it.bottom <= height else it.top >= 0 } == true) return 0
             return maxOf(0, if (down) top + theirs.lineTop(last) + theirs.lines[last].height - height else -(top + theirs.lineTop(0)))
         }
         if (down) {
             if (isFinal(blocks.last()) && laidOutPast(true) <= 0) return 0
-            if (handle == Handle.START) {
-                val max = maxOf(selectionStart, selectionEnd)
-                val caret = caretAt(max)
-                if (if (caret == null) max < blocks.first().start else caret.bottom <= height) return 0
-            }
         } else {
             if (blocks.first().start == 0L && scrollPx <= 0) return 0
-            if (handle == Handle.END) {
-                val min = minOf(selectionStart, selectionEnd)
-                val caret = caretAt(min)
-                if (if (caret == null) min >= blocks.last().end else caret.top >= 0) return 0
-            }
         }
         return Int.MAX_VALUE
     }
@@ -2934,7 +2924,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val now = AnimationUtils.currentAnimationTimeMillis()
         val elapsed = (now - edgeScrollTime).coerceIn(0L, MAX_EDGE_STEP_MILLIS)
         edgeScrollTime = now
-        val room = edgeRoom(handle, down)
+        val room = edgeRoom(down)
         if (room == 0) {
             stopEdgeScroll()
             // Where the finger points, now that the text has no further to go, as at the document's end, which the handle reaches.

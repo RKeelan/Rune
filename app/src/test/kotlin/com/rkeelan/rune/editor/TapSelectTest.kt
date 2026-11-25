@@ -3,6 +3,7 @@ package com.rkeelan.rune.editor
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.Selection
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -273,6 +274,76 @@ class TapSelectTest {
         drag(view, handle, handle.first + 1 to handle.second)
         assertEquals(6L to 11L, selection(view))
         assertNotEquals(HapticFeedbackConstants.TEXT_HANDLE_MOVE, shadowOf(view).lastHapticFeedbackPerformed())
+    }
+
+    /** Puts a finger down at [from], moves it through each of [to] in turn, and lifts it at the last. */
+    private fun dragThrough(view: EditorView, from: Pair<Float, Float>, vararg to: Pair<Float, Float>) {
+        val down = clock
+        touch(view, MotionEvent.ACTION_DOWN, down, down, from.first, from.second)
+        to.forEachIndexed { i, (x, y) -> touch(view, MotionEvent.ACTION_MOVE, down, down + 50L * (i + 1), x, y) }
+        touch(view, MotionEvent.ACTION_UP, down, down + 50L * (to.size + 1), to.last().first, to.last().second)
+        clock += 50L * (to.size + 2)
+    }
+
+    /** The keyboard's selection, in the document's offsets, as the editor last set it in the keyboard's window. */
+    private fun keyboardSelection(view: EditorView): Pair<Long, Long> =
+        view.windowStart + Selection.getSelectionStart(view.imeEditable) to view.windowStart + Selection.getSelectionEnd(view.imeEditable)
+
+    @Test
+    fun `the end handle dragged past the start becomes the start, and the selection runs between them`() {
+        val (view, _) = editor("hello world\nsecond line\n")
+        taps(view, 8, 2)
+        val handle = checkNotNull(view.endHandlePoint())
+        drag(view, handle, checkNotNull(view.pointAt(2)).first to handle.second)
+        assertEquals(2L to 6L, selection(view))
+        assertEquals(2L to 6L, keyboardSelection(view))
+    }
+
+    @Test
+    fun `a handle that crosses the other and comes back is the end again`() {
+        val (view, _) = editor("hello world\nsecond line\n")
+        taps(view, 8, 2)
+        val handle = checkNotNull(view.endHandlePoint())
+        dragThrough(view, handle, checkNotNull(view.pointAt(2)).first to handle.second, checkNotNull(view.pointAt(9)).first to handle.second)
+        assertEquals(6L to 9L, selection(view))
+        // The handle the finger left is the end, at 9.
+        assertEquals(checkNotNull(view.pointAt(9)).first, checkNotNull(view.endHandlePoint()).first)
+    }
+
+    @Test
+    fun `the start handle dragged past the end carries on as the end`() {
+        val (view, _) = editor("hello world\nsecond line\n")
+        taps(view, 2, 2)
+        assertEquals(0L to 5L, selection(view))
+        val handle = checkNotNull(view.startHandlePoint())
+        drag(view, handle, checkNotNull(view.pointAt(8)).first to handle.second)
+        assertEquals(5L to 8L, selection(view))
+        assertEquals(HapticFeedbackConstants.TEXT_HANDLE_MOVE, shadowOf(view).lastHapticFeedbackPerformed())
+    }
+
+    @Test
+    fun `where the handles meet, the dragged one stays a character short of the other`() {
+        val (view, _) = editor("hello world\nsecond line\n")
+        taps(view, 8, 2)
+        val end = checkNotNull(view.endHandlePoint())
+        drag(view, end, checkNotNull(view.pointAt(6)).first to end.second)
+        assertEquals(6L to 7L, selection(view))
+        val (other, _) = editor("hello world\nsecond line\n")
+        taps(other, 8, 2)
+        val start = checkNotNull(other.startHandlePoint())
+        drag(other, start, checkNotNull(other.pointAt(11)).first to start.second)
+        assertEquals(10L to 11L, selection(other))
+    }
+
+    @Test
+    fun `the start handle meeting an end just after a CR LF stays before the CR`() {
+        val (view, _) = editor("hello\r\nworld\r\n")
+        view.showSelected(3, 7)
+        main.idle()
+        val handle = checkNotNull(view.startHandlePoint())
+        val target = checkNotNull(view.pointAt(7))
+        drag(view, handle, target.first to target.second + (handle.second - checkNotNull(view.pointAt(3)).second))
+        assertEquals(5L to 7L, selection(view))
     }
 
     @Test
