@@ -1,22 +1,14 @@
 package com.rkeelan.rune.core
 
-/** How far apart tab stops are, in spaces: the editor lays tabs out at these stops, and an empty nested item outdents to one. */
+/** How far apart tab stops are, in spaces: the editor lays tabs out at these stops, and an item with no parent outdents to one. */
 const val TAB_SPACES = 4
 
-/** What Enter does in a Markdown list item or block quote, rather than typing a plain newline. */
-sealed interface ListEnter {
-    /** Types [text], a newline followed by the next item's or quote line's prefix, in place of the selection. */
-    data class Continue(val text: String) : ListEnter
-
-    /** Replaces the cursor's line, from its start to the end of the selection, with [text]: the item outdented, or its prefix removed. */
-    data class Rewrite(val text: String) : ListEnter
-}
-
 /**
- * Decides what Enter does in Markdown. A list item continues as another item: a bullet (`-`, `*`, `+`) as the same bullet, a
- * number (`N.` or `N)`) as N+1, and a task (`[ ]` or `[x]`) as an open task. A quoted line continues as a quoted line, at any depth
- * of `>`. Enter on an empty item that is indented outdents it to its parent's indentation, and on an empty item that is not, or
- * an empty quoted line, removes the item's marker or the innermost `>`, leaving its line empty.
+ * Decides what Enter and Backspace do in Markdown. Enter continues a list item as another item: a bullet (`-`, `*`, `+`) as the
+ * same bullet, a number (`N.` or `N)`) as N+1, and a task (`[ ]` or `[x]`) as an open task. It continues a quoted line as a quoted
+ * line, at any depth of `>`. On an empty item or an empty quoted line, Enter types a plain line break and leaves the line as it is.
+ * Backspace, with the cursor at the start of an item's text, outdents an indented item to its parent's indentation, and removes the
+ * marker of an item that is not indented; at the start of a quoted line's text, it removes the innermost `>`.
  */
 object ListContinuation {
     // A line's quote markers, with any indentation before each; the indentation of the item within its quote; the marker, a bullet
@@ -40,27 +32,52 @@ object ListContinuation {
 
         /** The columns from the container to the item's text, past the marker and the space after it, but not the task box. */
         val contentColumn: Int get() = width(indent + bullet + number + delimiter + gap)
+
+        /** The characters from the line's start to the item's text, past the marker, the space after it, and the task box. */
+        val textStart: Int get() = container.length + indent.length + bullet.length + number.length + delimiter.length + gap.length + box.length
     }
 
     /**
-     * What Enter does with the cursor, or the selection's start, at the end of [before], which holds the cursor's line from its
-     * start, and may hold lines before it, among which an empty nested item looks for its parent. [restBlank] says whether the
-     * line holds only spaces and tabs after the selection. Returns null where Enter types a plain newline.
+     * What Enter types in place of the selection, with the cursor, or the selection's start, at the end of [before], which holds
+     * the cursor's line from its start: a newline followed by the next item's or quoted line's prefix. [restBlank] says whether the
+     * line holds only spaces and tabs after the selection. Returns null where Enter types a plain newline, as on an empty item or an
+     * empty quoted line.
      */
-    fun enter(before: CharSequence, restBlank: Boolean): ListEnter? {
-        val lineStart = before.lastIndexOf('\n') + 1
-        val line = before.substring(lineStart)
+    fun enter(before: CharSequence, restBlank: Boolean): String? {
+        val line = before.substring(before.lastIndexOf('\n') + 1)
         val item = parse(line)
         if (item == null) {
             val quote = QUOTED.find(line) ?: return null
-            val container = quote.groupValues[1]
-            if (quote.groupValues[2].isNotBlank() || !restBlank) return ListEnter.Continue("\n$container")
-            return ListEnter.Rewrite(container.replace(INNERMOST_QUOTE, ""))
+            if (quote.groupValues[2].isBlank() && restBlank) return null
+            return "\n" + quote.groupValues[1]
         }
-        if (item.text.isNotBlank() || !restBlank) return ListEnter.Continue("\n" + item.container + item.indent + next(item))
-        if (item.width == 0) return ListEnter.Rewrite(item.container)
+        if (item.text.isBlank() && restBlank) return null
+        return "\n" + item.container + item.indent + next(item)
+    }
+
+    /**
+     * What Backspace puts in place of the cursor's line from its start to the cursor, with the cursor at the end of [before], which
+     * holds the cursor's line from its start, and may hold lines before it, among which an indented item looks for its parent.
+     * [rest] holds the line after the cursor, and may go on past its line break. With the cursor at the start of an item's text,
+     * past its marker, the space after it, and its task box, an indented item outdents to its parent's indentation, or to the tab
+     * stop before its own if no parent is found, and an item that is not indented loses its marker and task box. At the start of a
+     * quoted line's text, the innermost `>` and the space after it are removed. Returns null elsewhere, where Backspace deletes a
+     * character.
+     */
+    fun backspace(before: CharSequence, rest: CharSequence): String? {
+        val lineStart = before.lastIndexOf('\n') + 1
+        val head = before.substring(lineStart)
+        val line = head + rest.toString().substringBefore('\n').removeSuffix("\r")
+        val item = parse(line)
+        if (item == null) {
+            val container = QUOTED.find(line)?.groupValues?.get(1) ?: return null
+            if (head.length != container.length) return null
+            return container.replace(INNERMOST_QUOTE, "")
+        }
+        if (head.length != item.textStart) return null
+        if (item.width == 0) return item.container
         val indent = parentIndent(before, lineStart, item) ?: shallower(item.indent)
-        return ListEnter.Rewrite(item.container + indent + line.substring(item.container.length + item.indent.length))
+        return item.container + indent + head.substring(item.container.length + item.indent.length)
     }
 
     internal fun parse(line: String): Item? {

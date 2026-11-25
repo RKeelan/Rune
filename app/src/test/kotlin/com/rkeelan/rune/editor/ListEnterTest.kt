@@ -15,7 +15,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 
-/** Enter, from the keyboard or a hardware key, continues a Markdown list item or quote, and ends or outdents an empty item. */
+/** Enter, from the keyboard or a hardware key, continues a Markdown list item or quote, and types a plain line break on an empty one. */
 @RunWith(RobolectricTestRunner::class)
 class ListEnterTest {
     @get:Rule
@@ -54,28 +54,21 @@ class ListEnterTest {
     }
 
     @Test
-    fun `Enter on an empty item ends the list`() {
-        val (view, document) = editor("1. one\n2. \n")
-        view.moveCursorTo(10)
+    fun `Enter on an empty item types a plain line break and leaves the item as it is`() {
+        val (view, document) = editor("1. one\n  2. \n")
+        view.moveCursorTo(12)
         view.typeAsKeyboard("\n")
-        assertEquals("1. one\n\n", document.text())
-        assertEquals(7L, view.cursor())
-        view.undo()
-        assertEquals("1. one\n2. \n", document.text())
+        assertEquals("1. one\n  2. \n\n", document.text())
+        assertEquals(13L, view.cursor())
     }
 
     @Test
-    fun `Enter on an empty nested item outdents it, then ends the list`() {
-        val (view, document) = editor("- a\n  - b\n")
-        view.moveCursorTo(9)
-        view.typeAsKeyboard("\n")
-        assertEquals("- a\n  - b\n  - \n", document.text())
-        view.typeAsKeyboard("\n")
-        assertEquals("- a\n  - b\n- \n", document.text())
-        assertEquals(12L, view.cursor())
-        view.typeAsKeyboard("\n")
-        assertEquals("- a\n  - b\n\n", document.text())
-        assertEquals(10L, view.cursor())
+    fun `Enter on an empty quoted line types a plain line break and leaves the line as it is`() {
+        val (view, document) = editor("> a\n> \n")
+        view.moveCursorTo(6)
+        view.onKeyDown(KeyEvent.KEYCODE_ENTER, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+        assertEquals("> a\n> \n\n", document.text())
+        assertEquals(7L, view.cursor())
     }
 
     @Test
