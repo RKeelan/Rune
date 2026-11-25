@@ -37,6 +37,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.AnimationUtils
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorBoundsInfo
@@ -111,6 +112,12 @@ private const val MIN_HIGHLIGHT_MARGIN = 32
 
 /** How long the cursor's handle stays after a tap shows it, or after a drag of it ends, as `EditText`'s does. */
 internal const val CURSOR_HANDLE_MILLIS = 4_000L
+
+/** How far past the edge of the text a handle held there reaches the fastest scroll ([EdgeScroll]). */
+private const val EDGE_RAMP_DP = 40f
+
+/** The longest time one step of that scroll covers, so that a frame that comes late does not jump the text. */
+private const val MAX_EDGE_STEP_MILLIS = 50L
 
 // The selection handles' magnifier, as the platform's `Widget.Magnifier` style sets `EditText`'s, which apps cannot read.
 private const val MAGNIFIER_WIDTH_DP = 100f
@@ -441,6 +448,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
      */
     fun show(document: OpenDocument?) {
         if (open === document) return
+        // A drag of a handle in the document shown ends with it.
+        abandonHandleDrag(placeWindow = false)
         val previous = open
         previous?.let {
             it.position = position()
@@ -844,28 +853,53 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private fun fill() {
         if (blocks.isEmpty()) return
         while (scrollPx < 0) {
-            val first = blocks.first()
-            if (first.start == 0L) {
+            if (!addBlockAbove()) {
                 scrollPx = 0
                 break
             }
-            val block = blockBefore(first.start)
-            if (numberedStart == first.start) {
-                if (block.newline) topNewlines--
-                numberedStart = block.start
-            }
-            blocks.addFirst(block)
-            scrollPx += block.height
         }
         var total = blocks.sumOf { it.height }
-        while (total - scrollPx < height) {
-            val last = blocks.last()
-            if (isFinal(last)) break
-            val next = blockAt(last.end, last.newline) ?: break
-            blocks.addLast(next)
-            total += next.height
-        }
+        while (total - scrollPx < height) total += addBlockBelow() ?: break
         dropHidden()
+    }
+
+    /** Adds the block before the first, keeping the text where it is, and returns false at the document's start. Reads pages. */
+    private fun addBlockAbove(): Boolean {
+        val first = blocks.first()
+        if (first.start == 0L) return false
+        val block = blockBefore(first.start)
+        if (numberedStart == first.start) {
+            if (block.newline) topNewlines--
+            numberedStart = block.start
+        }
+        blocks.addFirst(block)
+        scrollPx += block.height
+        return true
+    }
+
+    /** Adds the block after the last and returns its height, or null at the document's end. Reads pages. */
+    private fun addBlockBelow(): Int? {
+        val last = blocks.last()
+        if (isFinal(last)) return null
+        val next = blockAt(last.end, last.newline) ?: return null
+        blocks.addLast(next)
+        return next.height
+    }
+
+    /** How many pixels of text are laid out past the bottom of the view, if [down], or above its top. */
+    private fun laidOutPast(down: Boolean): Int = if (down) blocks.sumOf { it.height } - scrollPx - height else scrollPx
+
+    /**
+     * Lays out blocks past the bottom of the view, if [down], or above its top, until [px] pixels are laid out there or the
+     * document ends, so that scrolling that far that way shows text. Reads pages.
+     */
+    private fun layOutPast(down: Boolean, px: Int) {
+        if (blocks.isEmpty()) return
+        if (down) {
+            while (laidOutPast(true) < px) addBlockBelow() ?: break
+        } else {
+            while (scrollPx < px) if (!addBlockAbove()) break
+        }
     }
 
     private fun dropHidden() {
@@ -1857,10 +1891,14 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         return true
     }
 
-    /** Called as each keyboard call arrives, before it is applied. */
-    internal fun onKeyboardCall(op: String) {
+    /**
+     * Called as each keyboard call arrives, before it is applied. A [stale] call, made to a window the editor has since moved, goes
+     * unapplied, so it starts no change of its own: were it to, the next call would compare the selection with what it was before
+     * the window moved, and bring the cursor into view as if the keyboard had moved it.
+     */
+    internal fun onKeyboardCall(op: String, stale: Boolean = false) {
         lastKeyboardCall = SystemClock.uptimeMillis()
-        if (revisionBeforeCalls == null) {
+        if (!stale && revisionBeforeCalls == null) {
             revisionBeforeCalls = document?.revision
             selectionBeforeCalls = selectionStart
             cursorBeforeCalls = selectionEnd
@@ -1918,7 +1956,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val before = revisionBeforeCalls
         val changed = before != null && (document?.revision != before || selectionStart != selectionBeforeCalls || selectionEnd != cursorBeforeCalls)
         revisionBeforeCalls = null
-        afterChange(inWindow = true, reveal = changed)
+        // A handle being dragged keeps itself in view, rather than the cursor.
+        afterChange(inWindow = true, reveal = changed && draggingHandle == null)
     }
 
     // The version and selection before the keyboard's calls since it last finished a change, or null between changes.
@@ -1940,9 +1979,30 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     private val deferredMove = Runnable { moveWindowIfNeeded(inWindow = true) }
 
-    /** Moves the keyboard's window as [ImeWindowPolicy.decide] decides, and tells the keyboard where the selection is. */
+    /**
+     * Moves the keyboard's window as [ImeWindowPolicy.decide] decides, and tells the keyboard where the selection is. While a
+     * handle is dragged, the window moves only once the end the handle moves has left it, around that end, so that a selection
+     * larger than the window does not move it every frame the text scrolls under the handle. A selection that does not fit is
+     * left out of the window's text, as it is after a move, rather than left where the window last saw it, where a keyboard call
+     * that takes the selection from the window would put it back.
+     */
     private fun moveWindowIfNeeded(inWindow: Boolean) {
         removeCallbacks(deferredMove)
+        draggingHandle?.let { handle ->
+            val dragged =
+                when (handle) {
+                    Handle.START -> minOf(selectionStart, selectionEnd)
+                    Handle.END -> maxOf(selectionStart, selectionEnd)
+                    Handle.CURSOR -> selectionEnd
+                }
+            if (imeWindow.toWindow(imeEditable, dragged) < 0) {
+                rebase(dragged)
+            } else {
+                if (!inWindow) Selection.removeSelection(imeEditable)
+                reportSelection()
+            }
+            return
+        }
         when (val move = windowPolicy.decide(inWindow, inWindow && nearEdge(), lastKeyboardCall, SystemClock.uptimeMillis())) {
             ImeWindowPolicy.Move.Now -> rebase()
 
@@ -1972,18 +2032,21 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         if (monitorCursor) postCursorAnchorInfo()
     }
 
-    /** Moves the keyboard's window to centre on the cursor, and restarts input so that the keyboard reads it afresh. */
-    private fun rebase() {
+    /**
+     * Moves the keyboard's window to centre on [around], the cursor unless given, and restarts input so that the keyboard reads it
+     * afresh.
+     */
+    private fun rebase(around: Long = selectionEnd) {
         val tree = document?.tree ?: return
         removeCallbacks(deferredMove)
         val text =
             try {
-                val span = windowPolicy.span(selectionEnd, tree.length) { tree.byteAt(it) }
+                val span = windowPolicy.span(around, tree.length) { tree.byteAt(it) }
                 imeWindow = ImeWindow(span.first)
                 String(tree.bytes(span.first, (span.last + 1 - span.first).toInt()), Charsets.UTF_8)
             } catch (e: IOException) {
                 open?.onChangedOnDisk("the keyboard's window could not read the file: $e")
-                imeWindow = ImeWindow(selectionEnd)
+                imeWindow = ImeWindow(around)
                 ""
             }
         imeEditable =
@@ -1993,6 +2056,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         setEditableSelection()
         reported.fill(-2)
         extractedTextToken = -1
+        // Calls made to the window before, which go unapplied, are no part of a change to this one.
+        revisionBeforeCalls = null
         windowMovesMade++
         runeLog("window moved to ${imeWindow.start} (${text.length} chars) cursor=$selectionEnd")
         imm.restartInput(this)
@@ -2649,15 +2714,46 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     }
 
     private fun dragHandle(event: MotionEvent) {
+        handleTouchX = event.x
+        handleTouchY = event.y
+        dragHandleTo(event.x, event.y)
+    }
+
+    /** The y of the row a dragged handle marks for a finger at [y]: the finger is below the handle, which is below the row. */
+    private fun markedY(y: Float): Float = y - 2 * handleRadius - rowHeight / 2
+
+    /**
+     * How far past the bottom of the text, positive, or its top, negative, the row a dragged handle marks for a finger at [y] is,
+     * or 0 while it is within the text.
+     */
+    private fun edgeDepth(y: Float): Float {
+        val marked = markedY(y)
+        return when {
+            marked > height -> marked - height
+            marked < 0 -> marked
+            else -> 0f
+        }
+    }
+
+    /**
+     * Moves the dragged handle to the finger at [x], [y]. While the handle marks a row past the bottom or top of the text, and the
+     * text can scroll on that way, it goes to the outermost row wholly on screen, at the finger's x, without a tick, so that the
+     * text scrolling past ([stepEdgeScroll]) carries it on.
+     */
+    private fun dragHandleTo(x: Float, y: Float) {
         val handle = draggingHandle ?: return
+        val depth = edgeDepth(y)
+        val down = depth > 0
+        val atEdge = depth != 0f && edgeRoom(handle, down) > 0
         theirsSelection?.let { selection ->
-            dragTheirsHandle(selection, handle, event)
+            dragTheirsHandle(selection, handle, x, y, atEdge, down)
             return
         }
-        // The finger is below the handle, which is below the row it marks.
-        val offset = offsetAt(event.x, event.y - 2 * handleRadius - rowHeight / 2) ?: return
+        // With no row of the text wholly on screen, as while the other side's lines fill it, the end stays where it is until one is.
+        val markY = if (atEdge) wholeRowY(down) ?: return else markedY(y)
+        val offset = offsetAt(x, markY) ?: return
         if (handle == Handle.CURSOR) {
-            if (cursorHandleShown) dragCursorHandle(offset, event)
+            if (cursorHandleShown) dragCursorHandle(offset, x, tick = !atEdge)
             return
         }
         val min = minOf(selectionStart, selectionEnd)
@@ -2669,42 +2765,196 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             selectionStart = min
             selectionEnd = maxOf(offset, min)
         }
-        if (selectionStart != min || selectionEnd != max) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+        if (!atEdge && (selectionStart != min || selectionEnd != max)) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
         // The handle being dragged is kept in view, rather than the cursor, so that the text stays put under the finger.
         afterChange(setEditableSelection(), reveal = false)
         ensureCursorVisible(if (handle == Handle.START) selectionStart else selectionEnd)
-        magnifierTouchX = event.x
+        magnifierTouchX = x
         placeMagnifier()
     }
 
-    /** Moves the cursor to [offset], under the cursor's handle being dragged, keeping it in view. */
-    private fun dragCursorHandle(offset: Long, event: MotionEvent) {
-        if (offset != selectionEnd) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+    /** Moves the cursor to [offset], under the cursor's handle being dragged at [x], keeping it in view, with a tick if [tick]. */
+    private fun dragCursorHandle(offset: Long, x: Float, tick: Boolean) {
+        if (tick && offset != selectionEnd) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
         selectionStart = offset
         selectionEnd = offset
         cursorHandleAt = offset
         BaseInputConnection.removeComposingSpans(imeEditable)
         afterChange(setEditableSelection(), reveal = false)
         ensureCursorVisible()
-        magnifierTouchX = event.x
+        magnifierTouchX = x
         placeMagnifier()
     }
 
-    /** Drags [handle] of [selection] in the other side's lines, which stays within them. */
-    private fun dragTheirsHandle(selection: TheirsSelection, handle: Handle, event: MotionEvent) {
+    /**
+     * Drags [handle] of [selection] in the other side's lines, which stays within them, to the finger at [x], [y]. While [atEdge],
+     * it goes to the outermost of their rows wholly on screen, at the bottom if [down] or else at the top, without a tick.
+     */
+    private fun dragTheirsHandle(selection: TheirsSelection, handle: Handle, x: Float, y: Float, atEdge: Boolean, down: Boolean) {
         val (theirs, top) = theirsOnScreen(selection.number) ?: return
-        val position = theirsPositionAt(theirs, top, event.x, event.y - 2 * handleRadius - rowHeight / 2) ?: return
+        val markY = if (atEdge) theirsWholeRowY(theirs, top, down) ?: return else markedY(y)
+        val position = theirsPositionAt(theirs, top, x, markY) ?: return
         val moved =
             if (handle == Handle.START) {
                 TheirsSelection(selection.number, minOf(position, selection.max), selection.max)
             } else {
                 TheirsSelection(selection.number, selection.min, maxOf(position, selection.min))
             }
-        if (moved.min != selection.min || moved.max != selection.max) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+        if (!atEdge && (moved.min != selection.min || moved.max != selection.max)) performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
         theirsSelection = moved
         invalidate()
-        magnifierTouchX = event.x
+        magnifierTouchX = x
         placeMagnifier()
+    }
+
+    // Scrolling while a handle is held past the edge of the text
+
+    // Where the finger dragging a handle last was, whether the text is scrolling under it, when it last scrolled, and the part of a
+    // pixel it has yet to scroll.
+    private var handleTouchX = 0f
+    private var handleTouchY = 0f
+    private var edgeScrolling = false
+    private var edgeScrollTime = 0L
+    private var edgeScrollCarry = 0f
+    private val edgeScrollStep = Runnable { stepEdgeScroll() }
+    private val edgeRamp = dp(EDGE_RAMP_DP)
+
+    /** The middle of the outermost row of the text wholly on screen, at the bottom if [down] or else at the top, or null if none is. */
+    private fun wholeRowY(down: Boolean): Float? {
+        var top = -scrollPx
+        var found: Float? = null
+        for (block in blocks) {
+            wholeRowY(block.layout, top + block.textTop, down)?.let {
+                found = it
+                if (!down) return it
+            }
+            top += block.height
+        }
+        return found
+    }
+
+    /** As [wholeRowY], among the rows of [theirs], the other side's lines drawn at [top]. */
+    private fun theirsWholeRowY(theirs: Theirs, top: Int, down: Boolean): Float? {
+        var found: Float? = null
+        for (i in theirs.lines.indices) {
+            wholeRowY(theirs.lines[i], top + theirs.lineTop(i), down)?.let {
+                found = it
+                if (!down) return it
+            }
+        }
+        return found
+    }
+
+    /** As [wholeRowY], among the rows of [layout] drawn at [top]. */
+    private fun wholeRowY(layout: StaticLayout, top: Int, down: Boolean): Float? {
+        var found: Float? = null
+        for (row in 0 until layout.lineCount) {
+            val rowTop = top + layout.getLineTop(row)
+            val rowBottom = top + layout.getLineBottom(row)
+            if (rowTop >= 0 && rowBottom <= height) {
+                found = (rowTop + rowBottom) / 2f
+                if (!down) return found
+            }
+        }
+        return found
+    }
+
+    /**
+     * How many pixels the text can scroll on towards its end, if [down], or its start, to carry [handle] on, or 0 once it cannot:
+     * once the document's end or start is on screen; once the other end of the selection is, since the handle cannot pass it; or,
+     * in the other side's lines, once their last or first line is, since the handle stays within them. Text not yet laid out
+     * counts as more to scroll, so that a page not yet read pauses the scroll rather than ending it.
+     */
+    private fun edgeRoom(handle: Handle, down: Boolean): Int {
+        if (blocks.isEmpty()) return 0
+        theirsSelection?.let { selection ->
+            val (theirs, top) = theirsOnScreen(selection.number) ?: return 0
+            if (theirs.lines.isEmpty()) return 0
+            val last = theirs.lines.size - 1
+            val other = if (down && handle == Handle.START) {
+                selection.max
+            } else if (!down && handle == Handle.END) {
+                selection.min
+            } else {
+                null
+            }
+            if (other != null && theirsCaret(selection.number, other)?.let { if (down) it.bottom <= height else it.top >= 0 } == true) return 0
+            return maxOf(0, if (down) top + theirs.lineTop(last) + theirs.lines[last].height - height else -(top + theirs.lineTop(0)))
+        }
+        if (down) {
+            if (isFinal(blocks.last()) && laidOutPast(true) <= 0) return 0
+            if (handle == Handle.START) {
+                val max = maxOf(selectionStart, selectionEnd)
+                val caret = caretAt(max)
+                if (if (caret == null) max < blocks.first().start else caret.bottom <= height) return 0
+            }
+        } else {
+            if (blocks.first().start == 0L && scrollPx <= 0) return 0
+            if (handle == Handle.END) {
+                val min = minOf(selectionStart, selectionEnd)
+                val caret = caretAt(min)
+                if (if (caret == null) min >= blocks.last().end else caret.top >= 0) return 0
+            }
+        }
+        return Int.MAX_VALUE
+    }
+
+    /** Starts scrolling the text under a handle held past the edge of the text, or stops once it is back within it. */
+    private fun updateEdgeScroll() {
+        if (draggingHandle == null || edgeDepth(handleTouchY) == 0f) {
+            stopEdgeScroll()
+            return
+        }
+        if (edgeScrolling) return
+        edgeScrolling = true
+        edgeScrollTime = AnimationUtils.currentAnimationTimeMillis()
+        edgeScrollCarry = 0f
+        postOnAnimation(edgeScrollStep)
+    }
+
+    private fun stopEdgeScroll() {
+        edgeScrolling = false
+        removeCallbacks(edgeScrollStep)
+    }
+
+    /**
+     * Scrolls the text a frame's worth, at [EdgeScroll.linesPerSecond] for how far past the edge the handle is held, whether the
+     * finger moves or not, and moves the handle on with it. It lays out only what the cache holds, through [reading], so a page
+     * not yet read holds the text where it is, and the scroll goes on once the page arrives. It stops where [edgeRoom] says, and
+     * when the finger lifts or brings the handle back within the text; a move of the finger starts it again.
+     */
+    private fun stepEdgeScroll() {
+        val handle = draggingHandle
+        val depth = edgeDepth(handleTouchY)
+        if (!edgeScrolling || handle == null || depth == 0f || (handle == Handle.CURSOR && !cursorHandleShown)) {
+            stopEdgeScroll()
+            return
+        }
+        val down = depth > 0
+        val now = AnimationUtils.currentAnimationTimeMillis()
+        val elapsed = (now - edgeScrollTime).coerceIn(0L, MAX_EDGE_STEP_MILLIS)
+        edgeScrollTime = now
+        val room = edgeRoom(handle, down)
+        if (room == 0) {
+            stopEdgeScroll()
+            // Where the finger points, now that the text has no further to go, as at the document's end, which the handle reaches.
+            dragHandleTo(handleTouchX, handleTouchY)
+            return
+        }
+        edgeScrollCarry += EdgeScroll.linesPerSecond(abs(depth), edgeRamp) * rowHeight * elapsed / 1000f
+        val wanted = minOf(edgeScrollCarry.toInt(), room)
+        if (wanted > 0) {
+            // What a page not yet read holds back is dropped, rather than scrolled all at once when the page arrives.
+            edgeScrollCarry -= wanted
+            reading(Unit) { layOutPast(down, wanted) }
+            val step = minOf(wanted, laidOutPast(down))
+            if (step > 0) scrollByPixels(if (down) step else -step)
+        }
+        // The toolbar stays hidden while the finger is down, moving or not.
+        actionMode?.hide(ActionMode.DEFAULT_HIDE_DURATION.toLong())
+        dragHandleTo(handleTouchX, handleTouchY)
+        // Unless moving the handle stopped it, so that a stop and a restart never leave two steps queued.
+        if (edgeScrolling) postOnAnimation(edgeScrollStep)
     }
 
     /** The magnifier shown while a selection handle is dragged, made at the first drag. */
@@ -2792,6 +3042,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     // The gesture detector's tap handler calls performClick, where lint cannot see it.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) touchAbandoned = false
+        if (touchAbandoned) return true
         if (document == null) return super.onTouchEvent(event)
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
@@ -2842,10 +3094,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                     taps.cancel()
                 }
             }
-            if (cursorHandleMoved) dragHandle(event)
+            if (cursorHandleMoved) {
+                dragHandle(event)
+                if (action == MotionEvent.ACTION_MOVE) updateEdgeScroll()
+            }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                draggingHandle = null
-                dismissMagnifier()
+                endHandleDrag()
                 // Unless typing or a selection hid it during the drag. Unlike `EditText`'s, a tap on it offers no Paste toolbar.
                 if (cursorHandle) hideCursorHandleSoon()
                 if (action == MotionEvent.ACTION_UP && !cursorHandleMoved) tap(event)
@@ -2854,9 +3108,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
         if (draggingHandle != null) {
             dragHandle(event)
+            if (action == MotionEvent.ACTION_MOVE) updateEdgeScroll()
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                draggingHandle = null
-                dismissMagnifier()
+                endHandleDrag()
                 actionMode?.hide(0L)
                 actionMode?.invalidateContentRect() ?: startSelectionToolbar()
             } else {
@@ -2866,6 +3120,30 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             return true
         }
         return gestures.onTouchEvent(event)
+    }
+
+    /**
+     * Ends a handle's drag: stops the text scrolling under it, hides the magnifier, and places the keyboard's window as it is
+     * placed outside a drag.
+     */
+    private fun endHandleDrag(placeWindow: Boolean = true) {
+        draggingHandle = null
+        stopEdgeScroll()
+        dismissMagnifier()
+        if (placeWindow && document != null) moveWindowIfNeeded(setEditableSelection())
+    }
+
+    /** Whether the rest of the touch under way is ignored, since its handle's drag was ended by something other than the finger. */
+    private var touchAbandoned = false
+
+    /**
+     * Ends a handle's drag that something other than the finger has ended, ignoring the rest of its touch, and placing the keyboard's
+     * window unless [placeWindow] is false, as when the document is about to be replaced.
+     */
+    private fun abandonHandleDrag(placeWindow: Boolean = true) {
+        if (draggingHandle == null) return
+        endHandleDrag(placeWindow)
+        touchAbandoned = true
     }
 
     /** Scrolls the text on at [velocity] pixels a second, positive towards the end, slowing until it stops. */
@@ -2886,13 +3164,17 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
-        if (!gainFocus) hideCursorHandle()
+        if (!gainFocus) {
+            abandonHandleDrag()
+            hideCursorHandle()
+        }
         updateSnippetChip()
         invalidate()
     }
 
     override fun onDetachedFromWindow() {
         draggingHandle = null
+        stopEdgeScroll()
         dismissMagnifier()
         hideCursorHandle()
         actionMode?.finish()
