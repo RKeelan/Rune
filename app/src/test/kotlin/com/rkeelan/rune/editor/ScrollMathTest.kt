@@ -3,7 +3,7 @@ package com.rkeelan.rune.editor
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** The scrollbar's arithmetic by bytes, the segments of long lines, and the scroll anchor. */
+/** The scrollbar's arithmetic by bytes, the segments of long lines, the scroll anchor, and the speed of a handle's scroll. */
 class ScrollMathTest {
     @Test
     fun `the scrollbar measures position by bytes`() {
@@ -89,5 +89,14 @@ class ScrollMathTest {
     fun `an anchor whose row a rewrap removed falls to the block's last row`() {
         val tops = intArrayOf(0, 40)
         assertEquals(50, Blocks.scrollPx(ScrollAnchor(0, row = 5, pixel = 10), tops.size) { tops[it] })
+    }
+
+    @Test
+    fun `a handle held past the edge scrolls slowly near it and fastest at the end of the ramp`() {
+        assertEquals("none within the text", 0f, EdgeScroll.linesPerSecond(0f, 40f), 0f)
+        assertEquals(EdgeScroll.SLOWEST, EdgeScroll.linesPerSecond(0.001f, 40f), 0.01f)
+        assertEquals("a quarter of the way up at half the ramp", 11.5f, EdgeScroll.linesPerSecond(20f, 40f), 0.01f)
+        assertEquals(EdgeScroll.FASTEST, EdgeScroll.linesPerSecond(40f, 40f), 0f)
+        assertEquals("and no faster beyond it", EdgeScroll.FASTEST, EdgeScroll.linesPerSecond(400f, 40f), 0f)
     }
 }

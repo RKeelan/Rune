@@ -64,3 +64,22 @@ object Blocks {
     /** The pixel offset into its block that [anchor] names, for a block of [rows] rows; a row beyond the last is taken as the last. */
     inline fun scrollPx(anchor: ScrollAnchor, rows: Int, rowTop: (Int) -> Int): Int = rowTop(anchor.row.coerceIn(0, maxOf(0, rows - 1))) + anchor.pixel
 }
+
+/** How fast the text scrolls while a selection's handle, or the cursor's, is held past the top or bottom of the text. */
+object EdgeScroll {
+    /** Lines a second at the edge. */
+    const val SLOWEST = 2f
+
+    /** Lines a second at the end of the ramp and beyond. */
+    const val FASTEST = 40f
+
+    /**
+     * Lines a second for a handle that marks a point [depth] pixels past the edge, rising with the square of the depth from
+     * [SLOWEST] to [FASTEST] at [ramp] pixels, so that the first part of the ramp is slow enough to read by. None within the text.
+     */
+    fun linesPerSecond(depth: Float, ramp: Float): Float {
+        if (depth <= 0f) return 0f
+        val f = (depth / ramp).coerceAtMost(1f)
+        return SLOWEST + (FASTEST - SLOWEST) * f * f
+    }
+}
