@@ -166,6 +166,36 @@ class HandleScrollTest {
     }
 
     @Test
+    fun `a start handle held below the text crosses the end, and the scroll carries it on as the end`() {
+        val view = editor()
+        view.showSelected(0, 4)
+        main.idle()
+        val handle = checkNotNull(view.startHandlePoint())
+        val at = below(view, handle.first, 40f)
+        val down = hold(view, handle, at, 1_000)
+        val (start, end) = selection(view)
+        assertEquals("the old end is the start", 4L, start)
+        assertTrue("the end is carried well past the first screen: $end", end > lineStart(lines, 30))
+        assertNotNull("the end is on screen", view.pointAt(end))
+        lift(view, down, at)
+    }
+
+    @Test
+    fun `an end handle held above the text crosses the start, and the scroll carries it on as the start`() {
+        val view = editor()
+        val from = lineStart(lines, 1_000)
+        view.showSelected(from, from + 4)
+        main.idle()
+        val handle = checkNotNull(view.endHandlePoint())
+        val at = above(view, handle.first, 40f)
+        val down = hold(view, handle, at, 1_000)
+        val (start, end) = selection(view)
+        assertEquals("the old start is the end", from, end)
+        assertTrue("the start is carried back past the screen above: $start", start < lineStart(lines, 970))
+        lift(view, down, at)
+    }
+
+    @Test
     fun `the cursor's handle carries the cursor past the bottom of a short view, as with the keyboard up`() {
         val view = editor(height = SHORT)
         val point = checkNotNull(view.pointAt(6))

@@ -124,6 +124,20 @@ class TheirsSelectionTest {
     }
 
     @Test
+    fun `a handle in the other side's lines crosses the other, and stays a character short where they meet`() {
+        val view = editor()
+        doubleTap(view, theirsPoint(view, 8))
+        var handle = checkNotNull(view.theirsEndHandlePoint())
+        drag(view, handle, theirsPoint(view, 2).first to handle.second)
+        assertEquals("ave ", view.theirsSelected)
+        val other = editor()
+        doubleTap(other, theirsPoint(other, 8))
+        handle = checkNotNull(other.theirsEndHandlePoint())
+        drag(other, handle, theirsPoint(other, 6).first to handle.second)
+        assertEquals("S", other.theirsSelected)
+    }
+
+    @Test
     fun `selecting text clears the selection in the other side's lines, and selecting there clears the text's`() {
         val view = editor()
         doubleTap(view, theirsPoint(view, 8))
