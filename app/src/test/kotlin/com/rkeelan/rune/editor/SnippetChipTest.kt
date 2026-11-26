@@ -1,7 +1,9 @@
 package com.rkeelan.rune.editor
 
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.View
+import androidx.activity.ComponentActivity
 import com.rkeelan.rune.core.Snippet
 import com.rkeelan.rune.core.SnippetText
 import com.rkeelan.rune.documents.OpenDocument
@@ -14,6 +16,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -22,7 +25,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 /**
- * A trigger typed before the cursor offers its snippets in a chip, and tapping one replaces the trigger in one undo step. The defaults
+ * A trigger typed before the cursor offers its snippets in a chip, and tapping one, or Enter for the first, replaces the trigger in one undo step. The defaults
  * are `$r`, for every file, and `#D`, at the start of a line in Markdown and MDX, which offers a log's heading for today.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -188,5 +191,101 @@ class SnippetChipTest {
         assertEquals(emptyList<String>(), view.snippetsOffered)
         view.snippets = Snippet.DEFAULTS
         assertEquals(listOf(heading), view.snippetsOffered)
+    }
+
+    /** An editor in an activity's window, focused, so that it shows the chip, which Enter takes. */
+    private fun focusedEditor(text: String, snippets: List<Snippet> = Snippet.DEFAULTS): Pair<EditorView, OpenDocument> {
+        val dir = folder.newFolder()
+        val document = openFile(testDocuments(dir), dir, "AI-Log.md", text)
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val view = EditorView(activity)
+        activity.setContentView(view)
+        view.show(document)
+        view.snippets = snippets
+        view.snippetClock = Clock.fixed(Instant.parse("2026-11-13T04:30:00Z"), ZoneId.of("America/Toronto"))
+        view.requestFocus()
+        shadowOf(Looper.getMainLooper()).idle()
+        return view to document
+    }
+
+    private fun enter(meta: Int = 0) = KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, meta)
+
+    @Test
+    fun `Enter from the keyboard takes the chip's offer, types no line break, and one undo gives back the trigger`() {
+        val (view, document) = focusedEditor("")
+        view.typeAsKeyboard("Fix this \$r")
+        assertEquals(listOf(note), view.snippetChipLabels)
+        view.typeAsKeyboard("\n")
+        assertEquals("Fix this \$RK  \$", document.text())
+        assertEquals(13L, view.cursor())
+        assertEquals(emptyList<String>(), view.snippetChipLabels)
+        view.undo()
+        assertEquals("Fix this \$r", document.text())
+        assertEquals(listOf(note), view.snippetChipLabels)
+    }
+
+    @Test
+    fun `a hardware Enter takes the chip's offer`() {
+        val (view, document) = focusedEditor("Intro\n\n")
+        view.moveCursorTo(6)
+        view.typeAsKeyboard("#D")
+        assertEquals(listOf(heading), view.snippetChipLabels)
+        view.onKeyDown(KeyEvent.KEYCODE_ENTER, enter())
+        assertEquals("Intro\n# 12-Nov-2026: \n", document.text())
+        assertEquals(21L, view.cursor())
+    }
+
+    @Test
+    fun `Enter takes the longest trigger, which the chip shows first`() {
+        val rune = Snippet("r", SnippetText.parts("Rune"))
+        val (view, document) = focusedEditor("", snippets = listOf(rune) + Snippet.DEFAULTS)
+        view.typeAsKeyboard(" \$r")
+        assertEquals(listOf(note, "Rune"), view.snippetChipLabels)
+        view.typeAsKeyboard("\n")
+        assertEquals(" \$RK  \$", document.text())
+    }
+
+    @Test
+    fun `Enter puts in today's date, as a tap does, though the chip was shown the day before`() {
+        val (view, document) = focusedEditor("")
+        view.typeAsKeyboard("#D")
+        assertEquals(listOf(heading), view.snippetChipLabels)
+        view.snippetClock = Clock.fixed(Instant.parse("2026-11-14T05:01:00Z"), ZoneId.of("America/Toronto"))
+        view.onKeyDown(KeyEvent.KEYCODE_ENTER, enter())
+        assertEquals("# 14-Nov-2026: ", document.text())
+    }
+
+    @Test
+    fun `with nothing offered, Enter types a line break`() {
+        val (view, document) = focusedEditor("")
+        view.typeAsKeyboard("this\$r")
+        assertEquals(emptyList<String>(), view.snippetChipLabels)
+        view.typeAsKeyboard("\n")
+        view.onKeyDown(KeyEvent.KEYCODE_ENTER, enter())
+        assertEquals("this\$r\n\n", document.text())
+    }
+
+    @Test
+    fun `Shift+Enter types a line break, and Ctrl+Shift+Enter opens a line, after a trigger the chip offers`() {
+        val (view, document) = focusedEditor("")
+        view.typeAsKeyboard("\$r")
+        assertEquals(listOf(note), view.snippetChipLabels)
+        view.onKeyDown(KeyEvent.KEYCODE_ENTER, enter(KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON))
+        assertEquals("\$r\n", document.text())
+        view.typeAsKeyboard("\$r")
+        assertEquals(listOf(note), view.snippetChipLabels)
+        view.onKeyDown(KeyEvent.KEYCODE_ENTER, enter(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON))
+        assertEquals("\$r\n\$r\n", document.text())
+        assertEquals(5L, view.cursor())
+    }
+
+    @Test
+    fun `without the chip, as when the editor does not have focus, Enter types a line break after a trigger`() {
+        val (view, document) = editor("")
+        view.typeAsKeyboard("\$r")
+        assertEquals(listOf(note), view.snippetsOffered)
+        assertEquals(emptyList<String>(), view.snippetChipLabels)
+        view.typeAsKeyboard("\n")
+        assertEquals("\$r\n", document.text())
     }
 }

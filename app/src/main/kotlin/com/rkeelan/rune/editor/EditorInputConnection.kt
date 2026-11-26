@@ -67,13 +67,13 @@ internal class EditorInputConnection(private val editor: EditorView, private val
     }
 
     /**
-     * Whether [text] is Enter, as Gboard sends it, and the editor continued a Markdown list item or quote for it, or a tab, as a
-     * keyboard with a Tab key may send it, and the editor nested a list item for it.
+     * Whether [text] is Enter, as Gboard sends it, and the editor took the snippet chip's first offer, or continued a Markdown list
+     * item or quote, for it; or a tab, as a keyboard with a Tab key may send it, and the editor nested a list item for it.
      */
-    private fun continuedList(text: CharSequence?, newCursorPosition: Int): Boolean {
+    private fun handledEnterOrTab(text: CharSequence?, newCursorPosition: Int): Boolean {
         if (newCursorPosition != 1 || stale()) return false
         return when (text?.toString()) {
-            "\n" -> editor.continueList()
+            "\n" -> editor.insertFirstSnippet() || editor.continueList()
             "\t" -> editor.indentList(outdent = false)
             else -> false
         }
@@ -86,12 +86,12 @@ internal class EditorInputConnection(private val editor: EditorView, private val
     private fun typed(text: CharSequence): CharSequence = if (text.indexOf('\n') < 0) text else editor.withLineBreaks(text.toString()).first
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean = edit("commitText", { "${quote(text)} $newCursorPosition" }) {
-        continuedList(text, newCursorPosition) || super.commitText(text?.let(::typed), newCursorPosition)
+        handledEnterOrTab(text, newCursorPosition) || super.commitText(text?.let(::typed), newCursorPosition)
     }
 
     override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
         edit("commitText", { "${quote(text)} $newCursorPosition" }) {
-            continuedList(text, newCursorPosition) || super.commitText(typed(text), newCursorPosition, textAttribute)
+            handledEnterOrTab(text, newCursorPosition) || super.commitText(typed(text), newCursorPosition, textAttribute)
         }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
