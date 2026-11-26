@@ -105,13 +105,21 @@ internal class EditorInputConnection(private val editor: EditorView, private val
     // A CR LF is one line break, so the calls below that address the text by position keep each one whole: a deletion or a
     // replacement takes both of its bytes or neither, and the selection and the composing text never start or end between them.
 
+    /**
+     * Whether a deletion of [beforeLength] before the cursor and [afterLength] after it is Backspace, as a keyboard may send it, and
+     * the editor outdented a Markdown list item or quoted line for it.
+     */
+    private fun outdentedList(beforeLength: Int, afterLength: Int): Boolean = beforeLength == 1 && afterLength == 0 && !stale() && editor.outdentList()
+
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = edit("deleteSurroundingText", { "$beforeLength $afterLength" }) {
+        if (outdentedList(beforeLength, afterLength)) return@edit true
         val (a, b) = surrounded()
         super.deleteSurroundingText(wholeBefore(a, beforeLength) { it }, wholeAfter(b, afterLength) { it })
     }
 
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
         edit("deleteSurroundingTextInCodePoints", { "$beforeLength $afterLength" }) {
+            if (outdentedList(beforeLength, afterLength)) return@edit true
             val (a, b) = surrounded()
             val before = wholeBefore(a, beforeLength) { n -> codePointsBack(a, n) }
             val after = wholeAfter(b, afterLength) { n -> codePointsOn(b, n) }

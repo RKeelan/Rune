@@ -55,7 +55,6 @@ import com.rkeelan.rune.core.ImeWindow
 import com.rkeelan.rune.core.ImeWindowPolicy
 import com.rkeelan.rune.core.LineBreaks
 import com.rkeelan.rune.core.ListContinuation
-import com.rkeelan.rune.core.ListEnter
 import com.rkeelan.rune.core.ListIndent
 import com.rkeelan.rune.core.Mark
 import com.rkeelan.rune.core.PageCache
@@ -1748,10 +1747,32 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val enter = ListContinuation.enter(e.subSequence(textStart, min), restBlank) ?: return false
         selectionStart = imeWindow.toDocument(e, from)
         selectionEnd = imeWindow.toDocument(e, to)
-        when (enter) {
-            is ListEnter.Continue -> replaceRange(imeWindow.toDocument(e, min), imeWindow.toDocument(e, max), withLineBreaks(enter.text).first)
-            is ListEnter.Rewrite -> replaceRange(imeWindow.toDocument(e, lineStart), imeWindow.toDocument(e, max), enter.text)
-        }
+        replaceRange(imeWindow.toDocument(e, min), imeWindow.toDocument(e, max), withLineBreaks(enter).first)
+        return true
+    }
+
+    /**
+     * Outdents the Markdown list item or quoted line at the cursor where Backspace does, as [ListContinuation.backspace] decides,
+     * and returns whether it did; otherwise Backspace deletes a character. The change is one edit and an undo step of its own. Like
+     * Enter's list continuation, it reads only the keyboard's window, so on a line that starts before the window, Backspace deletes
+     * a character.
+     */
+    internal fun outdentList(): Boolean {
+        if (document == null || readOnly || open?.dialect == null) return false
+        val e = imeEditable
+        val cursor = Selection.getSelectionEnd(e)
+        if (cursor < 0 || Selection.getSelectionStart(e) != cursor || BaseInputConnection.getComposingSpanStart(e) >= 0) return false
+        val lineStart = e.lastIndexOf('\n', cursor - 1) + 1
+        if (lineStart == 0 && imeWindow.start > 0) return false
+        // The window's first line may start before the window, so an item's parent is looked for only from its first whole line.
+        val textStart = if (imeWindow.start > 0) e.indexOf('\n') + 1 else 0
+        val lineEnd = e.indexOf('\n', cursor).let { if (it < 0) e.length else it }
+        val text = ListContinuation.backspace(e.subSequence(textStart, cursor), e.subSequence(cursor, lineEnd)) ?: return false
+        val doc = open?.document ?: return false
+        selectionStart = imeWindow.toDocument(e, cursor)
+        selectionEnd = selectionStart
+        doc.endUndoGroup()
+        if (replaceRange(imeWindow.toDocument(e, lineStart), selectionEnd, text)) doc.endUndoGroup()
         return true
     }
 
@@ -2152,7 +2173,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             KeyEvent.KEYCODE_DEL -> {
                 if (selMin != selMax) {
                     replaceRange(selMin, selMax, "")
-                } else if (selectionEnd > 0) {
+                } else if (!outdentList() && selectionEnd > 0) {
                     replaceRange(previousCharStart(selectionEnd), selectionEnd, "")
                 }
             }

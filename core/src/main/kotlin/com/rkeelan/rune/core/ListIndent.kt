@@ -12,7 +12,7 @@ data class ListTab(val start: Int, val end: Int, val text: String, val selection
  * it at its depth of quotes that is indented no more than it is. The item moves to that sibling's content column, so that under
  * `- ` it moves two columns and under `1. ` three. An item that is already that item's child stays as it is. An item above which
  * the list holds only deeper items lines up with the shallowest of them, and one with no item above it at all moves [TAB_SPACES]
- * columns. Shift+Tab outdents the item to its parent's indentation, as Enter does an empty nested item, or, with no parent,
+ * columns. Shift+Tab outdents the item to its parent's indentation, as Backspace does at the start of its text, or, with no parent,
  * [TAB_SPACES] columns, so that it undoes what Tab did. A selection across lines nests or outdents every item line in it by the
  * columns its shallowest item moves, so that the items keep their places relative to one another. Indentation is added as spaces,
  * and items are not renumbered.

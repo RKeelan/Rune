@@ -137,7 +137,7 @@ class TypedLineBreaksTest {
         assertEquals("- milk\r\n- \r\n", document.text())
         assertEquals(10L, view.cursor())
         view.enter()
-        assertEquals("an empty item ends the list as before", "- milk\r\n\r\n", document.text())
+        assertEquals("Enter on an empty item types a plain CR LF", "- milk\r\n- \r\n\r\n", document.text())
     }
 
     @Test
