@@ -1795,6 +1795,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** The labels of the snippets offered at the cursor, in the chip's order, for tests. */
     internal val snippetsOffered: List<String> get() = snippetOffers().map { it.second.label }
 
+    /** The labels the chip shows, in its order, or none while it is not shown, for tests. */
+    internal val snippetChipLabels: List<String> get() = if (snippetChip == null) emptyList() else chipOffers.map { it.second.label }
+
     /**
      * Shows the chip at the cursor, one item for each snippet offered there, while any is, and closes it once none is or the view
      * loses focus. A chip that would show the same offers stays as it is.
@@ -1824,6 +1827,27 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val current = snippetOffers().firstOrNull { (now, it) -> now == at && it.snippet == offer.snippet }?.second ?: return false
         val (text, cursor) = withLineBreaks(current.expansion.text, current.expansion.cursor)
         return replaceRange(at, selectionEnd, text, cursor)
+    }
+
+    /**
+     * Inserts the snippet the chip shows first, the longest trigger, as tapping its item does, for Enter, and returns whether it did.
+     * It does nothing while no chip is shown, or while the keyboard holds a selection other than the editor's, as within a batch of
+     * its edits that moved the cursor, since the chip then shows what was offered before.
+     */
+    internal fun insertFirstSnippet(): Boolean {
+        if (snippetChip == null) return false
+        val (at, offer) = chipOffers.firstOrNull() ?: return false
+        val e = imeEditable
+        val from = Selection.getSelectionStart(e)
+        val to = Selection.getSelectionEnd(e)
+        if (from < 0 || to < 0 || imeWindow.toDocument(e, from) != selectionStart || imeWindow.toDocument(e, to) != selectionEnd) return false
+        if (!insertSnippet(at, offer)) return false
+        // Enter ends the word the keyboard was composing, as the line break it would have typed does.
+        if (BaseInputConnection.getComposingSpanStart(imeEditable) >= 0) {
+            BaseInputConnection.removeComposingSpans(imeEditable)
+            reportSelection()
+        }
+        return true
     }
 
     /** Inserts the snippet the chip offers [index]th, as tapping its item does, for tests. */
@@ -2186,9 +2210,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 }
             }
 
-            // Ctrl+Shift+Enter opens a line, leaving the cursor before the break.
+            // Ctrl+Shift+Enter opens a line, leaving the cursor before the break. Enter alone takes the snippet chip's first offer.
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> when {
                 event.isCtrlPressed && shift && !event.isAltPressed -> openLine()
+                event.hasNoModifiers() && insertFirstSnippet() -> Unit
                 !continueList() -> replaceSelection(lineBreak())
             }
 
