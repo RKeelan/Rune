@@ -650,6 +650,8 @@ private fun BarMenu(
     onClose: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    // A popup that takes no focus gets no Back, which goes to the activity, so Back closes the menu here, as it closes Home's.
+    BackHandler(enabled = open) { open = false }
     Box {
         BarButton(Icons.More, "More", "menu", enabled = true) { open = true }
         // Not focusable, so that opening it does not take focus from the editor, which would close the keyboard.

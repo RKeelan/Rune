@@ -562,6 +562,22 @@ class ScreensTest {
     }
 
     @Test
+    fun `Back with the editor's menu open closes the menu and stays in the editor`() {
+        val log = openFile(documents, dir, "Log.md")
+        compose.runOnUiThread { navigation.reset(listOf(Screen.Home, Screen.Editor(log.key))) }
+        show()
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-close").assertExists()
+
+        back()
+        compose.onAllNodesWithTag("menu-close").assertCountEquals(0)
+        assertEquals(Screen.Editor(log.key), navigation.current)
+
+        back()
+        assertEquals(Screen.Home, navigation.current)
+    }
+
+    @Test
     fun `Close in the editor's menu goes Home and closes the document, and Undo brings it back where it was`() {
         val log = openFile(documents, dir, "Log.md")
         compose.runOnUiThread {
