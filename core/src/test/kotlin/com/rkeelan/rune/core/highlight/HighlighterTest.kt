@@ -1,22 +1,33 @@
 package com.rkeelan.rune.core.highlight
 
 import com.rkeelan.rune.core.Buffers
+import com.rkeelan.rune.core.FileStamp
 import com.rkeelan.rune.core.OriginalBuffer
 import com.rkeelan.rune.core.PageCache
 import com.rkeelan.rune.core.PieceTree
 import com.rkeelan.rune.core.StallingSource
 import com.rkeelan.rune.core.eventually
+import com.rkeelan.rune.core.graph.DownloadSource
+import com.rkeelan.rune.core.graph.DownloadStoppedException
 import com.rkeelan.rune.core.returnsAtOnce
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class HighlighterTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
     private fun LinkedBlockingQueue<HighlightResult>.next(): HighlightResult {
         val result = poll(10, TimeUnit.SECONDS)
         assertNotNull("No result within 10 seconds", result)
@@ -106,5 +117,79 @@ class HighlighterTest {
         // Only the pages that lexing the line asked for reads, from the start of its page, through the lexer's buffer.
         val pages = text.length / PageCache.DEFAULT_PAGE_SIZE
         assertTrue("${cache.pool.residentPages} of $pages pages kept", cache.pool.residentPages <= 6)
+    }
+
+    @Test
+    fun aReadThatFailsStopsHighlightingUntilRestarted() {
+        // Opened in a fence that the lines past where the download stopped are still in.
+        val text = "```\n" + "plain line of text that is code\n".repeat(20_000)
+        val bytes = text.toByteArray()
+        val file = folder.newFile("Log.md").toPath().also { it.toFile().writeBytes(bytes) }
+        val source = DownloadSource(file, bytes.size.toLong(), FileStamp(bytes.size.toLong(), null), "Log.md")
+        source.arrived(300_000)
+        source.stop(DownloadStoppedException.Reason.SIGN_IN_NEEDED)
+        val cache = PageCache(source)
+        val tree = PieceTree(Buffers(OriginalBuffer(cache)))
+        val failures = LinkedBlockingQueue<Exception>()
+        Highlighter(Dialect.MARKDOWN, tree) { failures.add(it) }.use { highlighter ->
+            val results = LinkedBlockingQueue<HighlightResult>()
+            highlighter.request(tree, 0, 5) { results.add(it) }
+            assertTrue(results.next().exact)
+            // Lexing on through the document reaches where the download stopped.
+            val failure = failures.poll(10, TimeUnit.SECONDS)
+            assertTrue("$failure", failure is DownloadStoppedException)
+
+            // An edit reported while highlighting is stopped is honoured once it starts again.
+            val edited = tree.insert(0, "# Notes\n".toByteArray())
+            highlighter.edit(edited, 0, 0, 8)
+            val last = edited.length - 32
+            highlighter.request(edited, last, 1) { results.add(it) }
+            assertNull(results.poll(300, TimeUnit.MILLISECONDS))
+
+            source.restart()
+            source.arrived(bytes.size.toLong())
+            cache.restart()
+            highlighter.restart(edited)
+            var result = results.next()
+            while (!result.exact) result = results.next()
+            assertSame(edited, result.version)
+            assertEquals(last, result.start)
+            assertEquals(Block.FENCE, result.lines[0].state.block)
+            assertTrue(failures.isEmpty())
+        }
+    }
+
+    @Test
+    fun anExceptionStopsHighlightingWithoutEndingItsThreadUntilRestarted() {
+        val escaped = AtomicReference<Throwable>()
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> escaped.set(e) }
+        try {
+            val tree = treeOf("# Title\n\nSome *text*.\n")
+            val failures = LinkedBlockingQueue<Exception>()
+            val highlighter = Highlighter(Dialect.MARKDOWN, tree) { failures.add(it) }
+            highlighter.use {
+                val results = LinkedBlockingQueue<HighlightResult>()
+                val thrown = AtomicBoolean()
+                highlighter.request(tree, 0, 10) {
+                    if (thrown.compareAndSet(false, true)) throw IllegalStateException("a bug")
+                    results.add(it)
+                }
+                val failure = failures.poll(10, TimeUnit.SECONDS)
+                assertTrue("$failure", failure is IllegalStateException)
+                highlighter.request(tree, 0, 10) { results.add(it) }
+                assertNull(results.poll(300, TimeUnit.MILLISECONDS))
+
+                highlighter.restart(tree)
+                val result = results.next()
+                assertTrue(result.exact)
+                assertEquals(listOf("HEADING_MARKER #", "HEADING Title"), tokens(tree, result.lines[0]))
+            }
+            returnsAtOnce("restarting a closed highlighter") { highlighter.restart(tree) }
+            assertTrue(failures.isEmpty())
+            assertNull(escaped.get())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+        }
     }
 }

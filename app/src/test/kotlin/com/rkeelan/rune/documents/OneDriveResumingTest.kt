@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLog
 
 /**
  * Resuming a file in OneDrive that stopped arriving once the editor showed it, against the fake Graph: the file arriving whole,
@@ -59,6 +60,21 @@ class OneDriveResumingTest : OneDriveTesting() {
         waitFor("the line index") { document.indexed == 1f }
         // The line typed, the lines of the file, and the empty line after its last line break.
         assertEquals(10_002L, document.lineCount)
+    }
+
+    @Test
+    fun `a Markdown file whose highlighting stopped with its download is highlighted again once resumed, past where it stopped`() {
+        val document = stopped()
+        // Typing set the highlighter lexing on through the document, which reached where the download stopped.
+        waitFor("highlighting to stop") { ShadowLog.getLogs().any { "highlighting Log.md stopped" in it.msg } }
+        documents.resumeArrivals()
+        waitFor("the download to become the original") { !document.readsFile }
+
+        val tree = document.document.tree
+        val lastLine = tree.length - "a line of a log kept in OneDrive\n".length
+        document.requestHighlighting(lastLine, 1) {}
+        // Exact only once lexing on through the document has passed where the download stopped.
+        waitFor("the last line's exact highlighting") { document.highlights()?.let { it.version === tree && it.exact } == true }
     }
 
     @Test

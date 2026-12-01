@@ -447,9 +447,16 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
 
     /**
      * Highlights the document on a thread of its own until [release]. Lexing the lines around the screen keeps the pages it reads,
-     * and lexing on through the document while idle keeps none, since it would otherwise evict those around the screen.
+     * and lexing on through the document while idle keeps none, since it would otherwise evict those around the screen. A failed
+     * read stops it until the file's download is resumed, and is logged; any other exception that stops it is a bug, logged with
+     * its stack trace.
      */
-    private val highlighter: Highlighter? = dialect?.let { Highlighter(it, document.tree) }
+    private val highlighter: Highlighter? =
+        dialect?.let {
+            Highlighter(it, document.tree) { e ->
+                runeLog("highlighting $name stopped: ${if (e is IOException) e.toString() else e.stackTraceToString()}")
+            }
+        }
 
     /** The highlighting known for the current version, around where the editor last asked for it. */
     private var highlights: Highlights? = null
@@ -1328,6 +1335,9 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         downloading = download
         document.buffers.original?.cache?.restart()
         startIndex()
+        // Highlighting starts again from the version reported last, so that each change reported later follows the version before.
+        reportChanges()
+        highlighter?.restart(document.tree)
         // Pages the editor asked for while reading had stopped were never read.
         listener?.onSourceChanged()
     }
