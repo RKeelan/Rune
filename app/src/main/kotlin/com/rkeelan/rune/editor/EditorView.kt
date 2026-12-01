@@ -1939,16 +1939,20 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /**
      * Called as each keyboard call arrives, before it is applied. A [stale] call, made to a window the editor has since moved, goes
      * unapplied, so it starts no change of its own: were it to, the next call would compare the selection with what it was before
-     * the window moved, and bring the cursor into view as if the keyboard had moved it.
+     * the window moved, and bring the cursor into view as if the keyboard had moved it. A call [refused] while the editor is
+     * read-only goes unapplied too.
+     *
+     * An unapplied call starts no keystroke timing, since it reaches no frame of its own, and the next call's interaction would
+     * otherwise be timed from it.
      */
-    internal fun onKeyboardCall(op: String, stale: Boolean = false) {
+    internal fun onKeyboardCall(op: String, stale: Boolean = false, refused: Boolean = false) {
         lastKeyboardCall = SystemClock.uptimeMillis()
         if (!stale && revisionBeforeCalls == null) {
             revisionBeforeCalls = document?.revision
             selectionBeforeCalls = selectionStart
             cursorBeforeCalls = selectionEnd
         }
-        if (pendingInput == null) {
+        if (pendingInput == null && !stale && !refused) {
             pendingInput = op
             pendingInputNanos = SystemClock.elapsedRealtimeNanos()
         }
@@ -3234,6 +3238,9 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
 
     /** The text of each block on screen, top to bottom, with the highlighting it was laid out with, for tests. */
     internal val textsOnScreen: List<CharSequence> get() = blocks.map { it.layout.text }
+
+    /** The keyboard call the next interaction line is timed from, or null if none is, for tests. */
+    internal val timedInput: String? get() = pendingInput
 
     /** Where in the document the keyboard's window starts, for tests. */
     internal val windowStart: Long get() = imeWindow.start

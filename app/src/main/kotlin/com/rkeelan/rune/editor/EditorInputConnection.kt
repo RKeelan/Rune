@@ -42,8 +42,9 @@ internal class EditorInputConnection(private val editor: EditorView, private val
     private inline fun edit(op: String, crossinline detail: () -> String, block: () -> Boolean): Boolean {
         val stale = stale()
         log { "$op ${detail()}${if (stale) " STALE" else ""}" }
-        editor.onKeyboardCall(op, stale)
-        if (editor.readOnly) return false
+        val refused = editor.readOnly
+        editor.onKeyboardCall(op, stale, refused)
+        if (refused) return false
         if (callDepth++ == 0) editor.onKeyboardCallStarted()
         val result =
             try {
