@@ -149,4 +149,22 @@ class SuspectScreenTest {
         compose.onNodeWithTag("menu").performClick()
         compose.onNodeWithTag("menu-check-edits").assertDoesNotExist()
     }
+
+    @Test
+    fun `the back arrow closes the bar for checking the changes before it leaves the editor`() {
+        show(listOf(Screen.Home, Screen.Editor(document.key)))
+        compose.onNodeWithTag("menu").performClick()
+        compose.onNodeWithTag("menu-check-edits").performClick()
+        compose.onNodeWithTag("review").assertExists()
+
+        compose.onNodeWithTag("back").performClick()
+        compose.onNodeWithTag("bar").assertExists()
+        compose.onNodeWithTag("review").assertDoesNotExist()
+        assertEquals(Screen.Editor(document.key), navigation.current)
+        assertTrue("the edits are still to check", document.suspect)
+
+        compose.onNodeWithTag("back").performClick()
+        compose.waitForIdle()
+        assertEquals(Screen.Home, navigation.current)
+    }
 }

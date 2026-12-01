@@ -214,14 +214,26 @@ fun EditorScreen(
     ReportDrawn()
     NavigationHandle(overCloth = true)
     Column(Modifier.fillMaxSize().windowInsetsPadding(screenInsets(typing = true))) {
-        // Back, by the gesture or the arrow, closes the field that renames the file before it leaves the editor.
+        // Back, by the gesture or the arrow, closes the field that renames the file, or the bar that steps through the changes to
+        // check, before it leaves the editor.
         val subtitle =
             when {
                 opening != null && opening < OFFER_CANCEL_MILLIS -> "Opening…"
                 notice != null -> notice
                 else -> editorStatus(document)
             }
-        ScreenTop(document.name, subtitle = subtitle, onBack = { if (renaming) stopRenaming() else onBack() }, below = tabs)
+        ScreenTop(
+            document.name,
+            subtitle = subtitle,
+            onBack = {
+                when {
+                    renaming -> stopRenaming()
+                    reviewing -> reviewing = false
+                    else -> onBack()
+                }
+            },
+            below = tabs,
+        )
         // The snackbar lies over the foot of the text, so that the text keeps its size while it shows.
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
