@@ -52,7 +52,7 @@ class UploadTest {
 
     private fun upload(
         content: ByteArray = bytes,
-        ifMatch: String? = recorded,
+        ifMatch: String = recorded,
         cancel: Cancellation = Cancellation(),
         progress: (Long, Long) -> Unit = { _, _ -> },
         committing: (String) -> Boolean = { true },
@@ -177,14 +177,6 @@ class UploadTest {
         assertEquals(GraphResult.PreconditionFailed, upload())
         assertArrayEquals("Changed elsewhere\n".toByteArray(), content())
         assertTrue(fragments.isEmpty())
-    }
-
-    @Test
-    fun `Overwrite replaces the file whatever its tag`() {
-        fake.write(file, "Changed elsewhere\n".toByteArray())
-        success(upload(ifMatch = null))
-        assertArrayEquals(bytes, content())
-        assertEquals(null, fake.requests.single(::isCreate).header("If-Match"))
     }
 
     @Test
