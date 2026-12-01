@@ -24,7 +24,8 @@ import org.robolectric.Shadows.shadowOf
 /**
  * A line break the editor puts in takes the ending of the document's first line break, or LF if it has none: Enter, from either
  * keyboard, a list's continuation, Open line, and the line breaks of a snippet and of pasted text, from Paste, Ctrl+V, or the
- * keyboard's clipboard.
+ * keyboard's clipboard. Each editor waits for its document's line index, since until the index reaches the first line break, the
+ * editor types the ending it last found, or LF.
  */
 @RunWith(RobolectricTestRunner::class)
 class TypedLineBreaksTest {
@@ -38,8 +39,19 @@ class TypedLineBreaksTest {
         view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, 1080, 1600)
         view.show(document)
-        shadowOf(Looper.getMainLooper()).idle()
+        waitFor("the line index") { document.lineCount != null }
         return view to document
+    }
+
+    /** Runs the main thread until [condition] holds. */
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (condition()) return
+            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
+            Thread.sleep(2)
+        }
     }
 
     private fun OpenDocument.text() = String(document.tree.bytes(0, document.length.toInt()), Charsets.UTF_8)
