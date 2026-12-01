@@ -116,23 +116,35 @@ internal class Http(private val timeouts: GraphTimeouts, private val clock: () -
         }
     }
 
-    /** The wait `Retry-After` asks for, in seconds or as a date, or a doubling wait from a second if it asks for none. */
+    /**
+     * The wait `Retry-After` asks for, in seconds or as a date, or a doubling wait from a second if it asks for none, and never
+     * more than [MAX_RETRY_DELAY_MILLIS].
+     */
     internal fun retryDelay(retryAfter: String?, waits: Int): Long {
         val value = retryAfter?.trim()
-        value?.toLongOrNull()?.let { return maxOf(it, 0) * 1000 }
+        // Seconds, which may be too many for a Long.
+        val seconds = value?.toLongOrNull() ?: if (!value.isNullOrEmpty() && value.all { it in '0'..'9' }) Long.MAX_VALUE else null
+        if (seconds != null) return seconds.coerceIn(0, MAX_RETRY_DELAY_MILLIS / 1000) * 1000
         if (value != null) {
             try {
-                return maxOf(ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - clock(), 0)
+                val until = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+                return (until - clock()).coerceIn(0, MAX_RETRY_DELAY_MILLIS)
             } catch (_: DateTimeParseException) {
                 // Not a date either; wait as for no Retry-After.
             }
         }
-        return 1000L shl waits
+        return minOf(1000L shl waits, MAX_RETRY_DELAY_MILLIS)
     }
 
     companion object {
         /** How many times a call waits for throttling to end before it gives up. */
         const val MAX_WAITS = 5
+
+        /**
+         * The longest wait for throttling to end, whatever `Retry-After` asks for. The token endpoint's answers are waited for
+         * too, by a refresh that every call needing a new access token shares and that no call's Cancel ends.
+         */
+        const val MAX_RETRY_DELAY_MILLIS = 5 * 60 * 1000L
 
         /**
          * Sets [connection]'s method to [method]. Android's `HttpURLConnection`, which is OkHttp's, accepts `PATCH`, which Graph
