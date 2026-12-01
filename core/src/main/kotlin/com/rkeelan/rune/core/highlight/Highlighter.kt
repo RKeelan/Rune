@@ -3,7 +3,6 @@ package com.rkeelan.rune.core.highlight
 import com.rkeelan.rune.core.Document
 import com.rkeelan.rune.core.PieceTree
 import java.io.Closeable
-import java.io.IOException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -17,8 +16,12 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Every method may be called from any thread; calls take effect in the order made. Lexing the lines asked for keeps the pages
  * it reads in the page cache, since they are those around the screen, and lexing on through the document reads around it.
+ *
+ * A read that fails, or any other exception while highlighting, stops highlighting until [restart], and [onFailed] hears of it
+ * on the background thread, unless the highlighter has been closed. No exception thrown while highlighting, or by [onFailed],
+ * escapes the background thread.
  */
-class Highlighter(dialect: Dialect, version: PieceTree) : Closeable {
+class Highlighter(dialect: Dialect, version: PieceTree, private val onFailed: (Exception) -> Unit = {}) : Closeable {
     private val engine = HighlightEngine(dialect, version)
     private val executor =
         ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, LinkedBlockingQueue()) { task ->
@@ -30,7 +33,7 @@ class Highlighter(dialect: Dialect, version: PieceTree) : Closeable {
         }
     private val latest = AtomicReference<Request?>()
 
-    // Touched only on the background thread.
+    // Touched only on the background thread. Once failed, every task does nothing until a restart.
     private var sliceQueued = false
     private var failed = false
 
@@ -79,6 +82,24 @@ class Highlighter(dialect: Dialect, version: PieceTree) : Closeable {
     }
 
     /**
+     * Starts highlighting again from [version], after a failure stopped it, as once a file in OneDrive whose download stopped has
+     * been resumed. Everything known is discarded, since the edits reported while highlighting was stopped were not recorded, and
+     * the latest request, if it is for [version] and has had no exact answer, is answered. Does nothing after [close].
+     */
+    fun restart(version: PieceTree) = execute {
+        if (closed) return@execute
+        failed = false
+        guarded {
+            // Always from the start, even for the version the engine holds: a walk that threw part-way may have dropped dirty
+            // points, leaving checkpoints after them that look correct but are not.
+            engine.reset(version)
+            val request = latest.get()
+            if (request != null && !request.cancelled && !request.answeredExactly && request.version === version) answer(request)
+        }
+        scheduleSlice()
+    }
+
+    /**
      * Stops highlighting, without waiting for the background thread. The thread is not interrupted: interrupting a thread blocked
      * in a read of a `FileChannel` closes the channel on the interrupting thread, which then waits for every read of the channel
      * to return, and a read stuck in a provider that has stopped answering never does.
@@ -113,13 +134,21 @@ class Highlighter(dialect: Dialect, version: PieceTree) : Closeable {
         }
     }
 
-    // A read that fails means the file changed on disk, which the editor learns of from its own reads, so highlighting stops.
+    // A read that fails means the file changed on disk, or its download stopped, which the editor learns of from its own reads,
+    // so highlighting stops until a restart. Any other exception is a bug, which stops highlighting rather than ending the app. A
+    // failure once closed, as of a read of a source the closing document has closed, is expected and not reported.
     private fun guarded(task: () -> Unit) {
         if (failed || closed) return
         try {
             task()
-        } catch (_: IOException) {
+        } catch (e: Exception) {
             failed = true
+            if (closed) return
+            try {
+                onFailed(e)
+            } catch (_: Exception) {
+                // Left uncaught, it would end the app.
+            }
         }
     }
 
