@@ -71,7 +71,14 @@ class LineEndingsRandomTest {
         view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, 1080, 1600)
         view.show(document)
-        main.idle()
+        // Until the line index reaches the first line break, Enter types LF, while [firstBreak] reads the document itself.
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            main.idle()
+            if (document.lineCount != null) break
+            check(System.nanoTime() < deadline) { "Timed out waiting for the line index" }
+            Thread.sleep(2)
+        }
         return view to document
     }
 
