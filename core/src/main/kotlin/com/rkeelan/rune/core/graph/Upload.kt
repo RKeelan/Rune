@@ -13,9 +13,9 @@ import java.nio.file.StandardOpenOption
 /**
  * An upload of [from] over the file [ref] names, through an upload session, which OneDrive commits whole or not at all.
  *
- * The session is created with `If-Match` on [ifMatch], the file's recorded `cTag`, or without it for Overwrite, and the file is
- * sent in fragments of 10 MiB, a multiple of the 320 KiB Graph asks for, to the session's pre-authenticated URL, which is sent no
- * access token and never recorded. The last fragment commits the file, and Graph answers it with the file as it then is.
+ * The session is created with `If-Match` on [ifMatch], the file's recorded `cTag`, and the file is sent in fragments of 10 MiB,
+ * a multiple of the 320 KiB Graph asks for, to the session's pre-authenticated URL, which is sent no access token and never
+ * recorded. The last fragment commits the file, and Graph answers it with the file as it then is.
  *
  * A fragment that drops or stalls is resumed from where the session says it expects the next byte (`nextExpectedRanges`), as
  * long as Graph answers; a save that cannot reach Graph at all fails, as does one that makes no progress in five resumes. After
@@ -36,7 +36,7 @@ internal class Upload(
     private val client: GraphClient,
     private val ref: ItemRef,
     private val from: Path,
-    private val ifMatch: String?,
+    private val ifMatch: String,
     private val cancel: Cancellation,
     private val progress: (Long, Long) -> Unit,
     private val committing: (String) -> Boolean = { true },
@@ -172,9 +172,9 @@ internal class Upload(
         if (theirs != null && item.size == size && theirs == hash.base64()) return Step.Committed(item)
         val offset = session?.let { url -> runCatching { expected(url) }.getOrNull() }
         if (offset != null) return Step.Next(offset)
-        val unchanged = ifMatch != null && item.cTag == ifMatch
+        val unchanged = item.cTag == ifMatch
         if (theirs == null && !unchanged) throw UnconfirmedException(UnreadableAnswerException("Graph gave no hash for the file"))
-        if (ifMatch != null && item.cTag != null && !unchanged) throw StatusException(412, "changedSinceRecorded")
+        if (item.cTag != null && !unchanged) throw StatusException(412, "changedSinceRecorded")
         throw IOException("The upload did not take effect")
     }
 
@@ -253,7 +253,7 @@ internal class Upload(
         return length
     }
 
-    private fun ifMatchHeader(): Map<String, String> = ifMatch?.let { mapOf("If-Match" to it) } ?: emptyMap()
+    private fun ifMatchHeader(): Map<String, String> = mapOf("If-Match" to ifMatch)
 
     /** Deletes the session, so that what it holds is discarded, whatever became of the call that used it. */
     private fun deleteSession(url: String) {

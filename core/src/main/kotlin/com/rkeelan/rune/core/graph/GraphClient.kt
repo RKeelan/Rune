@@ -123,11 +123,11 @@ class GraphClient(
         Download(this, ref, into, cancel, resuming = source).run { began() }
 
     /**
-     * Uploads [from] over the file [ref] names, replacing it whole or not at all, and returns the file as it then is. With [ifMatch],
-     * the file's recorded `cTag`, OneDrive replaces it only if its tag is still that one, and otherwise the upload returns
-     * [GraphResult.PreconditionFailed]; without it, as for Overwrite, it replaces the file whatever its tag. It tells [progress]
-     * how many of the file's bytes Graph has received (see [Upload]). The file it returns has its new `cTag` in its stamp, unless
-     * Graph's answer gave none and a fetch of the item then failed, when the stamp has no tag.
+     * Uploads [from] over the file [ref] names, replacing it whole or not at all, and returns the file as it then is. OneDrive
+     * replaces it only if its tag is still [ifMatch], the file's recorded `cTag`, and otherwise the upload returns
+     * [GraphResult.PreconditionFailed]. It tells [progress] how many of the file's bytes Graph has received (see [Upload]). The
+     * file it returns has its new `cTag` in its stamp, unless Graph's answer gave none and a fetch of the item then failed, when
+     * the stamp has no tag.
      *
      * Before it sends the bytes that complete the file, which OneDrive may commit as soon as they arrive, it asks [committing],
      * with the file's `quickXorHash`, whether to go on, and returns [GraphResult.Cancelled] if not. Once it has gone on, a
@@ -136,7 +136,7 @@ class GraphClient(
     fun upload(
         ref: ItemRef,
         from: Path,
-        ifMatch: String?,
+        ifMatch: String,
         cancel: Cancellation,
         progress: (Long, Long) -> Unit = { _, _ -> },
         committing: (String) -> Boolean = { true },
