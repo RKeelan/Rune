@@ -297,6 +297,19 @@ class GraphClientTest {
     }
 
     @Test
+    fun `no wait for Retry-After is longer than five minutes`() {
+        val http = Http(GraphTimeouts()) { 1_000_000L }
+        val ceiling = Http.MAX_RETRY_DELAY_MILLIS
+        assertEquals(300_000L, ceiling)
+        assertEquals(ceiling, http.retryDelay("301", 0))
+        assertEquals(ceiling, http.retryDelay("86400", 0))
+        assertEquals(ceiling, http.retryDelay(Long.MAX_VALUE.toString(), 0))
+        assertEquals(ceiling, http.retryDelay("9".repeat(30), 0))
+        assertEquals(ceiling, http.retryDelay("Fri, 02 Jan 1970 00:00:00 GMT", 0))
+        assertEquals(299_000L, http.retryDelay("299", 0))
+    }
+
+    @Test
     fun `Cancel during a wait for Retry-After returns at once`() {
         fake.fail(FakeGraph.Fault.Status(429, retryAfter = "60", code = "TooManyRequests"), matches = ::isRoot)
         val cancel = Cancellation()
