@@ -1,6 +1,7 @@
 package com.rkeelan.rune.documents
 
 import com.rkeelan.rune.InlineExecutor
+import com.rkeelan.rune.canSave
 import com.rkeelan.rune.core.graph.DownloadStoppedException
 import com.rkeelan.rune.core.graph.FakeGraph
 import com.rkeelan.rune.core.graph.GraphEndpoints
@@ -18,9 +19,10 @@ import java.io.File
 
 /**
  * Opening a file in OneDrive, against the fake Graph: the editor showing once the file's first page has arrived, the download
- * becoming the document's original once whole, and replaying without the network; a file changed on OneDrive meanwhile; a file
- * that stops arriving, or cannot be opened at all, saying why; Cancel and closing the document stopping the download; and a
- * journal made before the file had arrived replaying onto it again.
+ * becoming the document's original once whole, and replaying without the network; a file changed on OneDrive meanwhile, or after a
+ * whole download that could not become the original, or during a download whose answer runs past the file's size; a file that
+ * stops arriving, or cannot be opened at all, saying why; Cancel and closing the document stopping the download; and a journal
+ * made before the file had arrived replaying onto it again.
  */
 @RunWith(RobolectricTestRunner::class)
 class OneDriveOpeningTest : OneDriveTesting() {
@@ -67,6 +69,46 @@ class OneDriveOpeningTest : OneDriveTesting() {
         assertFalse(document.changedOnDisk)
         assertEquals(text, text(document))
         assertEquals("on OneDrive", document.file.changedWhere)
+    }
+
+    @Test
+    fun `a whole download that could not become the original is still read when the file changes, and a save asks before overwriting it`() {
+        val release = release()
+        fake.fail(FakeGraph.Fault.Stall(release), matches = { isStampFetch(it) && fake.requests.any(::isDownload) })
+        val file = log()
+        val document = openAndWait(documents, file)
+        type(document, 0, "# Today\n")
+        fake.awaitStall()
+        // Every byte has arrived, and the download cannot be moved to become the original.
+        val download = downloads(file.key).single()
+        assertTrue(File(host.journalDirectory(file.key), download).delete())
+        release.countDown()
+        waitFor("the download to end") { !document.isArriving }
+        assertTrue("the download is not the original", document.readsFile)
+
+        fake.write(logId, "changed elsewhere\n".toByteArray())
+        documents.checkForChanges()
+        waitFor("the change to be found") { document.fileChanged }
+        assertFalse("the download holds the file as it was opened", document.changedOnDisk)
+        assertEquals("# Today\n$text", text(document))
+        assertTrue(canSave(document))
+
+        document.save()
+        waitFor("the save to end") { document.saveState !is SaveState.Saving }
+        assertEquals(SaveState.Conflict, document.saveState)
+        assertEquals("changed elsewhere\n", String(fake.item(logId)!!.content))
+        assertTrue(document.dirty)
+    }
+
+    @Test
+    fun `a download whose answer runs past the file's size stops being read, since it may hold two versions`() {
+        fake.fail(FakeGraph.Fault.Overrun(10), matches = ::isDownload)
+        val document = openAndWait(documents, log())
+        waitFor("the download to end") { !document.isArriving }
+        assertTrue(document.changedOnDisk)
+        assertTrue("the download is not the original", document.readsFile)
+        assertNull("every byte arrived", document.arrivalStopped)
+        assertTrue(editorStatus(document).startsWith("Changed on OneDrive; Rune has stopped reading it"))
     }
 
     @Test

@@ -1060,9 +1060,10 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Checks the file's stamp, as on returning to the foreground. While the document reads the file, a change is treated as
-     * [onChangedOnDisk] treats it. Once it reads a file of Rune's own, a change only sets [fileChanged], since the text shown is
-     * still whole, and the next save asks before overwriting the change. A stamp that cannot be had changes nothing.
+     * Checks the file's stamp, as on returning to the foreground. While the document reads the file itself ([readsChangingFile]), a
+     * change is treated as [onChangedOnDisk] treats it. While it reads a file of Rune's own, or the download of a file in OneDrive,
+     * which holds the file as it was opened, a change only sets [fileChanged], since the text shown is still whole, and the next
+     * save asks before overwriting the change. A stamp that cannot be had changes nothing.
      *
      * After a save whose outcome was unknown ([unconfirmed]), it first asks whether the file holds that save, which then counts as
      * done, rather than as a change.
@@ -1098,7 +1099,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
             if (!before.differsFrom(now)) return@execute
             host.main.post {
                 if (stamp != before || released) return@post
-                if (readsFile) {
+                if (readsChangingFile) {
                     onChangedOnDisk("stamp $before is now $now", stampChanged = true)
                 } else if (!fileChanged) {
                     runeLog("file changed on disk: $name, which shows its own copy: stamp $before is now $now")
@@ -1261,16 +1262,24 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
      * Makes [download] the original once it is whole, as [adoptCopy] does a copy, so that the journal records it and replays
      * without the network. The download holds the file as it was opened, which every edit was made against, so it becomes the
      * original whether or not the file has changed on OneDrive since, and if it has, [fileChanged] says so. A download that stopped
-     * before it was whole leaves the document reading what arrived, and [arrivalStopped] says why.
+     * before it was whole leaves the document reading what arrived, and [arrivalStopped] says why. One whose answer ran past the
+     * file's size, as for a file changed during it, may hold bytes of two versions, and the document stops reading it
+     * ([onChangedOnDisk]).
      */
     private fun adoptDownload(download: OneDriveDownload, result: GraphResult<Downloaded>) {
         downloading = null
         if (result !is GraphResult.Success) {
-            // Without a reason, every byte arrived but the download could not be finished, as when it could not be forced to
-            // storage: the document goes on reading it, and its journal depends on the file.
-            val reason = download.stoppedBecause ?: return
-            OneDriveFile.stoppedMessage(reason)?.let { arrivalStopped = it }
-            onChangedOnDisk("its download stopped at ${download.arrived} of ${download.size} bytes: $reason")
+            val reason = download.stoppedBecause
+            if (reason != null) {
+                OneDriveFile.stoppedMessage(reason)?.let { arrivalStopped = it }
+                onChangedOnDisk("its download stopped at ${download.arrived} of ${download.size} bytes: $reason")
+            } else if (result is GraphResult.ChangedDuringDownload) {
+                // Every byte arrived, but the answer ran on past them, which shows the file changed during the download, so the
+                // bytes may be of two versions.
+                onChangedOnDisk("its download ran past its ${download.size} bytes", stampChanged = true)
+            }
+            // Otherwise every byte arrived but the download could not be finished, as when it could not be forced to storage: the
+            // document goes on reading it, and its journal depends on the file.
             return
         }
         val journal = document.journal ?: return

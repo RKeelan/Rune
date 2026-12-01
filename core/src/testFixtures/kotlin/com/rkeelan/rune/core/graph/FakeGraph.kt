@@ -180,6 +180,12 @@ class FakeGraph(
 
         /** Answers its status and the first [bytes] of its body, and drops the connection, at once or once [release] is counted down. */
         class Cut(val bytes: Int, val release: CountDownLatch? = null) : Fault
+
+        /**
+         * Answers its status and its body followed by [extra] more bytes, without giving the body's length, as an answer for a file
+         * that grew while it was sent might.
+         */
+        class Overrun(val extra: Int) : Fault
     }
 
     private class Pending(val matches: (Recorded) -> Boolean, var times: Int, val fault: Fault)
@@ -398,6 +404,16 @@ class FakeGraph(
                         it.await()
                     }
                     exchange.close()
+                }
+
+                is Fault.Overrun -> {
+                    answer.headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
+                    // A length of 0 sends the body in chunks, without Content-Length.
+                    exchange.sendResponseHeaders(answer.status, 0)
+                    exchange.responseBody.use { out ->
+                        out.write(answer.body)
+                        out.write(ByteArray(fault.extra) { 'x'.code.toByte() })
+                    }
                 }
 
                 else -> respond(exchange, answer)
