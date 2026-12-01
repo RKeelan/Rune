@@ -4,7 +4,8 @@ package com.rkeelan.rune.core.highlight
  * Marks the inline constructs of one line's text: code spans, emphasis, links and images, autolinks, HTML tags, and MDX's JSX
  * tags and expressions. It follows CommonMark's precedence loosely and in one pass, so it is linear in the line's length: each
  * scan for a closing delimiter either consumes what it scanned or, when it fails, records that later scans for the same
- * delimiter would fail too.
+ * delimiter would fail too. A link's tail is the exception: a later scan may cover again a bounded part of what a failed one
+ * covered.
  *
  * Only MDX's constructs can run past the end of a line, so in Markdown the inline pass never changes the lexer's state, and the
  * block lexer skips it when it needs only the state. In MDX it runs either way, and the state it leaves must not depend on
@@ -41,6 +42,9 @@ internal class InlineLexer(private val mdx: Boolean) {
     private var noLinkTailFrom = Int.MAX_VALUE
     private val noFindFrom = IntArray(FIND_KINDS)
 
+    // How far the failed scans for a link's tail have reached.
+    private var linkTailReach = 0
+
     /**
      * Lexes bytes start until end, adding spans to [sink] if it is not null. [markPipes] marks `|` as a table's pipes, and
      * [htmlOnly] marks only HTML, for the inside of an HTML block.
@@ -55,6 +59,7 @@ internal class InlineLexer(private val mdx: Boolean) {
         bracketCount = 0
         noCodeCloser = 0L
         noLinkTailFrom = Int.MAX_VALUE
+        linkTailReach = 0
         noFindFrom.fill(Int.MAX_VALUE)
         var i = start
         while (i < end) {
@@ -392,18 +397,24 @@ internal class InlineLexer(private val mdx: Boolean) {
         return i + 1
     }
 
-    /** The position after a link's `(destination "title")` that opens at [p], or -1. */
+    /**
+     * The position after a link's `(destination "title")` that opens at [p], or -1. CommonMark sets no limit on the length of a
+     * destination or a title, so the scan goes as far as the tail does, except that it goes no more than [LINK_TAIL_RESCAN]
+     * bytes into what an earlier, failed scan covered. Without that bound, a line of many `](`, each failing at the same distant
+     * byte would be scanned once for each.
+     */
     private fun linkTail(p: Int): Int {
         if (p >= noLinkTailFrom) return -1
-        var j = skipSpaces(p + 1)
-        if (j < end && b[j].toInt() == LT) {
+        val limit = if (p < linkTailReach - LINK_TAIL_RESCAN) minOf(end, p + LINK_TAIL_RESCAN) else end
+        var j = skipSpaces(p + 1, limit)
+        if (j < limit && b[j].toInt() == LT) {
             j++
-            while (j < end && b[j].toInt() != GT && b[j].toInt() != LT) j += if (b[j].toInt() == BACKSLASH) 2 else 1
-            if (j >= end || b[j].toInt() != GT) return failLinkTail(p, j)
+            while (j < limit && b[j].toInt() != GT && b[j].toInt() != LT) j += if (b[j].toInt() == BACKSLASH) 2 else 1
+            if (j >= limit || b[j].toInt() != GT) return failLinkTail(p, j)
             j++
         } else {
             var depth = 0
-            while (j < end) {
+            while (j < limit) {
                 val c = b[j].toInt() and 0xFF
                 if (c == BACKSLASH) {
                     j += 2
@@ -420,26 +431,27 @@ internal class InlineLexer(private val mdx: Boolean) {
                 j++
             }
         }
-        j = skipSpaces(j)
-        if (j < end && (b[j].toInt() == QUOTE || b[j].toInt() == APOSTROPHE || b[j].toInt() == LPAREN)) {
+        j = skipSpaces(j, limit)
+        if (j < limit && (b[j].toInt() == QUOTE || b[j].toInt() == APOSTROPHE || b[j].toInt() == LPAREN)) {
             val close = if (b[j].toInt() == LPAREN) RPAREN else b[j].toInt()
             j++
-            while (j < end && b[j].toInt() != close) j += if (b[j].toInt() == BACKSLASH) 2 else 1
-            if (j >= end) return failLinkTail(p, j)
-            j = skipSpaces(j + 1)
+            while (j < limit && b[j].toInt() != close) j += if (b[j].toInt() == BACKSLASH) 2 else 1
+            if (j >= limit) return failLinkTail(p, j)
+            j = skipSpaces(j + 1, limit)
         }
-        if (j < end && b[j].toInt() == RPAREN) return j + 1
+        if (j < limit && b[j].toInt() == RPAREN) return j + 1
         return failLinkTail(p, j)
     }
 
     private fun failLinkTail(p: Int, reached: Int): Int {
         if (reached >= end) noLinkTailFrom = minOf(noLinkTailFrom, p)
+        linkTailReach = maxOf(linkTailReach, reached)
         return -1
     }
 
-    private fun skipSpaces(from: Int): Int {
+    private fun skipSpaces(from: Int, limit: Int): Int {
         var j = from
-        while (j < end && (b[j].toInt() == SPACE || b[j].toInt() == TAB)) j++
+        while (j < limit && (b[j].toInt() == SPACE || b[j].toInt() == TAB)) j++
         return j
     }
 
@@ -554,6 +566,9 @@ internal class InlineLexer(private val mdx: Boolean) {
         const val FIND_APOSTROPHE = 5
         const val FIND_COMMENT_END = 6
         const val FIND_KINDS = 7
+
+        /** How far a scan for a link's tail may go into bytes that an earlier, failed scan has covered. */
+        const val LINK_TAIL_RESCAN = 1000
     }
 }
 

@@ -61,6 +61,11 @@ class LexerTest {
         assertEquals(listOf("LINK_TEXT [id]", "LINK_URL https://example.com/ref"), t[24])
         assertEquals(listOf("LINK_TEXT [a *b*]", "EMPHASIS *b*", "LINK_URL (u_*v*)"), tokens("[a *b*](u_*v*)", Dialect.MARKDOWN)[0])
         assertEquals(listOf<String>(), tokens("[not a link] (x)", Dialect.MARKDOWN)[0])
+        // A destination has no length limit, even after a tail that failed far along the line.
+        val long = "u".repeat(3000)
+        assertEquals(listOf("IMAGE_TEXT ![]", "LINK_URL (data:$long)"), tokens("![](data:$long)", Dialect.MARKDOWN)[0])
+        val failed = "[a](x (${"y".repeat(3000)}) z "
+        assertEquals(listOf("LINK_TEXT [b]", "LINK_URL ($long)"), tokens("$failed[b]($long)", Dialect.MARKDOWN)[0])
     }
 
     @Test
@@ -331,14 +336,36 @@ class LexerTest {
 
     @Test
     fun pathologicalLinesStayLinear() {
-        // Each of these defeats a naive search for a closing delimiter from every opener.
-        val n = 200_000
-        for (line in listOf("[a](".repeat(n / 4), "`".repeat(30) + "x`".repeat(n / 2), "<a ".repeat(n / 3), "**a".repeat(n / 3), "_(".repeat(n / 2))) {
+        // Each of these defeats a naive search for a closing delimiter from every opener, which would take four times as long
+        // for a line twice as long. Lines are lexed only as far as MAX_LEXED_LINE, so each line ends within it.
+        val n = SpanSink.MAX_LEXED_LINE - 8
+        val lines = listOf<(Int) -> String>(
+            { "[a](".repeat(it / 4) },
+            { "`".repeat(30) + "x`".repeat(it / 2) },
+            { "<a ".repeat(it / 3) },
+            { "**a".repeat(it / 3) },
+            { "_(".repeat(it / 2) },
+            // Every link tail here fails at the final y, short of the end of the line.
+            { "[](".repeat(it / 3) + " y" },
+            { "[](x".repeat(it / 4) + " y" },
+            { "[](x (".repeat(it / 6) + ") y" },
+        )
+        for (line in lines) {
+            val half = fastestMillis(line(n / 2))
+            val full = fastestMillis(line(n))
+            assertTrue("${line(n).take(10)} took $full ms, and $half ms at half the length", full < 2000 && full <= 3 * half + 50)
+        }
+    }
+
+    /** The fewest milliseconds that highlighting [line] in both dialects took in three tries, after one untimed. */
+    private fun fastestMillis(line: String): Long {
+        highlightAll(line, Dialect.MARKDOWN)
+        highlightAll(line, Dialect.MDX)
+        return (1..3).minOf {
             val start = System.nanoTime()
             highlightAll(line, Dialect.MARKDOWN)
             highlightAll(line, Dialect.MDX)
-            val ms = (System.nanoTime() - start) / 1_000_000
-            assertTrue("${line.take(10)} took $ms ms", ms < 2000)
+            (System.nanoTime() - start) / 1_000_000
         }
     }
 
