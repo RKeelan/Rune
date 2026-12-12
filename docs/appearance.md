@@ -50,8 +50,10 @@ These are Rune's own.
 
 * `marginRule`: the double rule beside the line numbers. Light `primary` at 34% opacity; dark `secondary` at 30%. It is decorative.
 * `selection`: the ground of selected text. Light `primary` at 22%, on which ink is 8.6:1; dark gilt at 30%, 7.0:1.
-* `match`: the ground of a search match. Gilt at 32% in light, on which ink is 11.1:1, and at 26% in dark, 7.7:1. Search is not built yet, so `RuneColours` has neither this token nor the two below.
+* `match`: the ground of a search match. Gilt at 32% in light, on which ink is 11.1:1, and at 26% in dark, 7.7:1.
 * `currentMatch` and `onCurrentMatch`: the match the search is on. Light gilt at 70% under ink, 8.7:1; dark solid gilt under text in the paper's colour, 8.1:1.
+* `matchTick`: the marks beside the scrollbar that show where a search's matches are. Light `secondary` at 55%, dark at 60%. The current match's mark is `primary`.
+* `errorGround`: the tint over a text field's paper while what it holds is refused. `error` at 30% over the paper: light #DCB3A2, on which ink is 8.3:1; dark #5B3930, on which cream ink is 7.3:1.
 * `shade`: the ground of a row that is pressed, or that is being opened or listed. `onSurface` at 8%, on which muted ink is 4.6:1 in light and 5.0:1 in dark.
 * `shadow`: the colour shadows are drawn in. Light #28140A at 24%, dark black at 50%.
 * `yours`: the ground of the user's lines in a conflict still to settle. Light `primary` at 7%, dark at 9%.
@@ -196,10 +198,18 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * A text field is a paper label set into the cloth: `surface`, with an inner shadow along its top, of black at 35% falling 1 dp and blurred over 2 dp, and a 1 dp light edge below it, of #FFD6BE at 17%.
 * In the dark theme the label also has a 1 dp border in `onSurfaceVariant`, at 4.0:1 on the cloth, since black paper is only 1.5:1 against it.
 * Its text is in `bodyLarge` and `onSurface`, 12 dp in from its start, with the caret in `primary` and selected text on `selection`. It is 40 dp high in the search bar and 48 dp in the bar that names a new file.
-* A name the field refuses gives it a 2 dp border in `error`, inside its edge.
+* A name the field refuses tints its paper with `errorGround` and gives it a 2 dp border in `error`, inside its edge.
 * A text field on the paper, as in a snippet's edit screen, is a well in the page: `surface`, with the same inner shadow along its top, and a 1 dp border in `paperFieldBorder`, which is `outline` in the light theme, at 3.4:1, and `onSurfaceVariant` in the dark, at 6.0:1, since `outline` there is only just clear of 3:1 against the black paper. Its text is IBM Plex Mono at 16 sp on 22 sp, since what it holds is typed into documents as it is, 12 dp in from each edge. A snippet's text field is at least 120 dp high and grows with its lines, and the field for another type is 160 dp wide, with Other type in `onSurfaceVariant` while it is empty.
 * A snippet's marks are drawn in `primary` wherever they show: in its text field, its row, and the line below the field that explains them. The cursor's mark is kept and typed as `‸`, which no bundled font has, and which the system's fallback draws small and below the baseline. On screen each `‸` is drawn as `│` instead, one character for one, in IBM Plex Mono at 600: a bar the full height of the line, like the editor's caret, and a character that is rarely typed, unlike `|`, which Markdown tables use. Source Serif 4 has no `│`, so the bar is set in IBM Plex Mono even in serif text. Both marks keep the text's size and baseline, so a line holding one is no taller than any other.
 * What a field on the paper is for is said below it, in `bodySmall` and `onSurfaceVariant`; what it refuses takes that line's place, in `error`, and the field has the 2 dp border in `error`.
+
+### Search bar
+
+* The search bar takes the editor's bar's place, on the same cloth. It holds the text field, 40 dp high, filling the width left by the rest; the count, at least 72 dp wide; Previous and Next, as up and down arrows; and Close, the ×. The arrows and Close are stamped icon buttons.
+* Match Case, Whole Word, and Regular Expression are set into the end of the field, inside its edge: VS Code's labels, `Aa` and `ab` in Source Serif 4 at 500, `ab` over a 1.5 dp bracket, and `.*` in IBM Plex Mono at 600, each 30 dp square in a 48 dp target. Off, a label is `onSurfaceVariant`; on, it is `primary`, on `shade` inside a 1 dp border in `primary`.
+* The count is in `bodyMedium` and `onCloth`, centred, with tabular figures. While the search is still going it is italic, at 80% opacity.
+* While a file of 1 MB or more is being searched, a 3 dp line along the foot of the field shows how much: a track in `burnished` at 50%, filled with `primary`.
+* A pattern that does not compile, or a search that stops short, tints the field with `errorGround` and gives it the 2 dp border in `error`, as a refused name does.
 
 ### Type chips
 
@@ -249,6 +259,7 @@ Screens replace one another in a single frame, as `design.md` requires, and noth
 * The caret is 2 dp wide, the full height of its row, in `primary`. Its handle, shown after a tap, is a 2 dp stem 10 dp long below the row, ending in a 20 dp disc, in `primary`.
 * Selected text is drawn on `selection`. Each selection handle is the same stem and disc, at its end of the selection.
 * A search match is drawn on `match`, and the current match on `currentMatch`, with its text in `onCurrentMatch`.
+* Beside the scrollbar, along the track the middle of its thumb runs on, each 2 dp of the track that holds a match has a 5 by 2 dp mark in `matchTick`, against the view's right edge, and the current match has a 6 by 3 dp mark in `primary`.
 * The scrollbar's thumb is `outline`.
 * The floating toolbar that offers Cut, Copy, and Paste over a selection is the system's, drawn in the system's colours, and so is the chip that offers snippets at the cursor.
 

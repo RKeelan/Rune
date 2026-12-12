@@ -1,7 +1,7 @@
 package com.rkeelan.rune.core.search
 
-import java.util.regex.Pattern
-import java.util.regex.PatternSyntaxException
+import com.google.re2j.Pattern
+import com.google.re2j.PatternSyntaxException
 
 /**
  * How a pattern is matched: [matchCase], when case counts, and otherwise it is ignored in Unicode, not only in ASCII; [wholeWord],
@@ -14,13 +14,25 @@ data class SearchOptions(val matchCase: Boolean = false, val wholeWord: Boolean 
 sealed interface Compiled {
     class Valid(val query: SearchQuery) : Compiled
 
-    /** A regular expression that does not compile, and the platform's [message] saying why. */
-    data class Invalid(val message: String) : Compiled
+    /** A pattern that does not compile, with the [problem], and RE2/J's [message] saying why. */
+    data class Invalid(val message: String, val problem: Problem = Problem.MISTAKE) : Compiled
+
+    enum class Problem {
+        /** A regular expression with a mistake in it. */
+        MISTAKE,
+
+        /** A regular expression with a feature RE2/J does not have. */
+        UNSUPPORTED,
+
+        /** A pattern longer than [SearchQuery.MAX_PATTERN]. */
+        TOO_LONG,
+    }
 }
 
 /**
  * A pattern compiled to search a document's bytes. Text without Regular Expression, whose case counts or that is all ASCII, is
- * matched against the UTF-8 bytes ([BytePattern]); anything else runs `java.util.regex` over decoded text ([RegexPattern]).
+ * matched against the UTF-8 bytes ([BytePattern]); anything else runs RE2/J over decoded text ([RegexPattern]), quoted unless it is
+ * a regular expression.
  *
  * With Whole Word, a match counts only where each of its ends is at the start or end of the document, beside a character that is
  * not part of a word, or is itself such a character, as VS Code's Whole Word decides. A word's characters are letters, digits,
@@ -34,20 +46,110 @@ sealed class SearchQuery(val pattern: String, val options: SearchOptions) {
     internal abstract fun after(overlap: Int): Int
 
     companion object {
-        /** [pattern] compiled as [options] say, or null if it is empty, since an empty pattern searches for nothing. */
+        /** The longest pattern run over decoded text, so that compiling one never holds up the main thread. */
+        const val MAX_PATTERN = 10_000
+
+        /**
+         * [pattern] compiled as [options] say, or null if it is empty, since an empty pattern searches for nothing. A pattern RE2/J
+         * refuses is [Compiled.Invalid]: [Compiled.Problem.UNSUPPORTED] if `java.util.regex` accepts it, as it does a
+         * backreference, lookaround, or a possessive quantifier, which RE2/J leaves out to match in linear time, and otherwise
+         * [Compiled.Problem.MISTAKE]. One longer than [MAX_PATTERN] that would run over decoded text is [Compiled.Problem.TOO_LONG].
+         */
         fun compile(pattern: String, options: SearchOptions): Compiled? {
             if (pattern.isEmpty()) return null
             if (!options.regex && (options.matchCase || pattern.all { it.code < 0x80 })) {
                 return Compiled.Valid(BytePattern(pattern, options))
             }
+            if (pattern.length > MAX_PATTERN) return Compiled.Invalid("Pattern too long", Compiled.Problem.TOO_LONG)
             var flags = Pattern.MULTILINE
-            if (!options.regex) flags = flags or Pattern.LITERAL
-            if (!options.matchCase) flags = flags or Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            if (!options.matchCase) flags = flags or Pattern.CASE_INSENSITIVE
+            val ends = if (options.regex) lineEnds(pattern) else null
+            val source = ends?.first ?: Pattern.quote(pattern)
             return try {
-                Compiled.Valid(RegexPattern(pattern, options, Pattern.compile(pattern, flags)))
+                Compiled.Valid(RegexPattern(pattern, options, Pattern.compile(source, flags), ends?.second ?: IntArray(0)))
             } catch (e: PatternSyntaxException) {
-                Compiled.Invalid(e.description ?: "Invalid pattern")
+                Compiled.Invalid(e.description, if (compilesInJava(pattern)) Compiled.Problem.UNSUPPORTED else Compiled.Problem.MISTAKE)
+            } catch (e: Throwable) {
+                // Such as a StackOverflowError from a pattern nested thousands deep: compiling runs on the main thread.
+                Compiled.Invalid(e.toString(), Compiled.Problem.MISTAKE)
             }
+        }
+
+        // Only compiles: `java.util.regex` never matches, since a pattern can backtrack in it without end.
+        private fun compilesInJava(pattern: String): Boolean = try {
+            java.util.regex.Pattern.compile(pattern)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+
+        /**
+         * [pattern] with each `$` that is an anchor, outside a character class and not escaped, made `(?:(\r)?$)`, and the numbers
+         * of the groups added. RE2/J's `$` matches only before `\n`, so this makes it match at the end of a line that ends in CRLF
+         * as well. The `\r` a group takes is trimmed off the match when the page is searched. The groups are numbered, not named, since
+         * RE2/J forgets the names of groups inside a repetition such as `{1,2}`.
+         */
+        internal fun lineEnds(pattern: String): Pair<String, IntArray> {
+            val out = StringBuilder(pattern.length + 16)
+            val anchors = ArrayList<Int>()
+            var groups = 0
+            var inClass = false
+            var quoted = false
+            var i = 0
+            while (i < pattern.length) {
+                val c = pattern[i]
+                when {
+                    quoted -> {
+                        if (c == '\\' && i + 1 < pattern.length && pattern[i + 1] == 'E') quoted = false
+                        out.append(c)
+                    }
+
+                    c == '\\' && i + 1 < pattern.length -> {
+                        if (pattern[i + 1] == 'Q') quoted = true
+                        out.append(c).append(pattern[++i])
+                    }
+
+                    inClass -> {
+                        val posix = if (c == '[' && i + 1 < pattern.length && pattern[i + 1] == ':') pattern.indexOf(":]", i + 2) else -1
+                        if (posix >= 0) {
+                            // A class such as `[:digit:]`, whose `]` does not end the class around it.
+                            out.append(pattern, i, posix + 2)
+                            i = posix + 1
+                        } else {
+                            if (c == ']') inClass = false
+                            out.append(c)
+                        }
+                    }
+
+                    c == '[' -> {
+                        inClass = true
+                        out.append(c)
+                        // A `]` first in a class, after any `^`, is part of it.
+                        if (i + 1 < pattern.length && pattern[i + 1] == '^') out.append(pattern[++i])
+                        if (i + 1 < pattern.length && pattern[i + 1] == ']') out.append(pattern[++i])
+                    }
+
+                    c == '$' -> {
+                        anchors.add(++groups)
+                        out.append("(?:(\\r)?$)")
+                    }
+
+                    c == '(' -> {
+                        if (capturing(pattern, i)) groups++
+                        out.append(c)
+                    }
+
+                    else -> out.append(c)
+                }
+                i++
+            }
+            return out.toString() to anchors.toIntArray()
+        }
+
+        // Whether the `(` at [at] opens a group that captures, as a plain `(` does, and a named one, `(?P<name>` or `(?<name>`.
+        private fun capturing(pattern: String, at: Int): Boolean {
+            if (!pattern.startsWith("(?", at)) return true
+            return pattern.startsWith("(?P<", at) || (pattern.startsWith("(?<", at) && !pattern.startsWith("(?<=", at) && !pattern.startsWith("(?<!", at))
         }
 
         /** Whether [codePoint] is part of a word, for Whole Word. */
@@ -145,9 +247,19 @@ class BytePattern internal constructor(pattern: String, options: SearchOptions) 
     }
 }
 
-/** A regular expression, or text that only `java.util.regex` matches as it should, run over decoded text. */
-class RegexPattern internal constructor(pattern: String, options: SearchOptions, internal val compiled: Pattern) : SearchQuery(pattern, options) {
-    // Enough for what lookbehind, `\b`, and `^` look back at.
+/**
+ * A regular expression, or text whose case is ignored and is not all ASCII, run over decoded text by RE2/J, which matches in time
+ * linear in the text, whatever the pattern. Case is ignored by Unicode's simple case folding, under which the dotless i and the dotted
+ * capital I fold only to themselves, where `java.util.regex`, and so [BytePattern], also takes them for i.
+ */
+class RegexPattern internal constructor(
+    pattern: String,
+    options: SearchOptions,
+    internal val compiled: Pattern,
+    /** The numbers of the groups in which each `$` takes the `\r` of a CRLF ([SearchQuery.lineEnds]). */
+    internal val crGroups: IntArray = IntArray(0),
+) : SearchQuery(pattern, options) {
+    // Enough for what `\b` and `^` look back at, with room to spare.
     override val before: Int get() = 1024
 
     override fun after(overlap: Int): Int = overlap

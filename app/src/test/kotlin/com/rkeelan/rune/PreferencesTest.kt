@@ -3,6 +3,7 @@ package com.rkeelan.rune
 import com.rkeelan.rune.core.Snippet
 import com.rkeelan.rune.core.SnippetPart
 import com.rkeelan.rune.core.SnippetText
+import com.rkeelan.rune.core.search.SearchOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -36,6 +37,20 @@ class PreferencesTest {
         assertFalse(testPreferences(dir).lineNumbers)
         testPreferences(dir).lineNumbers = true
         assertTrue(testPreferences(dir).lineNumbers)
+    }
+
+    @Test
+    fun `the search's toggles start off and are kept, while whether it is open and its pattern are not`() {
+        val dir = folder.newFolder()
+        val preferences = testPreferences(dir)
+        assertEquals(SearchOptions(), preferences.searchOptions)
+        preferences.searchOptions = SearchOptions(matchCase = true, wholeWord = false, regex = true)
+        preferences.searchOpen = true
+        preferences.lastSearch = "ERROR"
+        val next = testPreferences(dir)
+        assertEquals(SearchOptions(matchCase = true, wholeWord = false, regex = true), next.searchOptions)
+        assertFalse(next.searchOpen)
+        assertEquals("", next.lastSearch)
     }
 
     @Test

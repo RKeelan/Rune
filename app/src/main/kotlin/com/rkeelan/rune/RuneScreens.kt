@@ -220,6 +220,7 @@ fun RuneScreens(
                         document,
                         lineNumbers = preferences.lineNumbers,
                         snippets = preferences.snippets,
+                        searchSettings = preferences,
                         createEditor = actions.createEditor,
                         onReleased = actions.editorReleased,
                         onBack = {

@@ -67,8 +67,8 @@ class Search(
     private var cancelled = false
 
     /**
-     * Why the search stopped short, or null: a read of a file that has changed, or a pattern that `java.util.regex` recursed too
-     * deeply to match, which it reports as a [StackOverflowError].
+     * Why the search stopped short, or null: a read of a file that has changed, or anything else thrown while matching, which ends
+     * the search rather than its thread.
      */
     @Volatile
     var failure: Throwable? = null
@@ -85,7 +85,7 @@ class Search(
         frontier = starts[pageOf(cursor.coerceIn(0, version.length))]
     }
 
-    private class Request(val from: Long, val forward: Boolean, val answer: (Match?) -> Unit) {
+    private class Request(val from: Long, val forward: Boolean, val answer: (Match?, Long) -> Unit) {
         // How many pages, from the one holding [from], have been passed over without the match, as of edit [passedAt]. A page
         // searched for the request can drop the positions of one passed over, which is not looked at again, so the request
         // always moves on.
@@ -97,12 +97,13 @@ class Search(
 
     /**
      * Calls [answer], on the search's thread, with the first match that starts at or after [from], wrapping to the start of the
-     * document, or null if there is none.
+     * document, or null if there is none, and the number of changes ([edited] with a change that is not empty) the search had
+     * followed when it answered, whose offsets the match is in. Changes made since then may have moved it.
      */
-    fun next(from: Long, answer: (Match?) -> Unit) = request(Request(from, forward = true, answer))
+    fun next(from: Long, answer: (Match?, Long) -> Unit) = request(Request(from, forward = true, answer))
 
-    /** Calls [answer], on the search's thread, with the last match that starts before [before], wrapping, or null if there is none. */
-    fun previous(before: Long, answer: (Match?) -> Unit) = request(Request(before, forward = false, answer))
+    /** Calls [answer], on the search's thread, with the last match that starts before [before], wrapping, or null, as [next] does. */
+    fun previous(before: Long, answer: (Match?, Long) -> Unit) = request(Request(before, forward = false, answer))
 
     private fun request(request: Request) = lock.withLock {
         requests.addLast(request)
@@ -192,15 +193,15 @@ class Search(
     fun step(): Boolean {
         if (cancelled || failure != null) return false
         val answers = ArrayList<Pair<Request, Match?>>()
-        val job = lock.withLock { nextJob(answers) }
-        for ((request, match) in answers) request.answer(match)
+        val (job, at) = lock.withLock { nextJob(answers) to edits }
+        for ((request, match) in answers) request.answer(match, at)
         if (job == null) return answers.isNotEmpty()
         try {
             pageSearch.search(job.version, job.start, job.end, job.chain, found)
         } catch (_: CancellationException) {
             return false
         } catch (e: Throwable) {
-            // A StackOverflowError from a pattern that recurses too deeply included: nothing a pattern does may end the app.
+            // Errors included: nothing a search meets may end the app, as an uncaught throwable on its thread would.
             failure = e
             onChange()
             return false
