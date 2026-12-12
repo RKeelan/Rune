@@ -159,6 +159,16 @@ class RuneColours(
     val yours: Color,
     /** The ground of the other side's lines of an overlap, beside the user's. */
     val theirs: Color,
+    /** The ground of a search match. */
+    val match: Color,
+    /** The ground of the match the search is on. */
+    val currentMatch: Color,
+    /** The text of the match the search is on. */
+    val onCurrentMatch: Color,
+    /** The marks beside the scrollbar that show where the matches are. */
+    val matchTick: Color,
+    /** The tint over a text field's paper while what it holds is refused, as an invalid search pattern is. */
+    val errorGround: Color,
 )
 
 private val LightRuneColours =
@@ -175,6 +185,11 @@ private val LightRuneColours =
         paperFieldBorder = Color(0xFF8A7B6E),
         yours = Oxblood.copy(alpha = 0.07f),
         theirs = Color(0xFF2E4374).copy(alpha = 0.12f),
+        match = Gilt.copy(alpha = 0.32f),
+        currentMatch = Gilt.copy(alpha = 0.70f),
+        onCurrentMatch = Ink,
+        matchTick = Color(0xFF7A5612).copy(alpha = 0.55f),
+        errorGround = Color(0xFFA8301C).copy(alpha = 0.30f),
     )
 
 private val DarkRuneColours =
@@ -191,6 +206,11 @@ private val DarkRuneColours =
         paperFieldBorder = Color(0xFFA29483),
         yours = Gilt.copy(alpha = 0.09f),
         theirs = Color(0xFFA2B4DD).copy(alpha = 0.10f),
+        match = Gilt.copy(alpha = 0.26f),
+        currentMatch = Gilt,
+        onCurrentMatch = BlackPaper,
+        matchTick = Color(0xFFD98D7D).copy(alpha = 0.60f),
+        errorGround = Color(0xFFEE8C72).copy(alpha = 0.30f),
     )
 
 /** Rune's own colours for the theme shown; the light theme's outside [RuneTheme]. */

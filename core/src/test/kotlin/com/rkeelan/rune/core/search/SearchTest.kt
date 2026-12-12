@@ -11,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.regex.Pattern
 import kotlin.random.Random
+import com.google.re2j.Pattern as Re2
 
 class SearchTest {
     private fun tree(text: String): PieceTree = PieceTree(Buffers(null)).let { if (text.isEmpty()) it else it.insert(0, text.toByteArray()) }
@@ -33,21 +34,26 @@ class SearchTest {
         return searchAll(Search(compile(pattern, options), version, cursor, pageSize = 97, overlap = overlap), version)
     }
 
-    /** What `java.util.regex` finds in [text] as a whole, with Whole Word and empty matches as [SearchQuery] says, in bytes. */
+    /**
+     * What [text] as a whole holds, with Whole Word and empty matches as [SearchQuery] says, in bytes: by `java.util.regex` for text
+     * matched in bytes, whose case folding it follows, and otherwise by RE2/J scanning the whole string, as the pages do in pieces.
+     * A `$`, which [SearchQuery] rewrites, is checked in [RegexLineEndTest] instead.
+     */
     private fun reference(text: String, pattern: String, options: SearchOptions): List<Match> {
-        var flags = Pattern.MULTILINE
-        if (!options.regex) flags = flags or Pattern.LITERAL
-        if (!options.matchCase) flags = flags or Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
-        val matcher = Pattern.compile(pattern, flags).matcher(text)
-        val result = ArrayList<Match>()
-        while (matcher.find()) {
-            val from = matcher.start()
-            val to = matcher.end()
-            if (from == to) continue
-            if (options.wholeWord && !wholeWord(text, from, to)) continue
-            result.add(Match(Utf8.length(text, 0, from), Utf8.length(text, 0, to)))
+        val spans = ArrayList<Pair<Int, Int>>()
+        if (compile(pattern, options) is BytePattern) {
+            var flags = Pattern.MULTILINE or Pattern.LITERAL
+            if (!options.matchCase) flags = flags or Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            val matcher = Pattern.compile(pattern, flags).matcher(text)
+            while (matcher.find()) spans.add(matcher.start() to matcher.end())
+        } else {
+            var flags = Re2.MULTILINE
+            if (!options.matchCase) flags = flags or Re2.CASE_INSENSITIVE
+            val matcher = Re2.compile(if (options.regex) pattern else Re2.quote(pattern), flags).matcher(text)
+            while (matcher.find()) spans.add(matcher.start() to matcher.end())
         }
-        return result
+        return spans.filter { (from, to) -> from != to && (!options.wholeWord || wholeWord(text, from, to)) }
+            .map { (from, to) -> Match(Utf8.length(text, 0, from), Utf8.length(text, 0, to)) }
     }
 
     private fun wholeWord(text: String, from: Int, to: Int): Boolean {
@@ -81,12 +87,12 @@ class SearchTest {
 
     private val regexes =
         listOf(
-            "a+", "[ab]k", "\\bab", "(?<=a)b", "^a", "b$", "ab?", "a*", "k|s",
-            "(a|b)\\1", "\\w+", ".", "\\s+", "[^\\n]{3}", "i\\b", "x?", "(?i)é", "ab \\S",
+            "a+", "[ab]k", "\\bab", "(?:a)b", "^a", "^b", "ab?", "a*", "k|s",
+            "(a|b)+", "\\w+", ".", "\\s+", "[^\\n]{3}", "i\\b", "x?", "(?i)é", "ab \\S",
         )
 
     @Test
-    fun textMatchesAsJavaRegexMatchesItWherePagesStartAndEnd() {
+    fun textMatchesAsAScanOfTheWholeTextFindsItWherePagesStartAndEnd() {
         val random = Random(1)
         repeat(400) {
             val text = randomText(random, random.nextInt(0, 600))
@@ -143,10 +149,29 @@ class SearchTest {
     }
 
     @Test
-    fun anInvalidPatternSaysWhy() {
-        val compiled = SearchQuery.compile("(ab", SearchOptions(regex = true))
-        assertTrue(compiled is Compiled.Invalid)
+    fun anInvalidPatternSaysWhyAndAnUnsupportedOneSaysSo() {
+        val invalid = SearchQuery.compile("(ab", SearchOptions(regex = true)) as Compiled.Invalid
+        assertEquals(Compiled.Problem.MISTAKE, invalid.problem)
+        for (unsupported in listOf("(a)\\1", "(?<=a)b", "a(?!b)", "a*+")) {
+            val compiled = SearchQuery.compile(unsupported, SearchOptions(regex = true))
+            assertTrue(unsupported, compiled is Compiled.Invalid && compiled.problem == Compiled.Problem.UNSUPPORTED)
+        }
         assertNull(SearchQuery.compile("", SearchOptions()))
+    }
+
+    @Test
+    fun textWithRegularExpressionsCharactersIsFoundAsWritten() {
+        assertEquals(listOf(Match(4, 11)), search("x.y (é|a)+ ", "(É|A)+", SearchOptions()))
+    }
+
+    @Test
+    fun ignoringCaseInARegularExpressionFoldsUnicodeSimpleCase() {
+        val options = SearchOptions(regex = true)
+        assertEquals(listOf(Match(0, 2), Match(2, 4)), search("éÉ", "é", options))
+        assertEquals(listOf(Match(0, 3), Match(3, 4), Match(4, 5)), search("\u212Akk", "k", options))
+        // The dotless i and the dotted capital I fold only to themselves, unlike in `java.util.regex` and plain ASCII text.
+        assertEquals(listOf(Match(2, 3)), search("ıi", "i", options))
+        assertEquals(listOf(Match(0, 2), Match(2, 3)), search("ıi", "i", SearchOptions()))
     }
 
     @Test
@@ -205,13 +230,26 @@ class SearchTest {
     }
 
     @Test
-    fun cancellingStopsAPatternThatBacktracksWithoutEnd() {
-        // Lines of 40 a's, each of which the pattern tries every way of splitting before failing.
-        val version = tree(("a".repeat(40) + "\n").repeat(1000))
+    fun aPatternThatBacktracksWithoutEndInJavaFinishesInTime() {
+        // `java.util.regex` tries every way of splitting the run before failing at each start, and would never finish.
+        val version = tree("a".repeat(100_000) + "\n")
         val search = Search(compile("(a|aa)+b", SearchOptions(regex = true)), version, 0)
+        val started = System.nanoTime()
+        search.finish()
+        assertTrue(search.status().complete)
+        assertEquals(0L, search.status().found)
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
+    }
+
+    @Test
+    fun cancellingStopsALongScanOfOnePage() {
+        // One page of 16 MB, which RE2/J takes far longer than a moment to scan.
+        val length = 16 shl 20
+        val version = tree("ab".repeat(length / 2))
+        val search = Search(compile("(a|b|ab)+c", SearchOptions(regex = true)), version, 0, pageSize = length, overlap = 4096)
         val thread = Thread(search::run).apply { start() }
-        Thread.sleep(200)
-        assertTrue("The pattern should still be matching", thread.isAlive)
+        Thread.sleep(100)
+        assertTrue("The page should still be being searched", thread.isAlive && !search.status().complete)
         val cancelled = System.nanoTime()
         search.cancel()
         thread.join(1000)
@@ -226,7 +264,7 @@ class SearchTest {
         val search = Search(compile("ab", SearchOptions()), version, cursor = 5, pageSize = 4, overlap = 16)
         fun ask(forward: Boolean, from: Long): Match? {
             var answer: Match? = Match(-1, -1)
-            if (forward) search.next(from) { answer = it } else search.previous(from) { answer = it }
+            if (forward) search.next(from) { m, _ -> answer = m } else search.previous(from) { m, _ -> answer = m }
             while (answer == Match(-1, -1)) assertTrue(search.step())
             return answer
         }
@@ -244,9 +282,9 @@ class SearchTest {
         val search = Search(compile("zz", SearchOptions()), tree("ab x ab"), 0, pageSize = 4, overlap = 16)
         var answered = false
         var answer: Match? = Match(0, 0)
-        search.next(0) {
+        search.next(0) { m, _ ->
             answered = true
-            answer = it
+            answer = m
         }
         search.finish()
         assertTrue(answered)
@@ -273,7 +311,7 @@ class SearchTest {
         assertEquals(10, search.matchesIn(0, 30).size)
         assertEquals(0, search.matchesIn(2700, 2730).size)
         var answer: Match? = null
-        search.next(2700) { answer = it }
+        search.next(2700) { m, _ -> answer = m }
         while (answer == null) assertTrue(search.step())
         assertEquals(Match(2700, 2702), answer)
         search.show(2700, 2730)
@@ -283,7 +321,7 @@ class SearchTest {
     }
 
     @Test
-    fun aPatternThatRecursesTooDeeplyEndsTheSearchRatherThanItsThread() {
+    fun aPatternThatWouldRecurseDeeplyInJavaFinishesWithoutFailing() {
         val search = Search(compile("(a|b)*c", SearchOptions(regex = true)), tree("ab".repeat(20_000)), 0)
         var uncaught: Throwable? = null
         val thread =
@@ -291,10 +329,14 @@ class SearchTest {
                 setUncaughtExceptionHandler { _, e -> uncaught = e }
                 start()
             }
-        thread.join(10_000)
-        assertFalse(thread.isAlive)
+        val deadline = System.nanoTime() + 10_000_000_000
+        while (!search.status().complete && System.nanoTime() < deadline) Thread.sleep(10)
+        search.cancel()
+        thread.join(1000)
         assertNull(uncaught)
-        assertTrue(search.failure is StackOverflowError)
+        assertNull(search.failure)
+        assertTrue(search.status().complete)
+        assertEquals(0L, search.status().found)
     }
 
     @Test
@@ -314,10 +356,27 @@ class SearchTest {
         val search = Search(compile("B", SearchOptions(matchCase = true)), version, 0, pageSize = 10, overlap = 10, budget = 3)
         search.finish()
         var answer: Match? = null
-        search.next(5) { answer = it }
+        search.next(5) { m, _ -> answer = m }
         var steps = 0
         while (answer == null && steps++ < 100) search.step()
         assertEquals(Match(10, 11), answer)
+    }
+
+    @Test
+    fun anAnswerCountsTheChangesItsOffsetsFollow() {
+        var version = tree("ab ab")
+        val search = Search(compile("ab", SearchOptions()), version, 0)
+        search.finish()
+        var answer: Pair<Match?, Long>? = null
+        search.next(1) { m, at -> answer = m to at }
+        search.finish()
+        assertEquals(Match(3, 5) to 0L, answer)
+        search.edited(Document.Change.SAME, version)
+        version = version.insert(0, "x".toByteArray())
+        search.edited(Document.Change(0, 0, 1), version)
+        search.next(2) { m, at -> answer = m to at }
+        search.finish()
+        assertEquals(Match(4, 6) to 1L, answer)
     }
 
     @Test

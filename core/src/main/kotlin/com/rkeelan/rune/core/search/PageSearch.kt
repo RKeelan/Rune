@@ -98,16 +98,29 @@ internal class PageSearch(private val query: SearchQuery, private val overlap: I
         val matcher = query.compiled.matcher(text)
         var found = matcher.find(firstCharAtOrAfter(map, decoded.text.length, (chainStart - base).toInt()))
         while (found) {
-            val start = base + map[matcher.start()]
+            val from = matcher.start()
+            var to = matcher.end()
+            // Where matching goes on from, if not from [to] as RE2/J would.
+            var resume = -1
+            if (to > from && query.crGroups.any { matcher.end(it) == to }) {
+                // A `$` took the `\r` before a line feed, which is not part of the match; matching goes on from it, as it would
+                // have had `$` matched before it. A `\r` at the end of the text ends no line, and the match does not count.
+                to = if (to < decoded.text.length && decoded.text[to] == '\n') to - 1 else from
+                if (to > from) resume = to
+            }
+            val start = base + map[from]
             if (start >= pageEnd) return
-            if (matcher.end() > matcher.start()) {
-                val end = base + map[matcher.end()]
+            if (to > from) {
+                val end = base + map[to]
                 out.chainEnd = maxOf(out.chainEnd, end)
-                if (start >= pageStart && (!query.options.wholeWord || wholeWordInText(decoded.text, matcher.start(), matcher.end(), end, length))) {
+                if (start >= pageStart && (!query.options.wholeWord || wholeWordInText(decoded.text, from, to, end, length))) {
                     out.add(start, end)
                 }
+            } else if (matcher.end() > from) {
+                // A match that does not count still took the text up to its end, so the next page goes on from there too.
+                out.chainEnd = maxOf(out.chainEnd, base + map[matcher.end()])
             }
-            found = matcher.find()
+            found = if (resume >= 0) matcher.find(resume) else matcher.find()
         }
     }
 
@@ -180,9 +193,9 @@ internal class PageSearch(private val query: SearchQuery, private val overlap: I
 }
 
 /**
- * [text] for `java.util.regex` to match, which stops it by throwing [CancellationException] once [cancelled] says so. The library
- * has no timeout, and a pattern that backtracks without end would otherwise run on; it reads the text a character at a time, so a
- * check every 4,096 reads stops it within moments.
+ * [text] for RE2/J to match, which stops it by throwing [CancellationException] once [cancelled] says so. RE2/J reads the text a
+ * character at a time, through [get], so a check every 4,096 reads stops even a scan of a whole page within moments. (Android's
+ * `java.util.regex`, which is ICU's, copies the text before matching it, so it could not be stopped this way.)
  */
 internal class CancellableText(private val text: String, private val cancelled: () -> Boolean) : CharSequence {
     private var reads = 0

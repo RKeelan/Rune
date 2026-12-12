@@ -53,6 +53,7 @@ tasks.register<JavaExec>("fakeGraph") {
 
 dependencies {
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.re2j)
 
     testFixturesImplementation(libs.kotlinx.serialization.json)
 

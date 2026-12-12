@@ -354,6 +354,7 @@ internal fun RowScope.NameField(
                             drawRect(FIELD_LIGHT_EDGE, Offset(0f, size.height), Size(size.width, 1.dp.toPx()))
                         }.clip(shape)
                         .background(colours.surface)
+                        .then(if (refused) Modifier.background(runeColours.errorGround) else Modifier)
                         .innerShadow(shape, FIELD_SHADOW)
                         .border(1.dp, runeColours.fieldBorder, shape)
                         .then(if (refused) Modifier.border(2.dp, colours.error, shape) else Modifier)
@@ -368,7 +369,7 @@ internal fun RowScope.NameField(
 
 /** A text field's inner shadow along its top, of black at 35% falling 1 dp and blurred over 2 dp, and the light edge below it. */
 internal val FIELD_SHADOW = Shadow(radius = 2.dp, color = Color.Black.copy(alpha = 0.35f), offset = DpOffset(0.dp, 1.dp))
-private val FIELD_LIGHT_EDGE = Color(0xFFFFD6BE).copy(alpha = 0.17f)
+internal val FIELD_LIGHT_EDGE = Color(0xFFFFD6BE).copy(alpha = 0.17f)
 
 /**
  * A screen of the picker: the top, the list, and a bar of fixed height at the bottom, so that nothing moves when what it holds
