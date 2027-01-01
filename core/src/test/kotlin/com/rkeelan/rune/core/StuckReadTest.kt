@@ -28,7 +28,7 @@ class StuckReadTest {
     @After
     fun tearDown() {
         stalling.forEach { it.answer() }
-        documents.forEach { runCatching { it.close() } }
+        documents.forEach { val _ = runCatching { it.close() } }
         root.toFile().deleteRecursively()
     }
 
@@ -57,7 +57,7 @@ class StuckReadTest {
 
     /** Builds [document]'s line index on a thread of its own until its first read of the file stalls. */
     private fun startIndex(document: Document, file: StallingSource): Thread {
-        val indexing = thread(name = INDEX, isDaemon = true) { runCatching { document.buffers.original!!.buildIndex() } }
+        val indexing = thread(name = INDEX, isDaemon = true) { val _ = runCatching { document.buffers.original!!.buildIndex() } }
         file.awaitStall()
         return indexing
     }

@@ -132,7 +132,7 @@ internal class Download(
             }
             storage { channel.force(false) }
         } finally {
-            runCatching { channel.close() }
+            val _ = runCatching { channel.close() }
         }
         val now = (client.item(ref, cancel) as? GraphResult.Success)?.value?.stamp
         return Downloaded(opened, now)

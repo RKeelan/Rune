@@ -25,8 +25,8 @@ class ReplayOntoTest {
 
     @After
     fun tearDown() {
-        documents.forEach { runCatching { it.abandon() } }
-        sources.forEach { runCatching { it.close() } }
+        documents.forEach { val _ = runCatching { it.abandon() } }
+        sources.forEach { val _ = runCatching { it.close() } }
         root.toFile().deleteRecursively()
     }
 
@@ -61,7 +61,7 @@ class ReplayOntoTest {
 
     /** Recovers the journal as the app does on opening the file, which passes the file's identity now. */
     private fun recover(): Document {
-        documents.forEach { runCatching { it.abandon() } }
+        documents.forEach { val _ = runCatching { it.abandon() } }
         return Journal.recover(directory, PagePool(pageSize, maxPages), current = identity(file)) { openSource(file) }.also(documents::add)
     }
 

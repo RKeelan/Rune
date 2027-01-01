@@ -535,14 +535,14 @@ class Document(val buffers: Buffers, private val clock: () -> Long = ::monotonic
 
     /** Closes the document's files and deletes its journal, original copies, and archive. Its unsaved edits are lost. */
     fun close() {
-        buffers.originals.forEach { runCatching { it.cache.source.close() } }
+        buffers.originals.forEach { val _ = runCatching { it.cache.source.close() } }
         journal?.delete()
         journal = null
     }
 
     /** Closes the document's files and leaves its journal as it was last flushed, for a later [Journal.recover]. */
     fun abandon() {
-        buffers.originals.forEach { runCatching { it.cache.source.close() } }
+        buffers.originals.forEach { val _ = runCatching { it.cache.source.close() } }
         journal?.abandon()
         journal = null
     }

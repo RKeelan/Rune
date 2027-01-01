@@ -22,8 +22,8 @@ class OverlapsTest {
 
     @After
     fun tearDown() {
-        documents.forEach { runCatching { it.close() } }
-        sources.forEach { runCatching { it.close() } }
+        documents.forEach { val _ = runCatching { it.close() } }
+        sources.forEach { val _ = runCatching { it.close() } }
         root.toFile().deleteRecursively()
     }
 

@@ -670,7 +670,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
                     fileSource ?: throw IOException("the journal reads the file, which was not opened")
                 }
             } catch (e: Exception) {
-                opened.forEach { runCatching { it.close() } }
+                opened.forEach { val _ = runCatching { it.close() } }
                 val kept = File(journalDir.parentFile, "${journalDir.name}${DocumentHost.KEPT}${System.currentTimeMillis()}")
                 Files.move(directory, kept.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 keptDirectory = kept
@@ -1838,8 +1838,8 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val reading = readings
         val size = original.size
         // Once a thread that did not finish has ended: it starts again if reading has started again meanwhile.
-        val unfinished = { failure: IOException? ->
-            host.main.post {
+        val unfinished: (IOException?) -> Unit = { failure ->
+            val _ = host.main.post {
                 indexing = false
                 when {
                     released -> Unit

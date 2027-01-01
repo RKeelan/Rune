@@ -30,7 +30,7 @@ class PagePoolTest {
 
     @After
     fun tearDown() {
-        documents.forEach { runCatching { it.close() } }
+        documents.forEach { val _ = runCatching { it.close() } }
         root.toFile().deleteRecursively()
     }
 

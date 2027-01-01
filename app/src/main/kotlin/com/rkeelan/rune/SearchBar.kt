@@ -15,8 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +49,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -154,8 +154,7 @@ private const val SHOWS_PROGRESS = 1L shl 20
  */
 @Composable
 internal fun SearchBar(
-    field: TextFieldValue,
-    onFieldChange: (TextFieldValue) -> Unit,
+    field: TextFieldState,
     focus: FocusRequester,
     options: SearchOptions,
     onOptions: (SearchOptions) -> Unit,
@@ -179,20 +178,19 @@ internal fun SearchBar(
                 LocalTextSelectionColors provides TextSelectionColors(handleColor = colours.primary, backgroundColor = runeColours.selection),
             ) {
                 BasicTextField(
-                    value = field,
-                    onValueChange = onFieldChange,
+                    state = field,
                     modifier =
                     Modifier
                         .fillMaxSize()
                         .focusRequester(focus)
                         .onPreviewKeyEvent { onKey(it.nativeKeyEvent) }
                         .testTag("search-field"),
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
                     cursorBrush = SolidColor(colours.primary),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
-                    decorationBox = { inner ->
+                    onKeyboardAction = { onNext() },
+                    decorator = { inner ->
                         Row(
                             Modifier
                                 .fillMaxSize()
@@ -243,7 +241,7 @@ internal fun SearchBar(
             }
         }
         Text(
-            searchCount(field.text, invalid, search),
+            searchCount(field.text.toString(), invalid, search),
             Modifier.widthIn(min = 72.dp).padding(horizontal = 4.dp).testTag("search-count"),
             style = barTextStyle().copy(fontStyle = if (searching) FontStyle.Italic else FontStyle.Normal),
             color = runeColours.onCloth.copy(alpha = if (searching) 0.8f else 1f),

@@ -399,7 +399,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
                 failed(attempt, e)
                 return
             } finally {
-                raw?.let { runCatching { it.close() } }
+                val _ = raw?.let { runCatching { it.close() } }
                 // Unless this open looked for a journal, the next work on the directory need not wait for it.
                 attempt.skipJournal()
             }
@@ -807,14 +807,14 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
             // stops a download, which fails the read of its first screen.
             host.main.post { reloadFailed(attempt, e) }
         } finally {
-            raw?.let { runCatching { it.close() } }
+            val _ = raw?.let { runCatching { it.close() } }
         }
     }
 
     /** After step 2 of [reopen], on the main thread: fits the edits to the new version, or sets them aside, if the reload goes on. */
     private fun fetched(attempt: Reloading, raw: ByteSource, stamp: FileStamp?) {
         if (attempt.cancelled) {
-            host.opens.execute { runCatching { raw.close() } }
+            host.opens.execute { val _ = runCatching { raw.close() } }
             return
         }
         // The document takes no edits while it reloads, so whether it has any is settled, and so is its version.
@@ -856,7 +856,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
             // The new version is a save never marked saved, so the file holds that save, and later merges start from it.
             if (!attempt.cancelled) (outcome as? MergeOutcome.Merged)?.heldSave?.let(attempt.document.document::fileHoldsSave)
             when {
-                attempt.cancelled -> host.opens.execute { runCatching { raw.close() } }
+                attempt.cancelled -> host.opens.execute { val _ = runCatching { raw.close() } }
 
                 // Whatever was asked for, the bar asks again, as it did, so that trying again does what was meant.
                 // The bar's Reload sets the edits aside whatever the merge came to.
@@ -900,7 +900,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
     private fun stopToAsk(attempt: Reloading, raw: ByteSource, overlap: Int?, refused: Boolean) {
         val document = attempt.document
         reloads.remove(document.key)
-        host.opens.execute { runCatching { raw.close() } }
+        host.opens.execute { val _ = runCatching { raw.close() } }
         document.endReload()
         document.askAboutChange(overlap, refused)
     }
@@ -917,7 +917,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
                 if (edited) host.keepText(document.key) else null
             } catch (e: Exception) {
                 runeLog("could not set aside the edits to ${document.name} to reload it: $e")
-                runCatching { raw.close() }
+                val _ = runCatching { raw.close() }
                 host.main.post { reloadFailed(attempt, e) }
                 return
             }
@@ -931,7 +931,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
     private fun commit(attempt: Reloading, raw: ByteSource, stamp: FileStamp?, kept: File?, merged: MergeOutcome.Merged?) {
         if (attempt.cancelled) {
             host.opens.execute {
-                runCatching { raw.close() }
+                val _ = runCatching { raw.close() }
                 kept?.let(host::deleteKept)
             }
             return
@@ -965,7 +965,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
                 OpenDocument(document.file, host, raw, stamp)
             } catch (e: Throwable) {
                 // Anything left uncaught here would be lost in the future that runs this, leaving the document reloading for good.
-                runCatching { raw.close() }
+                val _ = runCatching { raw.close() }
                 host.main.post { replaceFailed(attempt, kept, e.asException()) }
                 return
             }
@@ -983,9 +983,11 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
             fresh.position = EditorPosition.at(at.coerceIn(0, fresh.document.length))
             fresh.loadFirstScreen()
         } catch (e: Throwable) {
-            runCatching { fresh.abandon() }
+            val _ = runCatching { fresh.abandon() }
             // Edits made in part, or not forced to storage, must never be replayed; the copy of them in [kept] holds them all.
-            if (putBack) runCatching { Journal.discard(directory) }
+            if (putBack) {
+                val _ = runCatching { Journal.discard(directory) }
+            }
             host.main.post { replaceFailed(attempt, kept, e.asException()) }
             return
         }
@@ -1203,7 +1205,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
                 } catch (e: Throwable) {
                     // Whatever escapes, the move must end, or the document would stay unable to take edits or be closed.
                     runeLog("moving ${document.name} failed: $e")
-                    file?.let { runCatching { it.close() } }
+                    val _ = file?.let { runCatching { it.close() } }
                     val where = runCatching { journalKey(attempt) }.getOrDefault(from)
                     host.main.post { relocateFailed(attempt, where, e as? Exception ?: RuntimeException(e)) }
                 }
@@ -1239,7 +1241,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
             } catch (e: IOException) {
                 // Anything else ends the move as [releaseForMove] ends it.
                 runeLog("could not open ${reopened.key} again after moving its journal: $e")
-                file?.let { runCatching { it.close() } }
+                val _ = file?.let { runCatching { it.close() } }
                 host.main.post { relocateFailed(attempt, reopened.key, e) }
                 return
             }
@@ -1249,7 +1251,7 @@ class Documents(private val host: DocumentHost, val recents: Recents, private va
         } catch (e: Exception) {
             runeLog("could not read ${reopened.key} again after moving its journal: $e")
             // Closes its journal and its file, so that nothing holds the journal that Home then lists.
-            runCatching { fresh.abandon() }
+            val _ = runCatching { fresh.abandon() }
             host.main.post { relocateFailed(attempt, reopened.key, e) }
             return
         }
