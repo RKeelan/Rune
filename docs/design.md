@@ -23,7 +23,7 @@ Rune is an Android text editor for phones. It edits Markdown and MDX above all, 
 
 * An SSH client: terminals, and documents opened over SFTP, as peers in one workspace (see SSH and terminals).
 * A rendered, WYSIWYG view of Markdown, which can be edited as well as read (see Rendered Markdown).
-* Search, and after it replace (see Search).
+* Replace, in the search bar (see Search).
 
 ## Screens
 
@@ -475,12 +475,41 @@ The JetBrains Markdown parser and tree-sitter are not used, because each builds 
 
 ## Search
 
-None of this is built, and the bar's Search button is disabled until it is.
+Search finds text in the open document, by a pattern typed into a field in place of the bottom bar. The search itself is in `:core`'s `search` package, and the search bar in `:app`. Replace comes after it, as a second row under the field.
 
-* Search reads a version of the document on a background thread, a page at a time from the cursor onward, wrapping at the end. It can be cancelled, and a new query cancels the one before.
-* Plain text is matched against the UTF-8 bytes, so a match is found without decoding. Regular expressions run over decoded chunks of the document, each overlapping the one before by 64 KB so that a match across a chunk's edge is found.
-* Matches arrive as they are found. The first after the cursor is shown as soon as it is found, the count rises as the rest arrive, and the next and previous arrows move through those found so far.
-* The search field sits in place of the bottom bar, above the keyboard, with the count and arrows beside it. Back closes it.
+### The search bar
+
+* Search on the bar, or Ctrl+F on a hardware keyboard, puts the search bar in the bottom bar's place, 56 dp high on the cloth, above the keyboard while it is up, and opens the keyboard on its field. The field holds the selection if it lies within one line, and otherwise the last pattern searched for, selected so that typing replaces it. With Regular Expression on, a selection is escaped, so that it is found as written. The last pattern is kept while Rune runs, for every tab, and not written anywhere.
+* Three toggles at the end of the field set how the pattern is matched, as VS Code's do, with its labels: Match Case, `Aa`; Whole Word, `ab` over a bracket; and Regular Expression, `.*`. They start off, and each device keeps them as last left, in `preferences.json`, as it keeps the theme. Alt+C, Alt+W, and Alt+R toggle them.
+* After the field come the count, Previous and Next, and Close. The keyboard's return, Enter, and F3 go to the next match, and Shift+Enter and Shift+F3 to the previous one, wrapping at either end of the document without saying so.
+* Matches are marked as the pattern is typed. The current match is the first at or after the cursor; one already on screen stays where it is, and any other is scrolled to a quarter of the way down the text. Small marks beside the scrollbar show where the matches are, by byte offset, as VS Code's overview ruler does, the current one in its own colour, and fill in as the search finds more.
+* The count says "2 of 9", or "No results". Until the search has found anything in a large file it says "…", and until it has searched the whole of one, which it does from the cursor on, wrapping, the current match's number is not known, so it says "? of 41+", with a line along the foot of the field showing how much has been searched; then "4,646,893 of 12,907,200".
+* A regular expression that does not compile makes the count say "Invalid", "Not supported" for one that uses a feature RE2/J leaves out (see Matching), or "Too long" for a pattern longer than 10,000 characters that is not matched in bytes (see Matching), so that compiling it never holds up the app, with the field tinted in the error colour. The last valid pattern's marks stay, so that typing a group does not clear the marks and bring them back.
+* A search that stops short, as when the file could not be read (see Searching in the background), makes the count say "Failed", with the same tint. What it found stays marked.
+* Tapping the text while searching places the cursor and opens the keyboard there, and the search stays open. Its marks follow edits.
+* Back hides the keyboard first, then closes the search; Escape and Close close it at once. Closing leaves the current match selected. Switching tabs keeps the search open, and searches the document shown with the same pattern.
+
+### Matching
+
+* With Match Case off, case is ignored in Unicode, not only in ASCII. With Regular Expression off, the pattern is found as written. A regular expression is RE2/J's, with `^` and `$` matching at each line's start and end. RE2/J matches in time linear in the text, whatever the pattern, so no pattern can run without end. For that it leaves out backreferences such as `\1`, lookahead and lookbehind, and possessive quantifiers such as `a*+`, which `java.util.regex` has; a pattern using one says "Not supported". `$` matches at the end of a line whether it ends in LF or CRLF, as in `java.util.regex`, and a match that ends there does not include the carriage return. RE2/J's `$` matches only before a line feed, so Rune makes each `$` in the pattern `(?:(\r)?$)`, and takes the carriage return its group holds off the end of the match. Where more of the pattern follows the `$`, the carriage return stays in the match, so `a$\n` finds `a` and the line break after it on either kind of line, where `java.util.regex` finds it only on an LF line, and `a$\r\n` finds nothing. A carriage return at the end of the document ends no line.
+* With Whole Word on, a match counts only where each of its ends is at the start or end of the document, beside a character that is not part of a word, or is itself such a character, as VS Code's Whole Word decides, with a regular expression as without: `cat` is not found in `concat` or `catalogue`, and is found in `cat's`. A word's characters are letters, digits, and the underscore, as in Lore.
+* A match of no characters does not count, so `colou?r` finds both spellings, and `a*` finds no more than the runs of `a`.
+* Text whose case counts, or that is all ASCII, is matched against the UTF-8 bytes, without decoding them. Ignoring case there folds ASCII letters, and the few other letters that `java.util.regex` folds to an ASCII one, such as the Kelvin sign to k and the long s to s. Any other text, quoted, and every regular expression, runs through RE2/J over decoded text. So the default, plain text with case ignored, is a scan of bytes for any pattern typed in English.
+* RE2/J ignores case by Unicode's simple case folding, the same on Android as on the JVM. It differs from `java.util.regex`, and so from the scan of bytes, in the dotless i and the dotted capital I, which it folds only to themselves: plain `i` finds `ı` and `İ`, and a regular expression `i` does not.
+
+### Searching in the background
+
+* A search reads a version of the document on a thread of its own, a 64 KB page at a time, from the page holding the cursor on to the end, then from the start, around the page cache as the line index's scan does. Pages on screen, and those the arrows need, are searched first, so that the marks on screen and the next match never wait for the rest of a large file. A new pattern, or new toggles, cancel the search before.
+* A page's matches are those that start in it. Matching goes on from where the page before it left off, so that a match running into the next page hides any that start inside it, as it would searching from the start. A page searched out of order starts matching 64 KB before it instead, which finds what searching from the start finds as long as a break in the matching, a stretch no match covers, falls within those 64 KB. Each page reads 64 KB past its end, for a match that starts in it and ends beyond it. Two limits follow. A match longer than 64 KB may be found short or not at all. And where matches run on without a break for more than 64 KB, as `aa` does in a run of `a`, or `.{3}` along one line, a page searched out of order can fall out of step with them, so that the count is one out and the positions shifted until the run ends.
+* RE2/J reads the text a character at a time, and the text it reads checks for cancellation every 4,096 characters, so a new pattern stops the old at once, even part way through a page. (Android's `java.util.regex`, built on ICU, copies the text before matching it, so it could not be stopped this way.)
+* A failed read, as of a file that has changed, stops the search, and what it found stays. So does anything else thrown while matching: nothing a search meets may end the app, as an uncaught throwable on any thread would.
+
+### The matches
+
+* A large log can hold millions of matches: `ERROR` might be found 12 million times in a 2 GB file, and their positions alone would take about 200 MB. The search keeps, for each page, how many matches start in it, or that it has yet to be searched, about 20 bytes a page and under 1 MB for 2 GB, and keeps the positions of at most 256 K matches, those on screen and around the current match first. A page whose positions it has dropped is searched again when they are needed.
+* The count is the sum of the pages' counts. The current match's number is the count of the pages before its page, and its place in its page, so it is known only once every page has been searched.
+* The marks beside the scrollbar come from the pages' counts, and, where the positions are kept, from the matches themselves, so that a small file, a page or two, has a mark for each match.
+* An edit moves the pages after it, with their counts and positions, and marks the pages within 64 KB of it to be searched again, ahead of the rest, so that typing in a 2 GB file does not start its search over. A page searched while an edit was made is kept, moved with the edit, if it lies more than 64 KB from it, and otherwise searched again. A reload, whose change is not known, starts the search over.
 
 ## Speed requirements
 
@@ -512,7 +541,7 @@ The emulator's data partition holds 24 GB, so the test files fit, the 4.4 GB one
 
 The Gradle project has two modules, as Meals does.
 
-* `:core` is pure Kotlin on the JVM, and never depends on Android: the `ByteSource` interface and page cache, the piece tree, the line index, line endings and decoding, the journal's format, the three-way merge, the highlighter, and the keyboard window's model, which maps window offsets to document bytes and decides when to rebase. Its tests run on the JVM, against generated files of any size, without an emulator. Microsoft Graph's client is here as well: the sign-in's authorise URL and the check of its redirect, the encrypted refresh token, listing folders, refreshing the access token, the download a file in OneDrive is read from, and upload sessions, on `HttpURLConnection` rather than an HTTP library, with kotlinx.serialization for Graph's JSON. Search goes here too when it is built, as does the SSH protocol code, behind interfaces.
+* `:core` is pure Kotlin on the JVM, and never depends on Android: the `ByteSource` interface and page cache, the piece tree, the line index, line endings and decoding, the journal's format, the three-way merge, the highlighter, and the keyboard window's model, which maps window offsets to document bytes and decides when to rebase. Its tests run on the JVM, against generated files of any size, without an emulator. Microsoft Graph's client is here as well: the sign-in's authorise URL and the check of its redirect, the encrypted refresh token, listing folders, refreshing the access token, the download a file in OneDrive is read from, and upload sessions, on `HttpURLConnection` rather than an HTTP library, with kotlinx.serialization for Graph's JSON. So is search, and the SSH protocol code will be too, behind interfaces.
 * `:app` is thin: the editor view and its `InputConnection`, the Compose screens, the picker, the sign-in's Custom Tab and Keystore key, `DocumentFile` and `ByteSource` for local and SAF files, `OneDriveFile`, and the wiring between them.
 * Sign-in is written by hand, rather than with MSAL, whose dependencies include appcompat, Gson, Moshi, Nimbus JOSE, OpenTelemetry, YubiKit, and Play Services' FIDO library, or with AppAuth, last released in December 2021. `androidx.browser` provides the Custom Tab, and Rune has the INTERNET permission for Graph.
 * There are no ViewModels, no dependency injection framework, and no navigation-compose. The screens are a plain stack of serialisable `Screen` values held by the activity, which survives the activity being recreated, and objects are constructed and passed by hand in the `Application`. A document's state lives in an object the app holds, not in the screen that shows it, so that several can be open at once.

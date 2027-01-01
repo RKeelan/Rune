@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -30,11 +32,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.rkeelan.rune.core.Snippet
+import com.rkeelan.rune.core.search.Compiled
+import com.rkeelan.rune.core.search.SearchQuery
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.documents.OpenDocument.CannotResolve
 import com.rkeelan.rune.documents.SaveState
@@ -44,6 +50,7 @@ import com.rkeelan.rune.editor.EditorColours
 import com.rkeelan.rune.editor.EditorView
 import com.rkeelan.rune.editor.HighlightColours
 import com.rkeelan.rune.editor.OverlapColours
+import com.rkeelan.rune.editor.SearchColours
 import java.text.NumberFormat
 
 /**
@@ -83,6 +90,7 @@ fun EditorScreen(
     document: OpenDocument,
     lineNumbers: Boolean,
     snippets: List<Snippet> = emptyList(),
+    searchSettings: SearchSettings = remember { MemorySearchSettings() },
     createEditor: (Context) -> EditorView,
     onReleased: (EditorView) -> Unit,
     onBack: () -> Unit,
@@ -173,6 +181,72 @@ fun EditorScreen(
         }
     }
     BackHandler(enabled = renaming, onBack = ::stopRenaming)
+
+    // The search bar: the pattern in its field, the last query that compiled, whose marks an invalid pattern leaves, and a request
+    // for the field to take the focus.
+    val searchFocus = remember { FocusRequester() }
+    var searchField by remember { mutableStateOf(TextFieldValue(searchSettings.lastSearch, TextRange(0, searchSettings.lastSearch.length))) }
+    var focusSearch by remember { mutableIntStateOf(0) }
+    val compiled = remember(searchField.text, searchSettings.searchOptions) { SearchQuery.compile(searchField.text, searchSettings.searchOptions) }
+    val lastValid = remember { arrayOfNulls<SearchQuery>(1) }
+    when (compiled) {
+        is Compiled.Valid -> lastValid[0] = compiled.query
+        null -> lastValid[0] = null
+        is Compiled.Invalid -> Unit
+    }
+    val query = lastValid[0]
+    val searching = searchSettings.searchOpen
+    LaunchedEffect(document, searching, query) {
+        if (searching && query != null) document.search(query, editor?.searchFrom ?: 0) else document.stopSearch()
+    }
+    DisposableEffect(document) { onDispose { document.stopSearch() } }
+    LaunchedEffect(focusSearch) { if (focusSearch > 0) searchFocus.requestFocus() }
+
+    /** Opens the search bar with the selection in its field if it lies within one line, and otherwise the last pattern, selected. */
+    fun openSearch() {
+        if (searchSettings.searchOpen) {
+            searchField = searchField.copy(selection = TextRange(0, searchField.text.length))
+        } else {
+            val text = editor?.selectedLine()?.let { if (searchSettings.searchOptions.regex) escapeRegex(it) else it } ?: searchSettings.lastSearch
+            searchField = TextFieldValue(text, TextRange(0, text.length))
+            searchSettings.lastSearch = text
+            searchSettings.searchOpen = true
+        }
+        focusSearch++
+    }
+
+    /** Closes the search bar, leaving the match it was on selected. */
+    fun closeSearch() {
+        val match = document.search?.current
+        searchSettings.searchOpen = false
+        document.stopSearch()
+        // The editor takes the focus back from the field, which would otherwise pass to the top bar.
+        editor?.requestFocus()
+        if (match != null) editor?.select(match.start, match.end)
+    }
+
+    fun nextMatch() = document.search?.next(editor?.searchFrom ?: 0)
+
+    fun previousMatch() = document.search?.previous(editor?.searchFrom ?: 0)
+
+    /** Does what a key does to the search, from the editor or, if [inField], the search field, and returns whether it did anything. */
+    fun searchKey(event: android.view.KeyEvent, inField: Boolean): Boolean {
+        val options = searchSettings.searchOptions
+        when (searchShortcut(event, searchSettings.searchOpen, inField)) {
+            SearchKey.OPEN -> openSearch()
+            SearchKey.CLOSE -> closeSearch()
+            SearchKey.NEXT -> nextMatch()
+            SearchKey.PREVIOUS -> previousMatch()
+            SearchKey.MATCH_CASE -> searchSettings.searchOptions = options.copy(matchCase = !options.matchCase)
+            SearchKey.WHOLE_WORD -> searchSettings.searchOptions = options.copy(wholeWord = !options.wholeWord)
+            SearchKey.REGEX -> searchSettings.searchOptions = options.copy(regex = !options.regex)
+            null -> return false
+        }
+        return true
+    }
+    // Back hides the keyboard first, which the keyboard does itself, and then closes the search bar, unless the field that names a
+    // file is over it, which Back closes first, as the top bar's arrow does.
+    BackHandler(enabled = searching && !renaming, onBack = ::closeSearch)
     val colours = MaterialTheme.colorScheme
     val runeColours = LocalRuneColours.current
     val highlightColours =
@@ -209,6 +283,14 @@ fun EditorScreen(
                 merged = colours.tertiary.toArgb(),
                 resolved = colours.primary.toArgb(),
             ),
+            search =
+            SearchColours(
+                match = runeColours.match.toArgb(),
+                current = runeColours.currentMatch.toArgb(),
+                onCurrent = runeColours.onCurrentMatch.toArgb(),
+                tick = runeColours.matchTick.toArgb(),
+                currentTick = colours.primary.toArgb(),
+            ),
         )
     // The editor's text is in its first frame, since the screen opens only once its first page has been read.
     ReportDrawn()
@@ -228,6 +310,7 @@ fun EditorScreen(
             onBack = {
                 when {
                     renaming -> stopRenaming()
+                    searching -> closeSearch()
                     reviewing -> reviewing = false
                     else -> onBack()
                 }
@@ -250,6 +333,7 @@ fun EditorScreen(
                     // Before the document is shown, so that it is laid out once, at the gutter's width.
                     view.lineNumbers = lineNumbers
                     view.snippets = snippets
+                    view.onShortcut = { event -> searchKey(event, inField = false) }
                     view.show(document)
                 },
             )
@@ -350,6 +434,23 @@ fun EditorScreen(
                     )
                 }
 
+                searching -> SearchBar(
+                    field = searchField,
+                    onFieldChange = { changed ->
+                        searchField = changed
+                        searchSettings.lastSearch = changed.text
+                    },
+                    focus = searchFocus,
+                    options = searchSettings.searchOptions,
+                    onOptions = { searchSettings.searchOptions = it },
+                    invalid = compiled as? Compiled.Invalid,
+                    search = document.search,
+                    onPrevious = ::previousMatch,
+                    onNext = ::nextMatch,
+                    onClose = ::closeSearch,
+                    onKey = { event -> searchKey(event, inField = true) },
+                )
+
                 reviewing -> {
                     // Found again only when the version changes, as editing while reviewing can.
                     val changes = remember(document.revision) { document.changes() }
@@ -443,6 +544,7 @@ fun EditorScreen(
                     onSelectAll = { editor?.selectAll() },
                     onGoToStart = { editor?.goToStart() },
                     onGoToEnd = { editor?.goToEnd() },
+                    onSearch = ::openSearch,
                     onWordCount = ::countWords,
                     canCheckEdits = document.suspect && !reloading,
                     onCheckEdits = {
@@ -572,8 +674,8 @@ internal fun linesStatus(lineCount: Long?, indexed: Float): String = when {
 
 /**
  * Undo, Redo, Copy, Paste, Search, Save, Tab, Open line, and an overflow menu, as stamped icons. None of them takes focus, so tapping
- * one never closes the keyboard or ends what it is composing. A disabled button keeps its place. Search is not built yet, and is
- * always disabled. Tab types a tab, which Gboard has no key for, and Open line breaks the line after the cursor; they and Paste are
+ * one never closes the keyboard or ends what it is composing. A disabled button keeps its place. Search opens the search
+ * bar. Tab types a tab, which Gboard has no key for, and Open line breaks the line after the cursor; they and Paste are
  * enabled while [canInsert] is. The menu holds Select all, Go to start, Go to end, Word count, Check edits for a document whose edits
  * were put back on a changed file, Rename unless [canRename] is null, as it is for a file not in OneDrive, Save as, Reload, and Close,
  * last; Rename, Save as, Reload, and Close are disabled while the document is saving or reloading.
@@ -594,6 +696,7 @@ fun EditorBar(
     onSelectAll: () -> Unit,
     onGoToStart: () -> Unit,
     onGoToEnd: () -> Unit,
+    onSearch: () -> Unit = {},
     onWordCount: () -> Unit = {},
     canCheckEdits: Boolean = false,
     onCheckEdits: () -> Unit = {},
@@ -616,7 +719,7 @@ fun EditorBar(
         BarButton(Icons.Redo, "Redo", "redo", canRedo, onRedo)
         BarButton(Icons.Copy, "Copy", "copy", canCopy, onCopy)
         BarButton(Icons.Paste, "Paste", "paste", enabled = canInsert, onClick = onPaste)
-        BarButton(Icons.Search, "Search", "search", enabled = false, onClick = {})
+        BarButton(Icons.Search, "Search", "search", enabled = true, onClick = onSearch)
         BarButton(Icons.Save, "Save", "save", canSave, onSave)
         BarButton(Icons.Tab, "Tab", "tab", enabled = canInsert, onClick = onTab)
         BarButton(Icons.OpenLine, "Open line", "open-line", enabled = canInsert, onClick = onOpenLine)

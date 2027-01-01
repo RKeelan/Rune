@@ -1,30 +1,24 @@
 name: CI
 
 on:
-  # Documentation and working notes are read by no build, so a pull request that changes only them runs nothing. Markdown is
-  # ignored only at the root, since test fixtures for a Markdown editor may well be Markdown.
+  # Documentation and working notes are read by no build, so a change to only them runs nothing. Markdown is ignored only at the
+  # root, since test fixtures for a Markdown editor may well be Markdown.
   pull_request:
     branches: [ main ]
-    paths-ignore:
+    paths-ignore: &unread
       - '*.md'
       - docs/**
       - scripts/**
       - .claude/**
       - .github/dependabot.yml
-  # Pull requests restore Gradle's cache from entries that runs on main save, so a change on main to what keys the cache, or to
-  # this workflow, runs the job there to save a new entry. Every other change on main has already passed CI on its pull request.
+  # Runs on main also save the Gradle cache that pull requests restore.
   push:
     branches: [ main ]
-    paths:
-      - '**/*.gradle.kts'
-      - gradle.properties
-      - gradle/libs.versions.toml
-      - gradle/wrapper/gradle-wrapper.properties
-      - .github/workflows/ci.yml
+    paths-ignore: *unread
   workflow_dispatch:
 
-# A newer push to a pull request cancels the run still going for the one before. Runs on main are never cancelled, since they
-# exist to save the cache.
+# A newer push to a pull request cancels the run still going for the one before. On main, a run finishes, and only the newest of
+# the pushes since then waits for it.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -64,7 +58,7 @@ jobs:
 
     # Gradle's distribution, downloads, compiled build scripts, transforms, and build cache, and the Android jars Robolectric
     # downloads on first use. A pull request can restore entries saved on main but not those of other pull requests, so only runs
-    # on main save one. The key changes with Gradle's inputs, which the push trigger lists. When no entry matches it, a pull
+    # on main save one. The key changes with Gradle's inputs. When no entry matches it, a pull
     # request restores the newest entry saved on main, which lacks only what has changed since. A run on main restores only an
     # exact match, so the entry it saves holds what this build uses and no dependency dropped since. version.properties, which
     # holds only Rune's version, is left out, so that a new version keeps the cache.

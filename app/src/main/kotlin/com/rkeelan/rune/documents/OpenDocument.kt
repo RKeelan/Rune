@@ -39,6 +39,7 @@ import com.rkeelan.rune.core.graph.Downloaded
 import com.rkeelan.rune.core.graph.GraphResult
 import com.rkeelan.rune.core.highlight.Dialect
 import com.rkeelan.rune.core.highlight.Highlighter
+import com.rkeelan.rune.core.search.SearchQuery
 import com.rkeelan.rune.editor.EditorPosition
 import com.rkeelan.rune.editor.Highlights
 import com.rkeelan.rune.runeLog
@@ -109,6 +110,12 @@ interface DocumentListener {
 
     /** The marks of what a merge brought in and of overlaps settled have changed without the text, as when a save drops them. */
     fun onMarksChanged() {}
+
+    /** What the search under way has found, or the match it is on, has changed. */
+    fun onSearchChanged() {}
+
+    /** The search has moved to the match from [start] until [end], to be brought into view. */
+    fun onSearchMoved(start: Long, end: Long) {}
 
     /** Where the editor is in the document now. */
     fun position(): EditorPosition
@@ -910,6 +917,39 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         }
     }
 
+    /** The search of this document under way, while the search bar is open over it, or null. */
+    var search: DocumentSearch? by mutableStateOf(null)
+        private set
+
+    /**
+     * Searches the document for [query], from [cursor], cancelling any other search of it, or goes on with the search under way if it
+     * is for the same pattern and toggles. Called on the main thread.
+     */
+    fun search(query: SearchQuery, cursor: Long): DocumentSearch {
+        reportChanges()
+        search?.let { if (it.query.pattern == query.pattern && it.query.options == query.options && it.failure == null) return it }
+        search?.stop()
+        return startSearch(query, cursor).also { listener?.onSearchChanged() }
+    }
+
+    private fun startSearch(query: SearchQuery, cursor: Long, reveal: Boolean = true): DocumentSearch = DocumentSearch(
+        query,
+        document.tree,
+        cursor,
+        name,
+        host.main,
+        onFound = { listener?.onSearchChanged() },
+        onMoved = { listener?.onSearchMoved(it.start, it.end) },
+        reveal = reveal,
+    ).also { search = it }
+
+    /** Stops the search under way, if any. */
+    fun stopSearch() {
+        search?.stop()
+        search = null
+        listener?.onSearchChanged()
+    }
+
     /** Drops the line [findLine] is looking for, if any, as when the selection changes before it is found. */
     fun cancelLineSearch() {
         lineSearch++
@@ -950,7 +990,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
     }
 
     /**
-     * Reports the change to the document since the last report to the highlighter, and moves [highlights] with it: the
+     * Reports the change to the document since the last report to the highlighter and the search, and moves [highlights] with it: the
      * document's [Document.lastChange] if it is the only change since, and otherwise a change whose extent is not known. Called
      * on the main thread after each change, and before the highlighting is read or asked for, so that a change nothing reported
      * is caught up then.
@@ -961,6 +1001,15 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         val change = if (revision == reportedRevision + 1) document.lastChange else null
         highlighter?.change(document.tree, change)
         highlights = change?.let { highlights?.edited(it, document.tree) }
+        search?.let { running ->
+            if (change != null) {
+                running.edited(change, document.tree)
+            } else {
+                // A change whose extent is not known, as a reload makes, starts the search over.
+                running.stop()
+                startSearch(running.query, running.current?.start ?: 0, reveal = false)
+            }
+        }
         reportedRevision = revision
     }
 
@@ -2080,6 +2129,7 @@ class OpenDocument internal constructor(val file: DocumentFile, private val host
         lineSearch++
         listener = null
         highlighter?.close()
+        search?.stop()
         // Pages asked for are not read. The reader is not interrupted, which would close the file's channel on this thread, and so
         // wait for any read of it stuck in its provider.
         pages.close()

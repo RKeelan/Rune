@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -48,6 +50,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Magnifier
 import android.widget.OverScroller
 import androidx.core.graphics.drawable.toDrawable
+import androidx.core.graphics.withClip
 import androidx.core.graphics.withTranslation
 import com.rkeelan.rune.core.Choice
 import com.rkeelan.rune.core.Document
@@ -66,7 +69,9 @@ import com.rkeelan.rune.core.SnippetMatch
 import com.rkeelan.rune.core.SnippetOffer
 import com.rkeelan.rune.core.TAB_SPACES
 import com.rkeelan.rune.core.Utf8
+import com.rkeelan.rune.core.search.Match
 import com.rkeelan.rune.documents.DocumentListener
+import com.rkeelan.rune.documents.DocumentSearch
 import com.rkeelan.rune.documents.OpenDocument
 import com.rkeelan.rune.formatMillis
 import com.rkeelan.rune.runeLog
@@ -83,6 +88,12 @@ import kotlin.math.withSign
 
 private const val NEWLINE = LineBreaks.LF
 private const val CR = LineBreaks.CR
+
+/** The most bytes of a selection the search field starts with. */
+private const val MAX_SEARCH_SEED = 1000
+
+/** The most screens the editor scrolls down a long line to find a match it is bringing into view. */
+private const val MAX_REVEAL_SCREENS = 64
 
 private const val DIGITS = "0123456789"
 
@@ -177,7 +188,18 @@ data class EditorColours(
     val marginRule: Int,
     val highlight: HighlightColours,
     val overlap: OverlapColours = OverlapColours.DEFAULT,
+    val search: SearchColours = SearchColours.DEFAULT,
 )
+
+/**
+ * The colours of a search's marks: the ground of each [match], and of the [current] one, whose text is [onCurrent]; and the marks
+ * beside the scrollbar, each match's [tick] and the current one's [currentTick].
+ */
+data class SearchColours(val match: Int, val current: Int, val onCurrent: Int, val tick: Int, val currentTick: Int) {
+    companion object {
+        val DEFAULT = SearchColours(0x52D4A843, 0xB3D4A843.toInt(), Color.BLACK, 0x8C7A5612.toInt(), Color.RED)
+    }
+}
 
 /**
  * Sets every row of the text it spans [height] pixels high, whatever the faces within it, with [ascent] and [descent], the base
@@ -242,6 +264,27 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scrollbarPaint = Paint()
     private val selectionPath = Path()
+    private val matchPaint = Paint()
+    private val currentMatchPaint = Paint()
+
+    // Draws the current match's text again in its own colour, over a layer that holds only the text.
+    private val onCurrentMatchPaint = Paint()
+    private val tickPaint = Paint()
+    private val currentTickPaint = Paint()
+
+    // The marks beside the scrollbar, as the search last gave them, for the search's [DocumentSearch.changed] and the rows.
+    private var ticks = BooleanArray(0)
+    private var ticksOf: Pair<Long, Int>? = null
+    private var ticksSearch: DocumentSearch? = null
+
+    // The part of the document on screen the search was last told of.
+    private var searchShown: Pair<Long, Long>? = null
+
+    /**
+     * Called with each key the editor is given, before it acts on it, for the screen's shortcuts, such as Ctrl+F; returns whether
+     * it took the key.
+     */
+    var onShortcut: (KeyEvent) -> Boolean = { false }
 
     // The gutter of line numbers, at the left of the text, in the text's font and size, with the numbers' right edges aligned and
     // every digit as wide as the others.
@@ -350,6 +393,12 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     /** Whether, once [jump] is shown, to scroll up a screen, so that a jump to the end shows a screenful rather than one line. */
     private var jumpShowsScreenAbove = false
 
+    /**
+     * The offset of a match the search moved to, which, once [jump] to it is shown, is scrolled to a quarter of the way down the view,
+     * wherever it lies in its line. Dropped when a jump elsewhere is shown first.
+     */
+    private var revealAt: Long? = null
+
     // The selection in document bytes. [selectionEnd] is the end that moves, and is the cursor when the selection is empty.
     private var selectionStart = 0L
     private var selectionEnd = 0L
@@ -446,6 +495,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
      * one shown, as a reload's new version does, takes its place in the same view.
      */
     fun show(document: OpenDocument?) {
+        if (open !== document) revealAt = null
         if (open === document) return
         // A drag of a handle in the document shown ends with it.
         abandonHandleDrag(placeWindow = false)
@@ -532,6 +582,11 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         rulePaint.color = colours.marginRule
         styles.colours = colours.highlight
         overlapPainter.colours = colours.overlap
+        matchPaint.color = colours.search.match
+        currentMatchPaint.color = colours.search.current
+        onCurrentMatchPaint.colorFilter = PorterDuffColorFilter(colours.search.onCurrent, PorterDuff.Mode.SRC_IN)
+        tickPaint.color = colours.search.tick
+        currentTickPaint.color = colours.search.currentTick
         invalidate()
     }
 
@@ -825,6 +880,8 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         }
         val whole = reading(false) {
             val jumped = jump != null
+            // A jump elsewhere drops the match sought.
+            if (jumped && jump != revealAt) revealAt = null
             jump?.let { offset ->
                 anchor = ScrollAnchor(lineStartFor(offset.coerceIn(0, doc.length)))
                 jump = null
@@ -841,6 +898,22 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 jumpShowsScreenAbove = false
                 scrollPx -= height - 2 * rowHeight
                 fill()
+            }
+            // The match sought, in whatever row of its line, a quarter of the way down: the jump showed the start of its line, or of
+            // the block of a long line that holds it, so it is at most a few screens below.
+            revealAt?.let { reveal ->
+                var caret = caretAt(reveal)
+                var screens = 0
+                while (caret == null && screens++ < MAX_REVEAL_SCREENS && blocks.last().end <= reveal) {
+                    scrollPx += height
+                    fill()
+                    caret = caretAt(reveal)
+                }
+                caret?.let {
+                    scrollPx += it.top - height / 4
+                    fill()
+                }
+                revealAt = null
             }
             true
         }
@@ -944,6 +1017,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
             }
         }
         if (monitorCursor) postCursorAnchorInfo()
+        tellSearchShown()
         invalidate()
     }
 
@@ -1201,6 +1275,10 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         var line = if (gutterDigits > 0) topLine else -1
         val cursorLine = if (line >= 0 && hasFocus()) lineOnScreen(selectionEnd) else -1
         val overlaps = doc.overlaps
+        // The search's matches on screen, which it holds in memory, so that drawing them reads nothing.
+        val search = open?.search
+        val matches = if (search != null && blocks.isNotEmpty()) search.matchesIn(blocks.first().start, blocks.last().end) else emptyList()
+        val current = search?.current
         var top = -scrollPx
         for (block in blocks) {
             if (top >= height) break
@@ -1216,6 +1294,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                 if (block.newline) line++
             }
             canvas.withTranslation(textLeft.toFloat(), y.toFloat()) {
+                if (matches.isNotEmpty() || current != null) drawMatches(this, block, matches, current)
                 if (selMin != selMax && selMax > block.start && selMin <= block.start + block.textBytes) {
                     val from = block.decoded.charAt((maxOf(selMin, block.start) - block.start).toInt())
                     val to = block.decoded.charAt((minOf(selMax, block.start + block.textBytes) - block.start).toInt())
@@ -1224,6 +1303,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
                     drawPath(selectionPath, selectionPaint)
                 }
                 block.layout.draw(this)
+                if (current != null) drawCurrentMatchText(this, block, current)
                 if (selMin == selMax && hasFocus() && theirsSelection == null && contains(block, selectionEnd)) {
                     val ch = block.decoded.charAt((selectionEnd - block.start).toInt())
                     val line = block.layout.getLineForOffset(ch)
@@ -1253,6 +1333,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         // Over the pieces, which run the width of the view, as the rule runs over the text's.
         drawMarginRule(canvas)
         drawScrollbar(canvas)
+        drawTicks(canvas)
         refreshMagnifier()
     }
 
@@ -1330,6 +1411,139 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
         val top = thumbTop()
         val w = if (draggingThumb) scrollbarDragWidth else scrollbarWidth
         canvas.drawRect(width - w - dp(2f), top, width - dp(2f), top + thumbHeight, scrollbarPaint)
+    }
+
+    // Search
+
+    /** The chars of [block] from [start] until [end], clamped to its text, or null if they do not meet it. */
+    private fun charsIn(block: Block, start: Long, end: Long): Pair<Int, Int>? {
+        val blockEnd = block.start + block.textBytes
+        if (end <= block.start || start >= blockEnd) return null
+        val from = block.decoded.charAt((maxOf(start, block.start) - block.start).toInt())
+        val to = block.decoded.charAt((minOf(end, blockEnd) - block.start).toInt())
+        return if (from < to) from to to else null
+    }
+
+    /** Draws the grounds of the search's [matches] in [block], and of the [current] one, in the block's coordinates. */
+    private fun drawMatches(canvas: Canvas, block: Block, matches: List<Match>, current: Match?) {
+        for (match in matches) {
+            if (match == current) continue
+            val (from, to) = charsIn(block, match.start, match.end) ?: continue
+            selectionPath.reset()
+            block.layout.getSelectionPath(from, to, selectionPath)
+            canvas.drawPath(selectionPath, matchPaint)
+        }
+        if (current == null) return
+        val (from, to) = charsIn(block, current.start, current.end) ?: return
+        selectionPath.reset()
+        block.layout.getSelectionPath(from, to, selectionPath)
+        canvas.drawPath(selectionPath, currentMatchPaint)
+    }
+
+    // Draws the text of the [current] match in [block] again, in its own colour: the layout is drawn into a layer clipped to the
+    // match, whose pixels the paint's filter turns that colour, keeping their coverage, so that the glyphs keep their edges.
+    private val matchBounds = RectF()
+
+    private fun drawCurrentMatchText(canvas: Canvas, block: Block, current: Match) {
+        val (from, to) = charsIn(block, current.start, current.end) ?: return
+        selectionPath.reset()
+        block.layout.getSelectionPath(from, to, selectionPath)
+        selectionPath.computeBounds(matchBounds, true)
+        canvas.withClip(selectionPath) {
+            val layer = saveLayer(matchBounds, onCurrentMatchPaint)
+            block.layout.draw(this)
+            restoreToCount(layer)
+        }
+    }
+
+    /**
+     * Draws the marks beside the scrollbar that show where the search's matches are, by byte offset as the scrollbar measures, along
+     * the thumb's track, and the current match's over them.
+     */
+    private fun drawTicks(canvas: Canvas) {
+        val search = open?.search ?: return
+        val length = document?.length ?: return
+        if (length == 0L) return
+        val trackTop = thumbHeight / 2f
+        val track = height - thumbHeight.toFloat()
+        val pitch = dp(2f)
+        val rows = maxOf(1, (track / pitch).toInt())
+        val key = search.changed to rows
+        if (ticksSearch !== search || ticksOf != key) {
+            ticks = search.ticks(rows)
+            ticksOf = key
+            ticksSearch = search
+        }
+        val right = width - dp(1f)
+        for (row in ticks.indices) {
+            if (!ticks[row]) continue
+            val y = trackTop + row * track / rows
+            canvas.drawRect(right - dp(5f), y, right, y + dp(2f), tickPaint)
+        }
+        val current = search.current ?: return
+        val y = trackTop + (current.start.toDouble() / length * track).toFloat()
+        canvas.drawRect(width - dp(6f), y - dp(0.5f), width.toFloat(), y + dp(2.5f), currentTickPaint)
+    }
+
+    /** Tells the search what is on screen, to search there first. */
+    private fun tellSearchShown() {
+        val search = open?.search ?: return
+        val first = blocks.firstOrNull() ?: return
+        val shown = first.start to blocks.last().end
+        if (shown == searchShown && searchShownTo === search) return
+        searchShown = shown
+        searchShownTo = search
+        search.show(shown.first, shown.second)
+    }
+
+    private var searchShownTo: DocumentSearch? = null
+
+    override fun onSearchChanged() {
+        tellSearchShown()
+        invalidate()
+    }
+
+    /**
+     * Brings the match from [start] until [end] into view: one already wholly on screen stays where it is, and any other is scrolled to
+     * a quarter of the way down the text.
+     */
+    override fun onSearchMoved(start: Long, end: Long) {
+        if (document == null || blocks.isEmpty()) return
+        val first = caretAt(start)
+        val last = caretAt(end)
+        if (first != null && last != null && first.top >= 0 && last.bottom <= height) {
+            invalidate()
+            return
+        }
+        jump = start
+        revealAt = start
+        rebuild()
+    }
+
+    /** Selects [start] until [end], as closing the search does with the match it was on, bringing it into view. */
+    fun select(start: Long, end: Long) {
+        val doc = document ?: return
+        selectionStart = outsideBreak(start.coerceIn(0, doc.length))
+        selectionEnd = outsideBreak(end.coerceIn(0, doc.length))
+        BaseInputConnection.removeComposingSpans(imeEditable)
+        afterChange(setEditableSelection())
+    }
+
+    /** Where a search starts: the start of the selection, or the cursor. */
+    val searchFrom: Long get() = minOf(selectionStart, selectionEnd)
+
+    /**
+     * The selected text, if it lies within one line and is no longer than [MAX_SEARCH_SEED] bytes, for the search field to start with;
+     * otherwise, or while its page has yet to be read, null.
+     */
+    fun selectedLine(): String? {
+        val from = minOf(selectionStart, selectionEnd)
+        val to = maxOf(selectionStart, selectionEnd)
+        if (from == to || to - from > MAX_SEARCH_SEED) return null
+        return reading(null) {
+            val bytes = document!!.tree.bytes(from, (to - from).toInt())
+            if (bytes.any { it == NEWLINE || it == CR }) null else String(bytes, Charsets.UTF_8)
+        }
     }
 
     // Positions
@@ -2193,6 +2407,7 @@ constructor(context: Context, private val faces: EditorFaces = EditorFaces.SYSTE
     // Keys
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (onShortcut(event)) return true
         val doc = document ?: return super.onKeyDown(keyCode, event)
         val shift = event.isShiftPressed
         val selMin = minOf(selectionStart, selectionEnd)

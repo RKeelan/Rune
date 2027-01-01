@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.rkeelan.rune.core.Snippet
+import com.rkeelan.rune.core.search.SearchOptions
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -42,7 +43,7 @@ enum class Theme(val nightMode: Int) {
  * that Android's copy follows the file's should a write have been lost.
  */
 @Stable
-class Preferences(private val file: File, private val writer: Executor, private val applyTheme: (Theme) -> Unit) {
+class Preferences(private val file: File, private val writer: Executor, private val applyTheme: (Theme) -> Unit) : SearchSettings {
     @Serializable
     private data class Stored(
         val lineNumbers: Boolean = true,
@@ -50,6 +51,9 @@ class Preferences(private val file: File, private val writer: Executor, private 
         val recentFilesShown: Boolean = true,
         val recentFoldersShown: Boolean = true,
         @Serializable(with = KeptSnippets::class) val snippets: KeptSnippetList = KeptSnippetList(Snippet.DEFAULTS),
+        val searchMatchCase: Boolean = false,
+        val searchWholeWord: Boolean = false,
+        val searchRegex: Boolean = false,
     )
 
     private var stored: Stored by mutableStateOf(read(file))
@@ -87,6 +91,19 @@ class Preferences(private val file: File, private val writer: Executor, private 
     var snippets: List<Snippet>
         get() = stored.snippets.readable
         set(value) = update(stored.copy(snippets = stored.snippets.copy(readable = value)))
+
+    /** How the editor's search matches its pattern: its three toggles, all off until changed, as they were last left. */
+    override var searchOptions: SearchOptions
+        get() = SearchOptions(stored.searchMatchCase, stored.searchWholeWord, stored.searchRegex)
+        set(value) = update(stored.copy(searchMatchCase = value.matchCase, searchWholeWord = value.wholeWord, searchRegex = value.regex))
+
+    /**
+     * Whether the editor's search bar is open, which it stays as the tabs are switched, and the pattern last searched for, which the
+     * field holds when it opens without a selection. Both last while Rune runs, for every tab, and are not written, as the
+     * snippet's offer to undo is not.
+     */
+    override var searchOpen: Boolean by mutableStateOf(false)
+    override var lastSearch: String by mutableStateOf("")
 
     /** [snippet], deleted from [index] in the list, which Undo puts back there. */
     class DeletedSnippet(val snippet: Snippet, val index: Int) {

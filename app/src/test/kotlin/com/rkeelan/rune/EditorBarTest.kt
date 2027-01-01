@@ -133,11 +133,11 @@ class EditorBarTest {
     }
 
     @Test
-    fun `a button that cannot act is disabled, and Search is not built yet`() {
+    fun `a button that cannot act is disabled, and Search always can`() {
         show(canUndo = false, canCopy = false)
         compose.onNodeWithTag("undo").assertIsNotEnabled()
         compose.onNodeWithTag("copy").assertIsNotEnabled()
-        compose.onNodeWithTag("search").assertIsNotEnabled()
+        compose.onNodeWithTag("search").assertIsEnabled()
         compose.onNodeWithTag("paste").assertIsEnabled()
         compose.onNodeWithTag("tab").assertIsEnabled()
         compose.onNodeWithTag("open-line").assertIsEnabled()

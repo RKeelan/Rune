@@ -93,6 +93,12 @@ object Icons {
     /** The chevron of a section collapsed to its count, which shows it: Material's expand_more, the same arrow as [Next]. */
     val Expand: ImageVector get() = Next
 
+    /** The previous match beside a search: Material's arrow_upward. */
+    val ArrowUp: ImageVector by lazy { icon("Previous match", "M4,12l1.41,1.41L11,7.83V20h2V7.83l5.58,5.59L20,12l-8,-8 -8,8z") }
+
+    /** The next match beside a search: Material's arrow_downward. */
+    val ArrowDown: ImageVector by lazy { icon("Next match", "M20,12l-1.41,-1.41L13,16.17V4h-2v12.17l-5.58,-5.59L4,12l8,8 8,-8z") }
+
     val Back: ImageVector by lazy { icon("Back", "M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z") }
 
     val Close: ImageVector by lazy {
