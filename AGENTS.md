@@ -26,8 +26,8 @@ Treat everything in this repository as public: files, commit messages, branch an
 
 ## Build Commands
 
-`README.md` has the build, check, and install commands. Measurements need the minified `installDevRelease`. Run `./gradlew check` before handing work off.
+`README.md` has the build, check, and install commands. Measurements need the minified `installDevRelease`. Before handing work off, run `./gradlew ktlintCheck` and the tests that cover the change.
 
 ## CI
 
-`.github/workflows/ci.yml` runs `./gradlew check` on Linux for pull requests, except those that change only documentation or scripts. It restores Gradle User Home from an entry saved by a run on `main`, which runs only when the build scripts, `gradle.properties`, the version catalogue, the wrapper, or the workflow change. GitHub evicts a cache entry unused for a week; after that, or after a failed run on `main`, run the workflow by hand on `main` (`gh workflow run ci.yml --ref main`) to save a new one.
+`.github/workflows/ci.yml` runs `./gradlew check` on Linux for pull requests and pushes to `main`, except those that change only documentation or scripts. A pull request restores Gradle User Home from an entry saved by a run on `main`. GitHub evicts a cache entry unused for a week; after that, or after a failed run on `main`, run the workflow by hand on `main` (`gh workflow run ci.yml --ref main`) to save a new one.
