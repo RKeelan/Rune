@@ -28,8 +28,8 @@ class JournalCopyTest {
 
     @After
     fun tearDown() {
-        documents.forEach { runCatching { it.abandon() } }
-        sources.forEach { runCatching { it.close() } }
+        documents.forEach { val _ = runCatching { it.abandon() } }
+        sources.forEach { val _ = runCatching { it.close() } }
         root.toFile().deleteRecursively()
     }
 

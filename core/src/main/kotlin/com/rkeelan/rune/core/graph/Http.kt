@@ -87,7 +87,7 @@ internal class Http(private val timeouts: GraphTimeouts, private val clock: () -
             return stream.use { read(HttpAnswer(status, connection.headerFields, it)) }
         } catch (e: IOException) {
             // Cancel may be disconnecting it on another thread, and HttpURLConnection is not made to be disconnected twice at once.
-            runCatching { connection.disconnect() }
+            val _ = runCatching { connection.disconnect() }
             if (cancel.isCancelled) throw CancelledException()
             throw e
         } finally {

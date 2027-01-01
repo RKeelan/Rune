@@ -18,8 +18,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Icon
@@ -31,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -52,7 +54,6 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -326,7 +327,15 @@ internal fun RowScope.NameField(
     onEdited: () -> Unit,
     onDone: (String) -> Unit,
 ) {
-    var value by remember(key) { mutableStateOf(TextFieldValue(initial, selection = TextRange(0, initial.substringBeforeLast('.').length))) }
+    val fieldState = remember(key) { TextFieldState(initial, initialSelection = TextRange(0, initial.substringBeforeLast('.').length)) }
+    val edited by rememberUpdatedState(onEdited)
+    LaunchedEffect(fieldState) {
+        var previous = fieldState.text.toString()
+        snapshotFlow { fieldState.text.toString() }.collect { current ->
+            if (current != previous) edited()
+            previous = current
+        }
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(key) { focus.requestFocus() }
     val colours = MaterialTheme.colorScheme
@@ -334,18 +343,14 @@ internal fun RowScope.NameField(
     val shape = MaterialTheme.shapes.extraSmall
     CompositionLocalProvider(LocalTextSelectionColors provides TextSelectionColors(handleColor = colours.primary, backgroundColor = runeColours.selection)) {
         BasicTextField(
-            value = value,
-            onValueChange = { changed ->
-                if (changed.text != value.text) onEdited()
-                value = changed
-            },
+            state = fieldState,
             modifier = Modifier.weight(1f).fillMaxHeight().focusRequester(focus).testTag("name-field"),
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
             cursorBrush = SolidColor(colours.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { if (enabled) onDone(value.text) }),
-            decorationBox = { field ->
+            onKeyboardAction = { if (enabled) onDone(fieldState.text.toString()) },
+            decorator = { field ->
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -364,7 +369,7 @@ internal fun RowScope.NameField(
             },
         )
     }
-    ToolButton(action, onClick = { onDone(value.text) }, modifier = Modifier.testTag(actionTag), enabled = enabled)
+    ToolButton(action, onClick = { onDone(fieldState.text.toString()) }, modifier = Modifier.testTag(actionTag), enabled = enabled)
 }
 
 /** A text field's inner shadow along its top, of black at 35% falling 1 dp and blurred over 2 dp, and the light edge below it. */

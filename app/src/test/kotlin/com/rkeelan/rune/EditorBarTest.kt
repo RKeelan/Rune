@@ -107,7 +107,9 @@ class EditorBarTest {
         }
         assertTrue("the first starts inside the bar", buttons.first().left >= bar.left)
         assertTrue("the last ends inside the bar", buttons.last().right <= bar.right)
-        buttons.zipWithNext { a, b -> assertTrue("${a.right} overlaps ${b.left}", a.right <= b.left) }
+        for ((a, b) in buttons.zipWithNext()) {
+            assertTrue("${a.right} overlaps ${b.left}", a.right <= b.left)
+        }
         buttons.forEach { assertEquals(48f, (it.right - it.left).value, 0.01f) }
     }
 

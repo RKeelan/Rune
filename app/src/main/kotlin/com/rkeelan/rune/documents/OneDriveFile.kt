@@ -212,7 +212,7 @@ class OneDriveFile(
             )
             finished.complete(result)
             if (!began.isDone) {
-                runCatching { unused?.close() }
+                val _ = runCatching { unused?.close() }
                 deleteQuietly(into)
                 // Unless a journal is there, which leaves it.
                 directory.delete()

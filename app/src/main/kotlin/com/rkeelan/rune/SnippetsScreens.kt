@@ -23,8 +23,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
@@ -37,9 +41,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,10 +65,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -191,15 +194,6 @@ internal fun withMarks(text: String, colour: Color, mono: FontFamily): Annotated
     }
 }
 
-/** Draws a field's marks as [withMarks] does. Each mark is replaced one for one, so the offsets are the field's own. */
-private class MarksTransformation(private val colour: Color, private val mono: FontFamily) : VisualTransformation {
-    override fun filter(text: AnnotatedString) = TransformedText(withMarks(text.text, colour, mono), OffsetMapping.Identity)
-
-    override fun equals(other: Any?) = other is MarksTransformation && other.colour == colour && other.mono == mono
-
-    override fun hashCode() = 31 * colour.hashCode() + mono.hashCode()
-}
-
 /** The file types a snippet is offered in, as "md, mdx" or "All files", and " · Start of a line" if it wants one. */
 internal fun typesText(snippet: Snippet): String =
     (if (snippet.types.isEmpty()) "All files" else snippet.types.joinToString(", ")) + if (snippet.lineStart) " · Start of a line" else ""
@@ -216,11 +210,9 @@ internal fun typesText(snippet: Snippet): String =
 fun SnippetScreen(index: Int?, preferences: Preferences, recentTypes: List<String>, onDone: () -> Unit) {
     val snippets = preferences.snippets
     val original = index?.let { snippets.getOrNull(it) }
-    var trigger by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(original?.trigger.orEmpty())) }
-    var text by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(original?.let { SnippetText.marked(it.parts) }.orEmpty()))
-    }
-    var other by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val trigger = rememberTextFieldState(original?.trigger.orEmpty(), initialSelection = TextRange.Zero)
+    val text = rememberTextFieldState(original?.let { SnippetText.marked(it.parts) }.orEmpty(), initialSelection = TextRange.Zero)
+    val other = rememberTextFieldState()
     var types by rememberSaveable(stateSaver = TYPES) { mutableStateOf(original?.types.orEmpty()) }
     // The types added in the field, which stay as chips once chosen, so that taking one off leaves it to choose again.
     var added by rememberSaveable(stateSaver = TYPES) { mutableStateOf(emptyList()) }
@@ -233,10 +225,10 @@ fun SnippetScreen(index: Int?, preferences: Preferences, recentTypes: List<Strin
 
     fun save() {
         val others = snippets.filterIndexed { at, _ -> original == null || at != index }
-        triggerRefused = SnippetRules.triggerProblem(trigger.text, types, others)
-        textRefused = SnippetRules.textProblem(text.text)
+        triggerRefused = SnippetRules.triggerProblem(trigger.text.toString(), types, others)
+        textRefused = SnippetRules.textProblem(text.text.toString())
         if (triggerRefused != null || textRefused != null) return
-        val saved = Snippet(trigger.text, SnippetText.parts(text.text), types.toList(), lineStart)
+        val saved = Snippet(trigger.text.toString(), SnippetText.parts(text.text.toString()), types.toList(), lineStart)
         preferences.snippets = if (original == null) snippets + saved else snippets.mapIndexed { at, it -> if (at == index) saved else it }
         onDone()
     }
@@ -253,13 +245,13 @@ fun SnippetScreen(index: Int?, preferences: Preferences, recentTypes: List<Strin
     }
 
     fun addType() {
-        when (val typed = SnippetRules.fileType(other.text)) {
+        when (val typed = SnippetRules.fileType(other.text.toString())) {
             is TypeTyped.Refused -> typeRefused = typed.message
 
             is TypeTyped.Accepted -> {
                 if (typed.type !in types) types = types + typed.type
                 if (typed.type !in added) added = added + typed.type
-                other = TextFieldValue("")
+                other.clearText()
                 typeRefused = null
                 triggerRefused = null
             }
@@ -273,10 +265,7 @@ fun SnippetScreen(index: Int?, preferences: Preferences, recentTypes: List<Strin
             SectionLabel("Trigger")
             PaperField(
                 trigger,
-                onValueChange = {
-                    if (it.text != trigger.text) triggerRefused = null
-                    trigger = it
-                },
+                onEdited = { triggerRefused = null },
                 refused = triggerRefused != null,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("trigger-field"),
@@ -286,10 +275,7 @@ fun SnippetScreen(index: Int?, preferences: Preferences, recentTypes: List<Strin
             SectionLabel("Text")
             PaperField(
                 text,
-                onValueChange = {
-                    if (it.text != text.text) textRefused = null
-                    text = it
-                },
+                onEdited = { textRefused = null },
                 refused = textRefused != null,
                 singleLine = false,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).focusRequester(textFocus).testTag("text-field"),
@@ -303,12 +289,20 @@ fun SnippetScreen(index: Int?, preferences: Preferences, recentTypes: List<Strin
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ClothButton("Cursor here", onClick = {
-                    text = cursorHere(text)
+                    val edited = cursorHere(TextFieldValue(text.text.toString(), text.selection))
+                    text.edit {
+                        replace(0, length, edited.text)
+                        selection = edited.selection
+                    }
                     textRefused = null
                     textFocus.requestFocus()
                 }, Modifier.testTag("cursor-here"))
                 ClothButton("Date here", onClick = {
-                    text = dateHere(text)
+                    val edited = dateHere(TextFieldValue(text.text.toString(), text.selection))
+                    text.edit {
+                        replace(0, length, edited.text)
+                        selection = edited.selection
+                    }
                     textRefused = null
                     textFocus.requestFocus()
                 }, Modifier.testTag("date-here"))
@@ -323,10 +317,7 @@ fun SnippetScreen(index: Int?, preferences: Preferences, recentTypes: List<Strin
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PaperField(
                     other,
-                    onValueChange = {
-                        if (it.text != other.text) typeRefused = null
-                        other = it
-                    },
+                    onEdited = { typeRefused = null },
                     refused = typeRefused != null,
                     singleLine = true,
                     placeholder = "Other type",
@@ -399,8 +390,8 @@ private fun Help(text: String, refused: Boolean, tag: String, marks: Boolean = f
  */
 @Composable
 private fun PaperField(
-    value: TextFieldValue,
-    onValueChange: (TextFieldValue) -> Unit,
+    state: TextFieldState,
+    onEdited: () -> Unit,
     refused: Boolean,
     singleLine: Boolean,
     modifier: Modifier = Modifier,
@@ -412,24 +403,42 @@ private fun PaperField(
     val runeColours = LocalRuneColours.current
     val shape = MaterialTheme.shapes.extraSmall
     val mono = monoFamily()
+    val edited by rememberUpdatedState(onEdited)
+    LaunchedEffect(state) {
+        var previous = state.text.toString()
+        snapshotFlow { state.text.toString() }.collect { current ->
+            if (current != previous) edited()
+            previous = current
+        }
+    }
     val style = TextStyle(fontFamily = mono, fontSize = 16.sp, lineHeight = 22.sp, color = colours.onSurface)
     CompositionLocalProvider(LocalTextSelectionColors provides TextSelectionColors(handleColor = colours.primary, backgroundColor = runeColours.selection)) {
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            state = state,
             modifier = modifier,
-            singleLine = singleLine,
+            lineLimits = if (singleLine) TextFieldLineLimits.SingleLine else TextFieldLineLimits.MultiLine(),
             textStyle = style,
-            visualTransformation = if (marks) MarksTransformation(colours.primary, mono) else VisualTransformation.None,
+            outputTransformation = if (marks) {
+                OutputTransformation {
+                    val marked = withMarks(asCharSequence().toString(), colours.primary, mono)
+                    var cursor = asCharSequence().indexOf(SnippetText.CURSOR)
+                    while (cursor >= 0) {
+                        replace(cursor, cursor + SnippetText.CURSOR.length, SHOWN_CURSOR)
+                        cursor = asCharSequence().indexOf(SnippetText.CURSOR, cursor + SHOWN_CURSOR.length)
+                    }
+                    for (span in marked.spanStyles) addStyle(span.item, span.start, span.end)
+                }
+            } else {
+                null
+            },
             cursorBrush = SolidColor(colours.primary),
-            keyboardOptions =
-            KeyboardOptions(
+            keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
                 autoCorrectEnabled = false,
                 imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
             ),
-            keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
-            decorationBox = { field ->
+            onKeyboardAction = { onDone?.invoke() },
+            decorator = { field ->
                 Box(
                     Modifier
                         .clip(shape)
@@ -439,7 +448,7 @@ private fun PaperField(
                         .then(if (refused) Modifier.border(2.dp, colours.error, shape) else Modifier)
                         .padding(12.dp),
                 ) {
-                    if (placeholder != null && value.text.isEmpty()) Text(placeholder, style = style.copy(color = colours.onSurfaceVariant), maxLines = 1)
+                    if (placeholder != null && state.text.isEmpty()) Text(placeholder, style = style.copy(color = colours.onSurfaceVariant), maxLines = 1)
                     field()
                 }
             },

@@ -39,7 +39,7 @@ class DownloadTest {
     @After
     fun tearDown() {
         releases.forEach { it.countDown() }
-        sources.forEach { runCatching { it.close() } }
+        sources.forEach { val _ = runCatching { it.close() } }
         fake.close()
         directory.toFile().deleteRecursively()
     }

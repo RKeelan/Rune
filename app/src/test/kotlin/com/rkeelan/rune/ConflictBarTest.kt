@@ -110,7 +110,7 @@ class ConflictBarTest {
         }
         compose.onNodeWithText("1,234 conflicts left").assertExists()
         val layouts = ArrayList<TextLayoutResult>()
-        compose.onNodeWithTag("conflicts-left").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        val _ = compose.onNodeWithTag("conflicts-left").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
         assertFalse("The count is cut short", layouts.single().hasVisualOverflow)
     }
 }

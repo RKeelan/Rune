@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -33,7 +36,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -185,9 +187,10 @@ fun EditorScreen(
     // The search bar: the pattern in its field, the last query that compiled, whose marks an invalid pattern leaves, and a request
     // for the field to take the focus.
     val searchFocus = remember { FocusRequester() }
-    var searchField by remember { mutableStateOf(TextFieldValue(searchSettings.lastSearch, TextRange(0, searchSettings.lastSearch.length))) }
+    val searchField = remember { TextFieldState(searchSettings.lastSearch, TextRange(0, searchSettings.lastSearch.length)) }
+    val pattern = searchField.text.toString()
     var focusSearch by remember { mutableIntStateOf(0) }
-    val compiled = remember(searchField.text, searchSettings.searchOptions) { SearchQuery.compile(searchField.text, searchSettings.searchOptions) }
+    val compiled = remember(pattern, searchSettings.searchOptions) { SearchQuery.compile(pattern, searchSettings.searchOptions) }
     val lastValid = remember { arrayOfNulls<SearchQuery>(1) }
     when (compiled) {
         is Compiled.Valid -> lastValid[0] = compiled.query
@@ -196,6 +199,9 @@ fun EditorScreen(
     }
     val query = lastValid[0]
     val searching = searchSettings.searchOpen
+    LaunchedEffect(searchField, searchSettings, searching) {
+        if (searching) snapshotFlow { searchField.text.toString() }.collect { searchSettings.lastSearch = it }
+    }
     LaunchedEffect(document, searching, query) {
         if (searching && query != null) document.search(query, editor?.searchFrom ?: 0) else document.stopSearch()
     }
@@ -205,10 +211,10 @@ fun EditorScreen(
     /** Opens the search bar with the selection in its field if it lies within one line, and otherwise the last pattern, selected. */
     fun openSearch() {
         if (searchSettings.searchOpen) {
-            searchField = searchField.copy(selection = TextRange(0, searchField.text.length))
+            searchField.edit { selection = TextRange(0, length) }
         } else {
             val text = editor?.selectedLine()?.let { if (searchSettings.searchOptions.regex) escapeRegex(it) else it } ?: searchSettings.lastSearch
-            searchField = TextFieldValue(text, TextRange(0, text.length))
+            searchField.setTextAndSelectAll(text)
             searchSettings.lastSearch = text
             searchSettings.searchOpen = true
         }
@@ -436,10 +442,6 @@ fun EditorScreen(
 
                 searching -> SearchBar(
                     field = searchField,
-                    onFieldChange = { changed ->
-                        searchField = changed
-                        searchSettings.lastSearch = changed.text
-                    },
                     focus = searchFocus,
                     options = searchSettings.searchOptions,
                     onOptions = { searchSettings.searchOptions = it },

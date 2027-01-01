@@ -257,7 +257,7 @@ internal class Upload(
 
     /** Deletes the session, so that what it holds is discarded, whatever became of the call that used it. */
     private fun deleteSession(url: String) {
-        runCatching { http.send("DELETE", url, emptyMap(), null, Cancellation()) }
+        val _ = runCatching { http.send("DELETE", url, emptyMap(), null, Cancellation()) }
     }
 
     companion object {

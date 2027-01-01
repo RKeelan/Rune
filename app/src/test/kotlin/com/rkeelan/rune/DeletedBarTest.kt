@@ -46,7 +46,7 @@ class DeletedBarTest {
 
     private fun assertFits() {
         val layouts = ArrayList<TextLayoutResult>()
-        compose.onNodeWithTag("deleted").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        val _ = compose.onNodeWithTag("deleted").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
         assertFalse("the message is cut short", layouts.single().hasVisualOverflow)
     }
 

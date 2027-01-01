@@ -402,8 +402,8 @@ class Writing(private val out: OutputStream, private val descriptor: FileDescrip
     fun abandon(why: String) {
         if (closed) return
         closed = true
-        runCatching { closeWithError(why) }
-        runCatching { out.close() }
+        val _ = runCatching { closeWithError(why) }
+        val _ = runCatching { out.close() }
     }
 
     /** Whether [errno] says that a descriptor's storage cannot be forced at all, rather than that forcing it failed. */

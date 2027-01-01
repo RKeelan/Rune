@@ -48,7 +48,7 @@ class SafFileTest {
         val file = SafFile(RuntimeEnvironment.getApplication(), uri)
         val signal = CancellationSignal()
         val thrown = AtomicReference<Throwable>()
-        val opener = thread { runCatching { file.open(signal) }.onFailure(thrown::set) }
+        val opener = thread { val _ = runCatching { file.open(signal) }.onFailure(thrown::set) }
         assertTrue("the provider is asked", HangingProvider.entered.await(5, TimeUnit.SECONDS))
 
         signal.cancel()
